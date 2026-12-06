@@ -38,16 +38,54 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
   assert.ok(ancStart > 0 && ancEnd > ancStart, "expandCollectionAncestors must exist");
   const ancHelpers = src.slice(ancStart, ancEnd);
 
+  const fieldsStart = src.indexOf("  function applyItemFields(item, fields)");
+  const fieldsEnd = src.indexOf("  function applyItemTags(item, tags)");
+  assert.ok(fieldsStart > 0 && fieldsEnd > fieldsStart, "applyItemFields/applyItemCreators must exist");
+  const fieldHelpers = src.slice(fieldsStart, fieldsEnd);
+
   const ctx = {
-    Zotero: { Libraries: { getName: () => "My Library" } },
+    Zotero: {
+      Libraries: { getName: () => "My Library" },
+      CreatorTypes: { getID: (t) => (t === "author" || t === "editor" ? 1 : 0) },
+    },
   };
   vm.runInNewContext(
-    compactBlock + "\n" + pureHelpers + "\n" + ancHelpers + "\nthis.__exports = { itemToJSON, clampInt, boolParam, parseLimit, parseOffset, pageMeta, sortItemsDesc, expandCollectionAncestors };",
+    compactBlock + "\n" + pureHelpers + "\n" + ancHelpers + "\n" + fieldHelpers + "\nthis.__exports = { itemToJSON, clampInt, boolParam, parseLimit, parseOffset, pageMeta, sortItemsDesc, expandCollectionAncestors, applyItemFields, applyItemCreators };",
     ctx
   );
-  const { itemToJSON, boolParam, parseLimit, parseOffset, pageMeta, sortItemsDesc, expandCollectionAncestors } = ctx.__exports;
+  const { itemToJSON, boolParam, parseLimit, parseOffset, pageMeta, sortItemsDesc, expandCollectionAncestors, applyItemFields, applyItemCreators } = ctx.__exports;
 
   const plain = (x) => JSON.parse(JSON.stringify(x));
+
+  // Test applyItemFields & applyItemCreators alias handling
+  const setCalls = [];
+  let setCreatorsPayload = null;
+  const mockWritableItem = {
+    setField(k, v) {
+      if (k === "badField") throw new Error("invalid");
+      setCalls.push([k, v]);
+    },
+    setCreators(c) {
+      setCreatorsPayload = c;
+    },
+  };
+  const skipped = applyItemFields(mockWritableItem, {
+    title: "Ignored Top Title",
+    itemType: "journalArticle",
+    item_type: "journalArticle",
+    DOI: "10.1000/xyz",
+    badField: "nope",
+  });
+  assert.deepEqual(plain(skipped), ["badField"]);
+  assert.deepEqual(plain(setCalls), [["DOI", "10.1000/xyz"]]);
+  applyItemCreators(mockWritableItem, [
+    { creator_type: "editor", first_name: "Ada", last_name: "Lovelace" },
+    { name: "张三" },
+  ]);
+  assert.deepEqual(plain(setCreatorsPayload), [
+    { creatorType: "editor", lastName: "Lovelace", firstName: "Ada", fieldMode: 0 },
+    { creatorType: "author", name: "张三", fieldMode: 1 },
+  ]);
 
   // Test ancestor propagation (subcollection -> level 1 top collection)
   const colTree = new Map([
@@ -125,9 +163,18 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
 const recorded = [];
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://127.0.0.1");
-  recorded.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()) });
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ ok: true, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()) }));
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let body = null;
+    if (rawBody) {
+      try { body = JSON.parse(rawBody); } catch { body = rawBody; }
+    }
+    recorded.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()), body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()) }));
+  });
 });
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -218,44 +265,100 @@ try {
     arguments: { key: "SRCH0001", compact: true, limit: 300, offset: 150 },
   });
 
-  assert.equal(recorded.length, 7);
-  assert.deepEqual(recorded[0], {
+  // Forward parameter aliases (camelCase & snake_case)
+  await rpc("tools/call", {
+    name: "zotero_add_item",
+    arguments: {
+      title: "Alias Paper",
+      itemType: "journalArticle",
+      parentKey: "PAR00001",
+      attachmentTitle: "PDF File",
+      includeAncestors: false,
+      path: "/tmp/a.pdf",
+    },
+  });
+  await rpc("tools/call", {
+    name: "zotero_update_item",
+    arguments: { itemKey: "ITM00001", itemType: "book", includeAncestors: false },
+  });
+  await rpc("tools/call", {
+    name: "zotero_get_fulltext",
+    arguments: { itemKey: "ATT00001", maxChars: 12000 },
+  });
+  await rpc("tools/call", {
+    name: "zotero_search",
+    arguments: { q: "llm", itemType: "journalArticle" },
+  });
+  await rpc("tools/call", {
+    name: "zotero_get_schema",
+    arguments: { itemType: "conferencePaper" },
+  });
+  await rpc("tools/call", {
+    name: "zotero_add_note",
+    arguments: { itemKey: "ITM00001", note: "Quick note" },
+  });
+  await rpc("tools/call", {
+    name: "zotero_get_collection_items",
+    arguments: { collectionKey: "COL00001" },
+  });
+  const missingKeyResp = await rpc("tools/call", {
+    name: "zotero_get_item",
+    arguments: {},
+  });
+  assert.equal(missingKeyResp.result.isError, true, "missing key should return MCP tool error");
+  assert.match(missingKeyResp.result.content[0].text, /Missing required parameter 'key'/);
+
+  assert.equal(recorded.length, 14);
+  assert.deepEqual({ method: recorded[0].method, path: recorded[0].path, query: recorded[0].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/search",
     query: { tag: "ml", collection: "Parent / Sub", recursive: "true", compact: "true", limit: "200", offset: "400" },
   });
-  assert.deepEqual(recorded[1], {
+  assert.deepEqual({ method: recorded[1].method, path: recorded[1].path, query: recorded[1].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/collection/root/items",
     query: { recursive: "true", compact: "true", limit: "500", offset: "500" },
   });
-  assert.deepEqual(recorded[2], {
+  assert.deepEqual({ method: recorded[2].method, path: recorded[2].path, query: recorded[2].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/items/recent",
     query: { limit: "100", offset: "200", unfiled: "true", compact: "true" },
   });
-  assert.deepEqual(recorded[3], {
+  assert.deepEqual({ method: recorded[3].method, path: recorded[3].path, query: recorded[3].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/items/trash",
     query: { limit: "100", offset: "100", compact: "true" },
   });
-  assert.deepEqual(recorded[4], {
+  assert.deepEqual({ method: recorded[4].method, path: recorded[4].path, query: recorded[4].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/collections/search",
     query: { q: "ml", limit: "200", offset: "50" },
   });
-  assert.deepEqual(recorded[5], {
+  assert.deepEqual({ method: recorded[5].method, path: recorded[5].path, query: recorded[5].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/tags",
     query: { q: "read", limit: "1000", offset: "100" },
   });
-  assert.deepEqual(recorded[6], {
+  assert.deepEqual({ method: recorded[6].method, path: recorded[6].path, query: recorded[6].query }, {
     method: "GET",
     path: "/zotero-agent-mcp/search/SRCH0001/items",
     query: { compact: "true", limit: "300", offset: "150" },
   });
+  assert.equal(recorded[7].path, "/zotero-agent-mcp/item");
+  assert.equal(recorded[7].body.itemType, "journalArticle");
+  assert.equal(recorded[7].body.parentKey, "PAR00001");
+  assert.equal(recorded[7].body.attachmentTitle, "PDF File");
+  assert.equal(recorded[7].body.includeAncestors, false);
+  assert.equal(recorded[8].path, "/zotero-agent-mcp/item/ITM00001/update");
+  assert.equal(recorded[8].body.itemType, "book");
+  assert.equal(recorded[8].body.includeAncestors, false);
+  assert.deepEqual(recorded[9].query, { maxChars: "12000" });
+  assert.deepEqual(recorded[10].query, { q: "llm", itemType: "journalArticle" });
+  assert.deepEqual(recorded[11].query, { itemType: "conferencePaper" });
+  assert.deepEqual(recorded[12].body, { itemKey: "ITM00001", html: "Quick note" });
+  assert.equal(recorded[13].path, "/zotero-agent-mcp/collection/COL00001/items");
 
-  console.log("ALL MCP PAGINATION & COLLECTION TESTS PASSED");
+  console.log("ALL MCP PAGINATION, ALIAS & COLLECTION TESTS PASSED");
 } finally {
   child.kill();
   server.close();

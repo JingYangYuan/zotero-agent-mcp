@@ -2016,9 +2016,9 @@ var AgentMCP = new function () {
   };
 
   const hSearch = async (ctx) => {
-    let q = (ctx.params.get("q") || "").trim();
+    let q = (ctx.params.get("q") || ctx.params.get("query") || "").trim();
     let tag = (ctx.params.get("tag") || "").trim() || null;
-    let itemType = (ctx.params.get("itemType") || "").trim() || null;
+    let itemType = (ctx.params.get("itemType") || ctx.params.get("item_type") || "").trim() || null;
     let collection = (ctx.params.get("collection") || "").trim() || null;
     if (!q && !tag && !itemType && !collection) {
       throw new ABError(400, "bad_request", "Missing 'q' or filter parameter ('tag', 'itemType', 'collection')");
@@ -2136,7 +2136,7 @@ var AgentMCP = new function () {
     let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
     let item = await findItem(libraryID, ctx.pathParams.key);
     let offset = clampInt(ctx.params.get("offset"), 0, 100000000, 0);
-    let maxChars = clampInt(ctx.params.get("maxChars"), 100, MAX_FULLTEXT_CHARS_HARD, MAX_FULLTEXT_CHARS_DEFAULT);
+    let maxChars = clampInt(ctx.params.get("maxChars") ?? ctx.params.get("max_chars"), 100, MAX_FULLTEXT_CHARS_HARD, MAX_FULLTEXT_CHARS_DEFAULT);
     let out = await getFulltext(item, offset, maxChars);
     out.key = item.key;
     out.libraryID = libraryID;
@@ -2195,8 +2195,8 @@ var AgentMCP = new function () {
     let data = ctx.data || {};
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
-    let parent = await findItem(libraryID, data.itemKey || data.key);
-    let html = String(data.html ?? "").slice(0, MAX_NOTE_CHARS);
+    let parent = await findItem(libraryID, data.itemKey || data.item_key || data.key);
+    let html = String(data.html ?? data.note ?? data.content ?? data.text ?? "").slice(0, MAX_NOTE_CHARS);
     if (!html.trim()) throw new ABError(400, "bad_request", "'html' must be a non-empty note body");
     if (!/<[a-z][\s\S]*>/i.test(html)) {
       html = "<p>" + html.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>") + "</p>";
@@ -2290,7 +2290,7 @@ var AgentMCP = new function () {
     let skipped = [];
     if (!fields || typeof fields !== "object" || Array.isArray(fields)) return skipped;
     for (let [fieldName, value] of Object.entries(fields)) {
-      if (fieldName === "title" || value === undefined || value === null || value === "") continue;
+      if (fieldName === "title" || fieldName === "itemType" || fieldName === "item_type" || value === undefined || value === null || value === "") continue;
       try {
         item.setField(String(fieldName), String(value));
       } catch (e) {
@@ -2307,12 +2307,14 @@ var AgentMCP = new function () {
     let out = [];
     for (let c of creators.slice(0, 200)) {
       if (!c || typeof c !== "object") continue;
-      let creatorType = String(c.creatorType || "author");
+      let creatorType = String(c.creatorType || c.creator_type || "author");
       if (!Zotero.CreatorTypes.getID(creatorType)) creatorType = "author";
+      let firstName = c.firstName ?? c.first_name ?? "";
+      let lastName = c.lastName ?? c.last_name ?? "";
       if (c.name) {
         out.push({ creatorType, name: String(c.name), fieldMode: 1 });
-      } else if (c.lastName || c.firstName) {
-        out.push({ creatorType, lastName: String(c.lastName || ""), firstName: String(c.firstName || ""), fieldMode: 0 });
+      } else if (lastName || firstName) {
+        out.push({ creatorType, lastName: String(lastName), firstName: String(firstName), fieldMode: 0 });
       }
     }
     if (out.length) item.setCreators(out);
@@ -2365,7 +2367,8 @@ var AgentMCP = new function () {
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
 
-    if (data.parentKey && !file) {
+    let parentKey = data.parentKey || data.parent_key || null;
+    if (parentKey && !file) {
       throw new ABError(400, "bad_request", "'parentKey' requires 'path' (attaches a file to an existing item — for metadata-less creation leave parentKey out)");
     }
 
@@ -2378,13 +2381,13 @@ var AgentMCP = new function () {
     let parent = null;
     let item = null;
     let skippedFields = [];
-    if (data.parentKey) {
-      parent = await findItem(libraryID, data.parentKey);
+    if (parentKey) {
+      parent = await findItem(libraryID, parentKey);
       if (!parent.isRegularItem()) {
         throw new ABError(400, "bad_request", "parentKey must reference a regular (top-level) item");
       }
     } else {
-      let itemType = String(data.itemType || "document");
+      let itemType = String(data.itemType || data.item_type || (data.fields && (data.fields.itemType || data.fields.item_type)) || "document");
       let typeID = Zotero.ItemTypes.getID(itemType);
       if (!typeID) {
         throw new ABError(400, "bad_request", `Unknown itemType '${itemType}' (e.g. document, journalArticle, book, report, thesis)`);
@@ -2399,17 +2402,19 @@ var AgentMCP = new function () {
       skippedFields = applyItemFields(item, data.fields);
       applyItemCreators(item, data.creators);
       applyItemTags(item, data.tags);
-      await applyItemCollections(item, libraryID, data.collections, { includeAncestors: data.includeAncestors !== false });
+      let includeAncestors = (data.includeAncestors ?? data.include_ancestors) !== false;
+      await applyItemCollections(item, libraryID, data.collections, { includeAncestors });
       await item.saveTx();
     }
 
     let att = null;
     if (file) {
       let parentItemID = parent ? parent.id : item.id;
+      let attachmentTitle = data.attachmentTitle ?? data.attachment_title;
       let attOpts = {
         file,
         parentItemID,
-        title: data.attachmentTitle ? String(data.attachmentTitle) : undefined,
+        title: attachmentTitle ? String(attachmentTitle) : undefined,
       };
       try {
         att = mode === "link"
@@ -2435,6 +2440,7 @@ var AgentMCP = new function () {
       created: true,
       mode: file ? mode : "metadata",
       itemKey: item ? item.key : parent.key,
+      itemType: item ? item.getItemTypeName() : parent.getItemTypeName(),
       itemTitle: item ? item.getField("title") : parent.getField("title"),
       skippedFields,
       libraryID,
@@ -2448,7 +2454,7 @@ var AgentMCP = new function () {
     let data = ctx.data || {};
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
-    let item = await findItem(libraryID, data.itemKey || data.key);
+    let item = await findItem(libraryID, data.itemKey || data.item_key || data.key);
     let tag = String(data.tag || "").trim();
     if (!tag) throw new ABError(400, "bad_request", "'tag' is required");
     let action = (data.action || "add").toLowerCase();
@@ -2494,7 +2500,7 @@ var AgentMCP = new function () {
     if (!data.collections.length && mode !== "replace") {
       throw new ABError(400, "bad_request", "'collections' must be non-empty unless mode is 'replace' (which clears membership)");
     }
-    let includeAncestors = data.includeAncestors !== false;
+    let includeAncestors = (data.includeAncestors ?? data.include_ancestors) !== false;
     let seen = new Set();
     let ids = [];
     for (let c of data.collections.slice(0, 200)) {
@@ -2558,8 +2564,9 @@ var AgentMCP = new function () {
     col.libraryID = libraryID;
     col.name = name;
     let parent = null;
-    if (data.parent !== undefined && data.parent !== null && data.parent !== "") {
-      parent = await resolveCollectionKeyOrName(libraryID, String(data.parent));
+    let rawParent = data.parent ?? data.parentKey ?? data.parent_key;
+    if (rawParent !== undefined && rawParent !== null && rawParent !== "") {
+      parent = await resolveCollectionKeyOrName(libraryID, String(rawParent));
       if (parent.key === col.key) throw new ABError(400, "bad_request", "A collection cannot be its own parent");
       col.parentID = parent.id;
     }
@@ -2576,11 +2583,12 @@ var AgentMCP = new function () {
     if (data.name !== undefined && data.name !== null && String(data.name).trim()) {
       col.name = String(data.name).trim();
     }
-    if (data.parent !== undefined) {
-      if (data.parent === null || data.parent === false || data.parent === "") {
+    let rawParent = data.parent !== undefined ? data.parent : (data.parentKey !== undefined ? data.parentKey : data.parent_key);
+    if (rawParent !== undefined) {
+      if (rawParent === null || rawParent === false || rawParent === "") {
         col.parentID = false; // move to top level
       } else {
-        let parent = await resolveCollectionKeyOrName(libraryID, String(data.parent));
+        let parent = await resolveCollectionKeyOrName(libraryID, String(rawParent));
         if (parent.key === col.key) throw new ABError(400, "bad_request", "A collection cannot be its own parent");
         col.parentID = parent.id;
       }
@@ -2614,7 +2622,7 @@ var AgentMCP = new function () {
 
   const hSearchCollections = async (ctx) => {
     let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
-    let q = (ctx.params.get("q") || "").trim().toLowerCase();
+    let q = (ctx.params.get("q") || ctx.params.get("query") || "").trim().toLowerCase();
     if (!q) throw new ABError(400, "bad_request", "Missing 'q' query parameter");
     let limit = parseLimit(ctx.params, 50, 500, false);
     let offset = parseOffset(ctx.params);
@@ -2707,11 +2715,20 @@ var AgentMCP = new function () {
     requireEditable(libraryID);
     // includeTrashed so trashed items can be restored (deleted: false) or updated
     let item = await findItem(libraryID, ctx.pathParams.key, { includeTrashed: true });
+    let rawItemType = data.itemType || data.item_type || (data.fields && (data.fields.itemType || data.fields.item_type));
+    if (rawItemType) {
+      let typeID = Zotero.ItemTypes.getID(String(rawItemType));
+      if (!typeID) {
+        throw new ABError(400, "bad_request", `Unknown itemType '${rawItemType}' (e.g. document, journalArticle, book, report, thesis)`);
+      }
+      if (typeID !== item.itemTypeID) item.setType(typeID);
+    }
     // `version` is accepted but informational only: Zotero assigns object versions
     // asynchronously after local saves (queued), so a freshly read version can
     // legitimately lag the current one and strict locking would false-positive.
-    if (data.title !== undefined && data.title !== null && String(data.title).trim()) {
-      item.setField("title", String(data.title));
+    let nextTitle = data.title !== undefined && data.title !== null ? data.title : (data.fields && data.fields.title);
+    if (nextTitle !== undefined && nextTitle !== null && String(nextTitle).trim()) {
+      item.setField("title", String(nextTitle));
     }
     let skippedFields = applyItemFields(item, data.fields);
     applyItemCreators(item, data.creators);
@@ -2723,7 +2740,7 @@ var AgentMCP = new function () {
     if (data.collections !== undefined && data.collections !== null) {
       if (!Array.isArray(data.collections)) throw new ABError(400, "bad_request", "'collections' must be an array of collection keys or exact names");
       if (!data.collections.length) item.setCollections([]); // empty array clears membership
-      else await applyItemCollections(item, libraryID, data.collections, { includeAncestors: data.includeAncestors !== false });
+      else await applyItemCollections(item, libraryID, data.collections, { includeAncestors: (data.includeAncestors ?? data.include_ancestors) !== false });
     }
     if (data.note !== undefined && data.note !== null && item.isNote()) {
       item.setNote(String(data.note).slice(0, MAX_NOTE_CHARS));
@@ -2736,7 +2753,7 @@ var AgentMCP = new function () {
     } catch (e) {
       throw new ABError(400, "bad_request", `Could not update item: ${e && e.message ? e.message : e}`);
     }
-    return { key: item.key, version: item.version, deleted: !!item.deleted, skippedFields, libraryID };
+    return { key: item.key, itemType: item.getItemTypeName(), version: item.version, deleted: !!item.deleted, skippedFields, libraryID };
   };
 
   const hDeleteItem = async (ctx) => {
@@ -2827,7 +2844,7 @@ var AgentMCP = new function () {
   // ---------- tags (library-wide, v0.5.0) ----------
   const hTags = async (ctx) => {
     let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
-    let q = (ctx.params.get("q") || "").trim().toLowerCase();
+    let q = (ctx.params.get("q") || ctx.params.get("query") || "").trim().toLowerCase();
     let limit = parseLimit(ctx.params, 500, 5000, false);
     let offset = parseOffset(ctx.params);
     let tags = await Zotero.Tags.getAll(libraryID);
@@ -2966,7 +2983,7 @@ var AgentMCP = new function () {
 
   // ---------- schema introspection (v0.5.0) ----------
   const hSchema = async (ctx) => {
-    let itemType = ctx.params.get("itemType");
+    let itemType = ctx.params.get("itemType") || ctx.params.get("item_type");
     if (!itemType) {
       return {
         itemTypes: Zotero.ItemTypes.getAll().map((t) => ({ itemType: t.name, localized: Zotero.ItemTypes.getLocalizedString(t.name) })),

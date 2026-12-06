@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.6.3";
+const VERSION = "0.6.4";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -250,7 +250,7 @@ const TOOLS_ALL = [
       properties: {
         path: S,
         title: S,
-        item_type: S,
+        item_type: { type: "string", description: "e.g. journalArticle" },
         fields: O,
         creators: CA,
         collections: A,
@@ -286,6 +286,7 @@ const TOOLS_ALL = [
       properties: {
         key: KEY,
         title: S,
+        item_type: S,
         fields: O,
         creators: CA,
         tags: A,
@@ -566,6 +567,21 @@ const TOOLS = TOOL_SET === "core" ? TOOLS_ALL.filter((t) => CORE_TOOLS.has(t.nam
 // Serialize once: tools/list is sent on every client connect and must stay cheap.
 const TOOLS_RESULT_JSON = JSON.stringify({ tools: TOOLS });
 
+function pick(obj, ...keys) {
+  for (const k of keys) {
+    if (obj[k] !== undefined) return obj[k];
+  }
+  return undefined;
+}
+
+function reqKey(obj, ...aliases) {
+  const v = pick(obj, "key", ...aliases);
+  if (v === undefined || v === null || String(v).trim() === "") {
+    throw new Error("Missing required parameter 'key'");
+  }
+  return String(v);
+}
+
 async function callTool(name, args) {
   args = args || {};
   switch (name) {
@@ -578,11 +594,11 @@ async function callTool(name, args) {
     case "zotero_search":
       return api("/search", {
         query: {
-          q: args.query,
+          q: pick(args, "query", "q"),
           library: args.library,
           mode: args.mode,
           tag: args.tag,
-          itemType: args.item_type,
+          itemType: pick(args, "item_type", "itemType"),
           collection: args.collection,
           recursive: args.recursive,
           compact: args.compact,
@@ -601,17 +617,17 @@ async function callTool(name, args) {
         },
       });
     case "zotero_get_item":
-      return api(`/item/${encodeURIComponent(args.key)}`, { query: { library: args.library } });
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}`, { query: { library: args.library } });
     case "zotero_get_fulltext":
-      return api(`/item/${encodeURIComponent(args.key)}/fulltext`, {
-        query: { library: args.library, offset: args.offset, maxChars: args.max_chars },
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext`, {
+        query: { library: args.library, offset: args.offset, maxChars: pick(args, "max_chars", "maxChars") },
       });
     case "zotero_get_annotations":
-      return api(`/item/${encodeURIComponent(args.key)}/annotations`, { query: { library: args.library } });
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/annotations`, { query: { library: args.library } });
     case "zotero_get_children":
-      return api(`/item/${encodeURIComponent(args.key)}/children`, { query: { library: args.library } });
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/children`, { query: { library: args.library } });
     case "zotero_cite":
-      return api(`/item/${encodeURIComponent(args.key)}/cite`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/cite`, {
         query: { library: args.library, format: args.format, style: args.style },
       });
     case "zotero_add_item":
@@ -620,33 +636,40 @@ async function callTool(name, args) {
         body: {
           path: args.path,
           title: args.title,
-          itemType: args.item_type,
+          itemType: pick(args, "item_type", "itemType"),
           fields: args.fields,
           creators: args.creators,
           collections: args.collections,
-          includeAncestors: args.include_ancestors,
+          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
           tags: args.tags,
           mode: args.mode,
-          parentKey: args.parent_key,
+          parentKey: pick(args, "parent_key", "parentKey"),
+          attachmentTitle: pick(args, "attachment_title", "attachmentTitle"),
           library: args.library,
           recognize: args.recognize,
         },
       });
     case "zotero_set_item_collections":
-      return api(`/item/${encodeURIComponent(args.key)}/collections`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/collections`, {
         method: "POST",
-        body: { collections: args.collections, mode: args.mode, includeAncestors: args.include_ancestors, library: args.library },
+        body: {
+          collections: args.collections,
+          mode: args.mode,
+          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
+          library: args.library,
+        },
       });
     case "zotero_update_item":
-      return api(`/item/${encodeURIComponent(args.key)}/update`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/update`, {
         method: "POST",
         body: {
           title: args.title,
+          itemType: pick(args, "item_type", "itemType"),
           fields: args.fields,
           creators: args.creators,
           tags: args.tags,
           collections: args.collections,
-          includeAncestors: args.include_ancestors,
+          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
           note: args.note,
           deleted: args.deleted,
           version: args.version,
@@ -654,42 +677,47 @@ async function callTool(name, args) {
         },
       });
     case "zotero_delete_item":
-      return api(`/item/${encodeURIComponent(args.key)}/delete`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/delete`, {
         method: "POST",
         body: { permanent: args.permanent, library: args.library },
       });
     case "zotero_get_trash":
       return api("/items/trash", { query: { library: args.library, limit: args.limit, offset: args.offset, compact: args.compact } });
     case "zotero_attach_file":
-      return api(`/item/${encodeURIComponent(args.key)}/attach`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/attach`, {
         method: "POST",
         body: { path: args.path, mode: args.mode, title: args.title, recognize: args.recognize, library: args.library },
       });
     case "zotero_get_attachment_path":
-      return api(`/item/${encodeURIComponent(args.key)}/path`, { query: { library: args.library } });
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/path`, { query: { library: args.library } });
     case "zotero_create_collection":
       return api("/collection", {
         method: "POST",
-        body: { name: args.name, parent: args.parent, library: args.library },
+        body: { name: args.name, parent: pick(args, "parent", "parent_key", "parentKey"), library: args.library },
       });
     case "zotero_update_collection":
-      return api(`/collection/${encodeURIComponent(args.key)}/update`, {
+      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey"))}/update`, {
         method: "POST",
-        body: { name: args.name, parent: args.parent, deleted: args.deleted, library: args.library },
+        body: {
+          name: args.name,
+          parent: pick(args, "parent", "parent_key", "parentKey"),
+          deleted: args.deleted,
+          library: args.library,
+        },
       });
     case "zotero_delete_collection":
-      return api(`/collection/${encodeURIComponent(args.key)}/delete`, {
+      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey"))}/delete`, {
         method: "POST",
         body: { permanent: args.permanent, library: args.library },
       });
     case "zotero_search_collections":
-      return api("/collections/search", { query: { q: args.query, library: args.library, limit: args.limit, offset: args.offset } });
+      return api("/collections/search", { query: { q: pick(args, "query", "q"), library: args.library, limit: args.limit, offset: args.offset } });
     case "zotero_get_collection_items":
-      return api(`/collection/${encodeURIComponent(args.key)}/items`, {
+      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey", "collection"))}/items`, {
         query: { library: args.library, recursive: args.recursive, compact: args.compact, limit: args.limit, offset: args.offset },
       });
     case "zotero_get_tags":
-      return api("/tags", { query: { q: args.query, library: args.library, limit: args.limit, offset: args.offset } });
+      return api("/tags", { query: { q: pick(args, "query", "q"), library: args.library, limit: args.limit, offset: args.offset } });
     case "zotero_delete_tags":
       return api("/tags/delete", { method: "POST", body: { tags: args.tags, library: args.library } });
     case "zotero_get_searches":
@@ -697,34 +725,34 @@ async function callTool(name, args) {
     case "zotero_create_search":
       return api("/searches", { method: "POST", body: { name: args.name, conditions: args.conditions, library: args.library } });
     case "zotero_update_search":
-      return api(`/search/${encodeURIComponent(args.key)}/update`, {
+      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/update`, {
         method: "POST",
         body: { name: args.name, conditions: args.conditions, library: args.library },
       });
     case "zotero_delete_search":
-      return api(`/search/${encodeURIComponent(args.key)}/delete`, { method: "POST", body: { library: args.library } });
+      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/delete`, { method: "POST", body: { library: args.library } });
     case "zotero_run_search":
-      return api(`/search/${encodeURIComponent(args.key)}/items`, {
+      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/items`, {
         query: { library: args.library, compact: args.compact, limit: args.limit, offset: args.offset },
       });
     case "zotero_get_schema":
-      return api("/schema", { query: { itemType: args.item_type } });
+      return api("/schema", { query: { itemType: pick(args, "item_type", "itemType") } });
     case "zotero_versions":
       return api("/versions", { query: { type: args.type, since: args.since, library: args.library } });
     case "zotero_set_fulltext":
-      return api(`/item/${encodeURIComponent(args.key)}/fulltext/set`, {
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext/set`, {
         method: "POST",
         body: { content: args.content, library: args.library },
       });
     case "zotero_add_note":
       return api("/note", {
         method: "POST",
-        body: { itemKey: args.key, html: args.html, library: args.library },
+        body: { itemKey: reqKey(args, "item_key", "itemKey"), html: pick(args, "html", "note", "content", "text"), library: args.library },
       });
     case "zotero_add_tag":
       return api("/tag", {
         method: "POST",
-        body: { itemKey: args.key, tag: args.tag, action: args.action, library: args.library },
+        body: { itemKey: reqKey(args, "item_key", "itemKey"), tag: args.tag, action: args.action, library: args.library },
       });
     default:
       throw new Error(`Unknown tool: ${name}`);

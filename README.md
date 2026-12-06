@@ -39,8 +39,8 @@
 
 - **统一分页与精简投影**：`zotero_search`、`zotero_recent`、`zotero_get_collection_items`、`zotero_get_trash`、`zotero_run_search`、`zotero_search_collections`、`zotero_get_tags` 均支持 `offset` 与 `limit`（常规上限 `500`，传 `compact: true` 时上限提升至 `1000`；`zotero_get_tags` 上限 `5000` 并支持 `query` 过滤），响应固定包含 `total`、`offset`、`limit`、`hasMore`、`nextOffset` 与确定性排序（`dateModified DESC, key DESC`）。
 - **根库、未分类与递归浏览**：`zotero_get_collection_items` 支持 `key="root"` / `"all"`（遍历全库所有常规条目）及 `key="unfiled"`（未归类条目），支持 `recursive=true` 与 `"Parent / Child"` 路径匹配；`zotero_collections` 返回每个集合的直接条目数 `itemCount`、含子集合的去重总数 `totalItemCount`，以及顶层 `totalItems` 和 `unfiledItems`。
-- **子分类自动向上级同步归类**：通过 `zotero_add_item`、`zotero_update_item` 或 `zotero_set_item_collections`（`add`/`replace`）将文献归入子分类时，自动向上逐级加入所有祖先集合直至第一层级分类，保证上下层文献数量一致（需禁用时传 `includeAncestors: false`）。
-- **多库与错误码**：`library` 参数支持 `user`（默认）、数字 `libraryID` 或 `all`（检索）；错误统一返回 `{error, message}`（`401` 未鉴权 / `403` 作用域关闭 / `404` 不存在 / `400` 参数错误 / `409` 只读库 / `415` 无法提取 / `503` 服务禁用）。
+- **子分类自动向上级同步归类**：通过 `zotero_add_item`、`zotero_update_item` 或 `zotero_set_item_collections`（`add`/`replace`）将文献归入子分类时，自动向上逐级加入所有祖先集合直至第一层级分类，保证上下层文献数量一致（需禁用时传 `includeAncestors: false` 或 `include_ancestors: false`）。
+- **参数别名自动兼容与多库错误码**：MCP 桥接层同时兼容下划线与驼峰参数名（如 `item_type`/`itemType`、`parent_key`/`parentKey`、`max_chars`/`maxChars`、`include_ancestors`/`includeAncestors`）；`library` 参数支持 `user`（默认）、数字 `libraryID` 或 `all`（检索）；错误统一返回 `{error, message}`（`401` 未鉴权 / `403` 作用域关闭 / `404` 不存在 / `400` 参数错误 / `409` 只读库 / `415` 无法提取 / `503` 服务禁用）。
 
 ## 安装与初始化
 

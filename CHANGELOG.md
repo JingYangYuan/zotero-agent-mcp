@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.4 — 2026-12-06
+
+**全面排查并修复 MCP 桥接与后端参数别名不一致、字段静默丢弃及条目类型更新缺陷**
+
+### 参数兼容与静默丢弃修复
+- 修复用户反馈及全量自查中发现的参数别名兼容问题：桥接层（`bridge/zotero-agent-mcp.mjs`）同时兼容 `snake_case` 与 `camelCase`/常见别名传入：
+  - `zotero_add_item`、`zotero_update_item`、`zotero_search`、`zotero_get_schema` 均兼容 `item_type` 与 `itemType`（含 `fields.itemType`）；并在 `zotero_add_item` schema 中提示常用示例（`e.g. journalArticle`）。
+  - `zotero_add_item` 兼容 `parent_key`/`parentKey`、`include_ancestors`/`includeAncestors`、`attachment_title`/`attachmentTitle`。
+  - `zotero_get_fulltext` 兼容 `max_chars`/`maxChars`；`zotero_search`、`zotero_search_collections`、`zotero_get_tags` 兼容 `query`/`q`。
+  - 需传 `key` 的工具兼容 `item_key`/`itemKey`、`collection_key`/`collectionKey`/`collection`、`search_key`/`searchKey`；缺少 `key` 时直接返回可读错误提示，而非请求 `/item/undefined`。
+  - `zotero_add_note` 兼容 `html`/`note`/`content`/`text`；`zotero_create_collection` / `zotero_update_collection` 兼容 `parent`/`parent_key`/`parentKey`。
+- 后端（`plugin/zotero-agent-mcp.js`）同步修复：
+  - `zotero_update_item` 新增支持通过 `item_type`/`itemType` 修改既有条目类型，并修复仅传 `fields.title` 时标题更新被静默忽略的 bug。
+  - `applyItemFields` 跳过 `itemType`/`item_type` 避免污染 `skippedFields`；`applyItemCreators` 兼容 `creator_type`/`first_name`/`last_name`。
+  - `hCreateItem` 返回体补充 `itemType` 字段；`hSearch`、`hFulltext`、`hNote`、`hTag`、`hSetItemCollections`、`hCreateCollection`、`hUpdateCollection`、`hSearchCollections`、`hTags`、`hSchema` 均支持直接 HTTP 传入 `snake_case` / `camelCase` 别名。
+
 ## 0.6.3 — 2026-11-26
 
 **MCP 数据完整拉取与分页修复 / 根集合与未分类枚举 / 实际使用优化**

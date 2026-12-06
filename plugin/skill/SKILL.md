@@ -58,8 +58,8 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 ### 写入与整理
 | 任务 | 工具 |
 |---|---|
-| 建条目（可带 fields/creators/tags/collections 一次写全；path 可省略=纯元数据） | `zotero_add_item` |
-| **补/改元数据**（字段、作者、标签、集合、进/出回收站；可带 version 防冲突） | `zotero_update_item` |
+| 建条目（`item_type` 如 `journalArticle` 等；可带 `fields`/`creators`/`tags`/`collections` 一次写全；`path` 可省略=纯元数据） | `zotero_add_item` |
+| **补/改元数据**（`item_type`、字段、作者、标签、集合、进/出回收站；可带 version 防冲突） | `zotero_update_item` |
 | 改条目集合归属（replace/add/remove；归入子分类时自动逐级加入直到第一层级父分类，保持上下层级数量一致） | `zotero_set_item_collections` |
 | 给既有条目挂本地文件 | `zotero_attach_file` |
 | 删条目（默认进回收站；permanent=true 永删） | `zotero_delete_item` |
