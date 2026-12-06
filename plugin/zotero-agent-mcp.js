@@ -2765,9 +2765,18 @@ var AgentMCP = new function () {
             filtered.push(it.id);
             continue;
           }
-          let itemCols = it.getCollections();
+          // Fulltext hits come back as attachment IDs; check the parent item's
+          // collections, otherwise q + collection drops every fulltext match.
+          let target = it;
+          let depth = 0;
+          while (target && !target.isRegularItem() && target.parentItemID && depth++ < 3) {
+            let loaded = await Zotero.Items.getAsync([target.parentItemID]);
+            target = loaded[0] || null;
+          }
+          if (!target || !target.isRegularItem()) continue;
+          let itemCols = target.getCollections();
           if (itemCols.some((cid) => allowedColIDs.has(cid))) {
-            filtered.push(it.id);
+            filtered.push(target.id);
           }
         }
         all = filtered;
