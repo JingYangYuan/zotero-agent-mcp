@@ -48,7 +48,9 @@
       running: "运行中", stopped: "已停用", badgeError: "出错",
       notInstalled: "未安装", tokenStale: "令牌过期", connected: "已接入",
       notConnected: "未接入", manualBadge: "手动配置",
-      btnUpdate: "更新", btnRemove: "撤销", btnConnect: "接入", btnCopyConfig: "复制配置",
+      btnUpdate: "更新", btnRemove: "撤销", btnConnect: "接入", btnCopyConfig: "复制配置", btnHelp: "说明",
+      dshHelp: "DeepSeek Harness 通过插件 @deepseek-ai/dsh-mcp-client 接入 MCP（项目主页：github.com/deepseek-ai/deepseek-harness）。\n\n安装步骤：\n1. 点「复制配置」，得到一段 YAML。\n2. 打开 ~/.dsh/config.yaml，把它追加到文件末尾（与现有 - insert: 块同级）。\n3. 确认 dsh 已加载 @deepseek-ai/dsh-mcp-client 插件（magpie 的条目用的就是同一插件）。\n4. 完全退出并重启 DeepSeek Harness。\n5. 在 dsh 里执行 /mcp 或 dsh mcp list，确认 zotero-agent 已出现。",
+      manualHelp: "把「复制配置」得到的片段粘贴到该客户端的 MCP 配置文件，重启客户端后检查工具列表。",
       summary: "{installed} 个已安装 · {connected} 个已接入",
       detectFailed: "检测失败：{err}", clientMissing: "未找到客户端定义",
       writeFailed: "写入失败", removed: "已撤销", upToDate: "已是最新", written: "已写入",
@@ -94,7 +96,9 @@
       running: "執行中", stopped: "已停用", badgeError: "出錯",
       notInstalled: "未安裝", tokenStale: "權杖過期", connected: "已接入",
       notConnected: "未接入", manualBadge: "手動設定",
-      btnUpdate: "更新", btnRemove: "撤銷", btnConnect: "接入", btnCopyConfig: "複製設定",
+      btnUpdate: "更新", btnRemove: "撤銷", btnConnect: "接入", btnCopyConfig: "複製設定", btnHelp: "說明",
+      dshHelp: "DeepSeek Harness 透過外掛 @deepseek-ai/dsh-mcp-client 接入 MCP（專案首頁：github.com/deepseek-ai/deepseek-harness）。\n\n安裝步驟：\n1. 點「複製設定」，取得一段 YAML。\n2. 開啟 ~/.dsh/config.yaml，將它附加到檔案結尾（與現有 - insert: 區塊同層）。\n3. 確認 dsh 已載入 @deepseek-ai/dsh-mcp-client 外掛（magpie 的項目用的就是同一個外掛）。\n4. 完全結束並重新啟動 DeepSeek Harness。\n5. 在 dsh 裡執行 /mcp 或 dsh mcp list，確認 zotero-agent 已出現。",
+      manualHelp: "將「複製設定」取得的片段貼到該用戶端的 MCP 設定檔，重新啟動後檢查工具清單。",
       summary: "{installed} 個已安裝 · {connected} 個已接入",
       detectFailed: "偵測失敗：{err}", clientMissing: "找不到用戶端定義",
       writeFailed: "寫入失敗", removed: "已撤銷", upToDate: "已是最新", written: "已寫入",
@@ -140,7 +144,9 @@
       running: "Running", stopped: "Disabled", badgeError: "Error",
       notInstalled: "Not installed", tokenStale: "Stale token", connected: "Connected",
       notConnected: "Not connected", manualBadge: "Manual setup",
-      btnUpdate: "Update", btnRemove: "Remove", btnConnect: "Connect", btnCopyConfig: "Copy config",
+      btnUpdate: "Update", btnRemove: "Remove", btnConnect: "Connect", btnCopyConfig: "Copy config", btnHelp: "How to",
+      dshHelp: "DeepSeek Harness consumes MCP servers through the @deepseek-ai/dsh-mcp-client plugin (github.com/deepseek-ai/deepseek-harness).\n\nInstall steps:\n1. Click Copy config to get a YAML block.\n2. Open ~/.dsh/config.yaml and append it at the end (same level as the existing - insert: blocks).\n3. Make sure dsh has loaded @deepseek-ai/dsh-mcp-client (the magpie entry uses the same plugin).\n4. Quit DeepSeek Harness completely and restart it.\n5. Run /mcp or dsh mcp list inside dsh and confirm zotero-agent is listed.",
+      manualHelp: "Paste the copied snippet into the client's MCP config file, restart the client, and check its tool list.",
       summary: "{installed} installed · {connected} connected",
       detectFailed: "Detection failed: {err}", clientMissing: "Client definition not found",
       writeFailed: "Write failed", removed: "Removed", upToDate: "Already up to date", written: "Written",
@@ -186,7 +192,9 @@
       running: "稼働中", stopped: "停止中", badgeError: "エラー",
       notInstalled: "未インストール", tokenStale: "トークン期限切れ", connected: "接続済み",
       notConnected: "未接続", manualBadge: "手動設定",
-      btnUpdate: "更新", btnRemove: "解除", btnConnect: "接続", btnCopyConfig: "設定をコピー",
+      btnUpdate: "更新", btnRemove: "解除", btnConnect: "接続", btnCopyConfig: "設定をコピー", btnHelp: "手順",
+      dshHelp: "DeepSeek Harness は @deepseek-ai/dsh-mcp-client プラグイン経由で MCP を利用します（プロジェクト：github.com/deepseek-ai/deepseek-harness）。\n\nインストール手順：\n1. 「設定をコピー」で YAML を取得します。\n2. ~/.dsh/config.yaml を開き、末尾に追記します（既存の - insert: ブロックと同じ階層）。\n3. dsh が @deepseek-ai/dsh-mcp-client を読み込んでいることを確認します（magpie の項目も同じプラグインです）。\n4. DeepSeek Harness を完全に終了して再起動します。\n5. dsh で /mcp または dsh mcp list を実行し、zotero-agent が表示されることを確認します。",
+      manualHelp: "コピーした設定をクライアントの MCP 設定ファイルに貼り付け、再起動後にツール一覧を確認してください。",
       summary: "インストール {installed} · 接続 {connected}",
       detectFailed: "検出に失敗：{err}", clientMissing: "クライアント定義が見つかりません",
       writeFailed: "書き込みに失敗", removed: "解除しました", upToDate: "最新です", written: "書き込みました",
@@ -438,6 +446,17 @@
           },
         })
       );
+      row.appendChild(
+        x("button", {
+          label: t("btnHelp"),
+          oncommand: () => {
+            let help = s.id === "deepseek-harness" ? t("dshHelp") : t("manualHelp");
+            try {
+              Services.prompt.alert(window, s.label, help);
+            } catch (e) {}
+          },
+        })
+      );
       return row;
     }
 
@@ -472,11 +491,23 @@
 
     let byId = new Map(state.statuses.map((s) => [s.id, s]));
     let top = TOP_IDS.map((id) => byId.get(id)).filter(Boolean);
+    // Connected clients always rank above disconnected ones; the pinned order
+    // applies within each half, so the list re-sorts itself as tokens change.
+    top.sort((a, b) => {
+      let ac = a.configured ? 0 : 1;
+      let bc = b.configured ? 0 : 1;
+      if (ac !== bc) return ac - bc;
+      return TOP_IDS.indexOf(a.id) - TOP_IDS.indexOf(b.id);
+    });
     let rest = state.statuses.filter((s) => !TOP_IDS.includes(s.id));
     rest.sort((a, b) => {
+      let ac = a.configured ? 0 : 1;
+      let bc = b.configured ? 0 : 1;
+      if (ac !== bc) return ac - bc;
       let ai = a.detected || a.pathExists ? 0 : 1;
       let bi = b.detected || b.pathExists ? 0 : 1;
-      return ai - bi;
+      if (ai !== bi) return ai - bi;
+      return String(a.label).localeCompare(String(b.label));
     });
 
     for (let s of top) box.appendChild(clientRow(s));
