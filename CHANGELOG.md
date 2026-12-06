@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.12 — 2026-12-06
+
+**修复父集合级联恢复首次调用失效、delete_tags 事务错误**
+
+- `Zotero.Collection` 的 `deleted` getter 在赋值后、保存前仍返回旧值（10.0 的实现里 `_getLatestField` 的结果被丢弃）。此前 `restoring = !col.deleted` 在首次恢复时得到 `false`，整段级联清理被跳过；改为按请求的布尔值判断。
+- `Zotero.Tags.purge()` 内部调用 `Zotero.DB.requireTransaction()`，0.7.10 直接调用会抛 `Not in transaction`；现在用 `Zotero.DB.executeTransaction` 包裹。
+
 ## 0.7.11 — 2026-12-06
 
 **集合级联恢复后刷新对象缓存**

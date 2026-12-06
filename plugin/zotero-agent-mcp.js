@@ -3360,8 +3360,11 @@ var AgentMCP = new function () {
     }
     let restoring = false;
     if (data.deleted !== undefined) {
-      col.deleted = boolParam(data.deleted);
-      restoring = !col.deleted;
+      let wanted = boolParam(data.deleted);
+      col.deleted = wanted;
+      // Zotero's Collection.deleted getter still returns the pre-change value
+      // until the object is reloaded, so read the requested value, not col.deleted.
+      restoring = !wanted;
     }
     try {
       await col.saveTx();
@@ -3711,7 +3714,8 @@ var AgentMCP = new function () {
       let unused = tagIDs.filter((id) => !hasItems.has(id));
       if (used.length) await Zotero.Tags.removeFromLibrary(libraryID, used);
       if (unused.length) {
-        await Zotero.Tags.purge(unused);
+        // Tags.purge() calls Zotero.DB.requireTransaction()
+        await Zotero.DB.executeTransaction(async () => Zotero.Tags.purge(unused));
         purged = unused.length;
       }
     }
