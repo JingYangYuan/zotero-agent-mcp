@@ -45,7 +45,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | 最近修改条目（支持 `limit`/`offset` 分页、`unfiled=true`、`compact=true`） | `zotero_recent` |
 | 单条完整元数据 | `zotero_get_item` |
 | 子附件/子笔记 | `zotero_get_children` |
-| PDF/EPUB 全文（分页 offset/max_chars；扫描件自动 OCR，返回 `status:"pending"` 时 20–30 秒后用同一 key 再调） | `zotero_get_fulltext` |
+| PDF/EPUB 全文（分页 offset/max_chars；扫描件后台 OCR，`status:"pending"` 时稍后用同一 key 再调） | `zotero_get_fulltext` |
 | 高亮与批注 | `zotero_get_annotations` |
 | 引文/导出（APA 等 CSL 样式、bibtex/ris/csljson/csv…） | `zotero_cite` |
 | 附件本地路径 | `zotero_get_attachment_path` |
@@ -55,7 +55,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | 库内标签（支持 `query` 过滤与 `limit`/`offset` 分页） | `zotero_get_tags` |
 | 保存的检索：列表/执行（支持 `limit`/`offset`/`compact`） | `zotero_get_searches` / `zotero_run_search` |
 
-> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 自动调用 MinerU OCR（前提是 Zotero 设置里已填 MinerU Token）。首次返回 `{status:"pending", jobId, mineruState}`，隔 20–30 秒用同一 `key` 再调即可，同一任务会续跑、不会重复提交；完成后 `sourceType` 为 `mineru`（首次）或 `fulltext-cache`（已写回 Zotero 索引）。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载。`ocr:"force"` 强制重跑，`ocr:"never"` 关闭 OCR。
+> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载；`ocr:"never"` 关闭 OCR。
 
 ### 写入与整理
 | 任务 | 工具 |

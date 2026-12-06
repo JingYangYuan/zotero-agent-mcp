@@ -577,9 +577,11 @@ var AgentMCP = new function () {
   // next to the job file and survives restarts.
   const MINERU_BASE = "https://mineru.net/api/v4";
   const MINERU_MAX_BYTES = 200 * 1024 * 1024;
-  const MINERU_STALE_MS = 30 * 60 * 1000;
+  const MINERU_DEADLINE_MS = 600 * 1000;
+  const MINERU_POLL_MS = 10 * 1000;
   const MINERU_JOB_MAX_AGE_MS = 24 * 60 * 60 * 1000;
   const mineruSubmitting = new Map();
+  const mineruRunners = new Map();
 
   function mineruToken() {
     return String(getPref("mineruToken") || "").trim();
@@ -783,11 +785,14 @@ var AgentMCP = new function () {
       } catch (e) {}
       throw new ABError(502, "ocr_network", `Uploading the PDF to MinerU failed (HTTP ${up.status}${detail})`);
     }
+    let submittedAt = Date.now();
     return {
       batchId: info.batch_id,
       dataId,
       fileName,
-      submittedAt: Date.now(),
+      submittedAt,
+      deadline: submittedAt + MINERU_DEADLINE_MS,
+      state: "waiting-file",
       libraryID: att.libraryID,
       attachmentKey: att.key,
       md5: att.attachmentMD5 || null,
@@ -824,18 +829,27 @@ var AgentMCP = new function () {
   }
 
   async function mineruText(att, path) {
+    let key = mineruJobKey(att);
     let cachePath = mineruCachePath(att);
     let cached = await readTextIfExists(cachePath);
-    if (cached && cached.trim()) return { content: cached, cached: true };
+    if (cached && cached.trim()) {
+      let done = (await readMineruJobs())[key];
+      return {
+        content: cached,
+        cached: true,
+        indexed: done ? done.indexed === true : undefined,
+        indexError: done ? done.indexError : null,
+      };
+    }
 
-    let key = mineruJobKey(att);
     let jobs = await readMineruJobs();
     let job = jobs[key];
-    if (job && Date.now() - job.submittedAt > MINERU_JOB_MAX_AGE_MS) {
+    if (job && (job.state === "done" || Date.now() - job.submittedAt > MINERU_JOB_MAX_AGE_MS)) {
       delete jobs[key];
       await writeMineruJobs(jobs);
       job = null;
     }
+
     if (!job) {
       let inflight = mineruSubmitting.get(key);
       if (inflight) {
@@ -855,27 +869,107 @@ var AgentMCP = new function () {
         jobs[key] = job;
         await writeMineruJobs(jobs);
       }
+      if (!job) throw new ABError(502, "ocr_failed", "Could not start a MinerU job");
+      kickMineruJob(key, att);
+      return { pending: true, state: job.state || "waiting-file", jobId: job.batchId };
     }
-    if (!job) throw new ABError(502, "ocr_failed", "Could not start a MinerU job");
-    if (Date.now() - job.submittedAt > MINERU_STALE_MS) {
-      jobs = await readMineruJobs();
-      if (jobs[key] && jobs[key].batchId === job.batchId) {
-        delete jobs[key];
-        await writeMineruJobs(jobs);
+
+    if (job.state === "failed") {
+      if (job.error === "timeout") {
+        throw new ABError(502, "ocr_timeout", "MinerU did not finish within 600 seconds; call again with ocr=\"force\" to resubmit");
       }
-      return { pending: true, stale: true, state: "stale", jobId: job.batchId };
+      throw new ABError(502, "ocr_failed", `MinerU OCR failed: ${job.error || "unknown error"}`);
     }
-    let result = await mineruPoll(job);
-    if (result.state === "done") {
-      await writeMineruCache(att, result.content);
-      jobs = await readMineruJobs();
-      if (jobs[key] && jobs[key].batchId === job.batchId) {
-        delete jobs[key];
+
+    if (Date.now() > (job.deadline || job.submittedAt + MINERU_DEADLINE_MS)) {
+      job.state = "failed";
+      job.error = "timeout";
+      jobs[key] = job;
+      await writeMineruJobs(jobs);
+      throw new ABError(502, "ocr_timeout", "MinerU did not finish within 600 seconds; call again with ocr=\"force\" to resubmit");
+    }
+
+    // Already submitted: return immediately and let the background runner finish.
+    kickMineruJob(key, att);
+    return {
+      pending: true,
+      state: job.state || "processing",
+      jobId: job.batchId,
+      ...(job.progress ? { progress: job.progress } : {}),
+    };
+  }
+
+  function kickMineruJob(key, att) {
+    if (mineruRunners.has(key)) return;
+    mineruRunners.set(key, true);
+    mineruRunJob(key, att)
+      .catch((e) => Zotero.debug("AgentMCP: mineru runner error: " + ((e && e.message) || e)))
+      .finally(() => mineruRunners.delete(key));
+  }
+
+  async function mineruRunJob(key, att) {
+    while (true) {
+      let jobs = await readMineruJobs();
+      let job = jobs[key];
+      if (!job || job.state === "done" || job.state === "failed") return;
+      if (Date.now() > (job.deadline || job.submittedAt + MINERU_DEADLINE_MS)) {
+        job.state = "failed";
+        job.error = "timeout";
+        jobs[key] = job;
         await writeMineruJobs(jobs);
+        return;
       }
-      return { content: result.content, cached: false };
+      await Zotero.Promise.delay(MINERU_POLL_MS);
+      try {
+        let result = await mineruPoll(job);
+        jobs = await readMineruJobs();
+        job = jobs[key] || job;
+        if (result.state === "done") {
+          await writeMineruCache(att, result.content);
+          job.state = "done";
+          job.finishedAt = Date.now();
+          job.progress = null;
+          try {
+            if (getPref("ocrWriteIndex") !== false) {
+              await writeFulltextCache(att.libraryID, att, stripMarkdownImages(result.content));
+              job.indexed = true;
+            }
+          } catch (e) {
+            job.indexError = String((e && e.message) || e);
+          }
+          jobs[key] = job;
+          await writeMineruJobs(jobs);
+          return;
+        }
+        job.state = result.state;
+        job.progress = result.progress || null;
+        job.lastPollAt = Date.now();
+        job.pollErrors = 0;
+        jobs[key] = job;
+        await writeMineruJobs(jobs);
+      } catch (e) {
+        jobs = await readMineruJobs();
+        job = jobs[key] || job;
+        if (e instanceof ABError && (e.code === "ocr_failed" || e.code === "ocr_auth_failed" || e.code === "ocr_too_large")) {
+          job.state = "failed";
+          job.error = e.message;
+          jobs[key] = job;
+          await writeMineruJobs(jobs);
+          return;
+        }
+        job.lastPollError = String((e && e.message) || e);
+        job.pollErrors = (job.pollErrors || 0) + 1;
+        jobs[key] = job;
+        await writeMineruJobs(jobs);
+        if (job.pollErrors >= 6) {
+          job.state = "failed";
+          job.error = job.lastPollError;
+          jobs[key] = job;
+          await writeMineruJobs(jobs);
+          return;
+        }
+      }
     }
-    return { pending: true, state: result.state, progress: result.progress, jobId: job.batchId };
   }
 
   function stripMarkdownImages(md) {
@@ -973,21 +1067,14 @@ var AgentMCP = new function () {
           jobId: result.jobId,
           mineruState: result.state,
           ...(result.progress ? { progress: result.progress } : {}),
-          hint: result.stale
-            ? "The previous MinerU job expired; call zotero_get_fulltext again for this key to submit a new one."
-            : "MinerU is parsing this PDF. Call zotero_get_fulltext again for the same key in 20-30 seconds; the existing job is polled, not resubmitted.",
+          deadlineMs: MINERU_DEADLINE_MS,
+          hint:
+            "OCR runs in the background in Zotero — keep working and call zotero_get_fulltext again later for this key. " +
+            "The result is cached and indexed when it completes; the job fails with ocr_timeout after 600 seconds.",
         };
       }
-      let indexed = false;
-      let indexError = null;
-      if (getPref("ocrWriteIndex") !== false) {
-        try {
-          await writeFulltextCache(item.libraryID, att, stripMarkdownImages(result.content));
-          indexed = true;
-        } catch (e) {
-          indexError = String((e && e.message) || e);
-        }
-      }
+      let indexed = result.indexed === true;
+      let indexError = result.indexError || null;
       return sliceFulltext(
         {
           content: result.content,

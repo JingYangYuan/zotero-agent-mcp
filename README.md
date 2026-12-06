@@ -152,7 +152,7 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
 | 接入 agent | 20 个客户端逐行状态与 `[接入]` / `[更新]` / `[撤销]` · 全部接入 · 连接测试 · 自动同步 · 安装/撤销 Skill · 手动接入复制卡 |
 | 高级设置 | 六个功能作用域开关 · 库白名单 · 审计日志开关与查看 · 打开桥接目录 · 复制通用 `curl` |
 
-**扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 会返回 `status: "pending"` 并在后台用 MinerU 精准解析 API 识别，20–30 秒后再次调用同一 `key` 即可取回文本（同一任务续跑，不会重复提交或重复计费）；识别结果缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，并按设置写回 Zotero 全文索引。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
+**扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 提交 MinerU 精准解析后**立即返回** `status: "pending"`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待，可以继续做别的事；稍后用同一 `key` 再调即可取回文本（不会重复提交或重复计费），600 秒未完成报 `502 ocr_timeout`。识别结果缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，并按设置写回 Zotero 全文索引。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
 
 ## 性能与测试
 

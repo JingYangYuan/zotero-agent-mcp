@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2 — 2026-12-06
+
+**MinerU OCR 改为后台任务（600 秒上限）**
+
+- `zotero_get_fulltext` 提交 OCR 后立即返回 `{status:"pending", jobId, mineruState, deadlineMs}`，不再要求调用方等待或按 20–30 秒轮询。
+- 插件在 Zotero 进程内每 10 秒轮询 MinerU；解析完成后自动下载结果 zip、写 Markdown 缓存并写回 Zotero 全文索引，期间 agent 可以继续其他工作。
+- 超过 600 秒未完成则标记失败，调用方收到 `502 ocr_timeout`；传 `ocr:"force"` 可重新提交。轮询连续失败 6 次（约 1 分钟）也会失败并记录原因。
+- 任务状态持久化在 `<数据目录>/zotero-agent-mcp/mineru-jobs.json`，Zotero 重启后下一次调用会续跑同一个 `batch_id`。
+
 ## 0.7.1 — 2026-12-06
 
 **修复 MinerU 上传 403（SignatureDoesNotMatch）**

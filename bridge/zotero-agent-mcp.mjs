@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.7.1";
+const VERSION = "0.7.2";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -201,7 +201,7 @@ const TOOLS_ALL = [
   },
   {
     name: "zotero_get_fulltext",
-    description: "Read attachment text (offset/max). Scanned PDFs OCR'd if configured; pending=retry later.",
+    description: "Read text (offset/max). Scanned PDFs OCR in background; pending=check later, 600s cap.",
     annotations: RO,
     inputSchema: {
       type: "object",
