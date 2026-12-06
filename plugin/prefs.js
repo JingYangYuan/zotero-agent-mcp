@@ -412,8 +412,13 @@
       mineruInput.setAttribute("type", show ? "text" : "password");
       $("ab-mineru-toggle").setAttribute("label", show ? "隐藏" : "显示");
     });
-    bindCheck("ab-auto-download", "autoDownloadFiles");
-    bindCheck("ab-ocr-index", "ocrWriteIndex");
+    $("ab-mineru-link")?.addEventListener("click", () => {
+      try {
+        Zotero.launchURL("https://mineru.net/apiManage");
+      } catch (e) {
+        Zotero.debug("AgentMCP: launchURL failed: " + e);
+      }
+    });
 
     $("ab-manual-node")?.addEventListener("command", async () => {
       try {

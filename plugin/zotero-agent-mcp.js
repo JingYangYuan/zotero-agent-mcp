@@ -43,8 +43,6 @@ var AgentMCP = new function () {
     audit: true,
     autoSync: true,
     mineruToken: "",
-    autoDownloadFiles: true,
-    ocrWriteIndex: true,
   };
 
   let registeredEndpoints = [];
@@ -506,7 +504,7 @@ var AgentMCP = new function () {
     let path = await att.getFilePathAsync();
     if (path) return path;
     let diag = attachmentDiag(att);
-    if (!download || getPref("autoDownloadFiles") === false) {
+    if (!download) {
       throw new ABError(404, "file_missing", `Attachment file not found on disk (${diag}); automatic download is disabled in settings`);
     }
     if (!scopeEnabled("files")) {
@@ -936,10 +934,8 @@ var AgentMCP = new function () {
           job.finishedAt = Date.now();
           job.progress = null;
           try {
-            if (getPref("ocrWriteIndex") !== false) {
-              await writeFulltextCache(att.libraryID, att, stripMarkdownImages(result.content));
-              job.indexed = true;
-            }
+            await writeFulltextCache(att.libraryID, att, stripMarkdownImages(result.content));
+            job.indexed = true;
           } catch (e) {
             job.indexError = String((e && e.message) || e);
           }

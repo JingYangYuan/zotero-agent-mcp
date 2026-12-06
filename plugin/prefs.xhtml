@@ -22,6 +22,7 @@
     .zam-client:last-of-type { border-bottom: 0; }
     .zam-client button { font-size: 11px; min-height: 22px; }
     .zam-hint { font-size: 10px; color: rgba(127,127,127,.9); }
+    .zam-link { color: #0a84ff; text-decoration: underline; cursor: pointer; font-size: 11px; }
     .zam-manual { margin-top: 8px; padding: 8px 10px; border-radius: 6px;
       border: 1px dashed rgba(127,127,127,.38); background: rgba(127,127,127,.06); }
     .zam-manual-title { font-size: 12px; font-weight: 600; }
@@ -71,10 +72,7 @@
                     spellcheck="false" style="flex:1;min-width:150px" placeholder="留空 = 不启用扫描件 OCR"/>
         <button id="ab-mineru-toggle" label="显示"/>
       </hbox>
-      <label is="zotero-text-link" value="https://mineru.net/apiManage" href="https://mineru.net/apiManage"/>
-      <separator class="thin"/>
-      <checkbox id="ab-auto-download" label="附件不在本机时自动从 Zotero 同步下载（支持 Zotero Storage 与 WebDAV）" native="true"/>
-      <checkbox id="ab-ocr-index" label="OCR 结果写回 Zotero 全文索引（可在 Zotero 内搜索，会提升库版本）" native="true"/>
+      <description id="ab-mineru-link" class="zam-link">https://mineru.net/apiManage</description>
     </groupbox>
 
     <groupbox>
