@@ -3368,17 +3368,32 @@ var AgentMCP = new function () {
       // trash() trashed the descendants too; restoring the parent in Zotero's
       // UI brings its subcollections back, so clear their deleted rows as well.
       if (restoring) {
-        let descendants = [];
+        // Walk the collection tree in SQL: getDescendents() skips trashed
+        // children, which is exactly the case we need to restore.
         try {
-          await col.loadAllData();
-          descendants = col
-            .getDescendents(false, "collection", true)
-            .map((d) => d.id)
-            .filter(Boolean);
-        } catch (e) {}
-        if (descendants.length) {
-          let placeholders = descendants.map(() => "(?)").join(",");
-          await Zotero.DB.queryAsync(`DELETE FROM deletedCollections WHERE collectionID IN (${placeholders})`, descendants);
+          let ids = [col.id];
+          let frontier = [col.id];
+          for (let round = 0; round < 20 && frontier.length; round++) {
+            let placeholders = frontier.map(() => "?").join(",");
+            let rows = await Zotero.DB.queryAsync(
+              `SELECT collectionID FROM collections WHERE parentCollectionID IN (${placeholders})`,
+              frontier
+            );
+            let next = [];
+            for (let r of rows) {
+              if (!ids.includes(r.collectionID)) {
+                ids.push(r.collectionID);
+                next.push(r.collectionID);
+              }
+            }
+            frontier = next;
+          }
+          if (ids.length) {
+            let ph = ids.map(() => "(?)").join(",");
+            await Zotero.DB.queryAsync(`DELETE FROM deletedCollections WHERE collectionID IN (${ph})`, ids);
+          }
+        } catch (e) {
+          Zotero.debug("AgentMCP: collection cascade restore failed: " + e);
         }
       }
     } catch (e) {
@@ -3675,10 +3690,27 @@ var AgentMCP = new function () {
     }
     let names = data.tags.slice(0, 200).map((t) => String(t || "").trim()).filter(Boolean);
     let tagIDs = names.map((n) => Zotero.Tags.getID(n)).filter((id) => !!id);
+    let purged = 0;
     if (tagIDs.length) {
-      await Zotero.Tags.removeFromLibrary(libraryID, tagIDs);
+      // Zotero's removeFromLibrary() throws "Parameter 1 is undefined" when a
+      // tag has no associated items (UPDATE ... WHERE itemID IN ()). Split the
+      // unused ones out and purge them directly.
+      let rows = await Zotero.DB.queryAsync(
+        `SELECT DISTINCT IT.tagID AS tagID FROM itemTags IT
+         JOIN items USING (itemID)
+         WHERE items.libraryID=? AND IT.tagID IN (${tagIDs.map(() => "?").join(",")})`,
+        [libraryID, ...tagIDs]
+      );
+      let hasItems = new Set(rows.map((r) => r.tagID));
+      let used = tagIDs.filter((id) => hasItems.has(id));
+      let unused = tagIDs.filter((id) => !hasItems.has(id));
+      if (used.length) await Zotero.Tags.removeFromLibrary(libraryID, used);
+      if (unused.length) {
+        await Zotero.Tags.purge(unused);
+        purged = unused.length;
+      }
     }
-    return { libraryID, requested: names.length, deleted: tagIDs.length };
+    return { libraryID, requested: names.length, deleted: tagIDs.length, ...(purged ? { purged } : {}) };
   };
 
   // ---------- saved searches (v0.5.0) ----------

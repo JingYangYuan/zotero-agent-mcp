@@ -334,6 +334,7 @@ try {
       ok("zotero_create_collection", true);
       const sub = await tool("zotero_create_collection", { name: "zotero-agent-mcp-e2e-sub", parent: collKey });
       ok("zotero_create_collection sub", !sub.isError && sub.parsed?.parentKey === collKey, sub.text?.slice(0, 200));
+      const subKey = sub.parsed?.key;
       const found = await tool("zotero_search_collections", { query: "e2e-manage" });
       ok("zotero_search_collections", !found.isError && found.parsed?.collections?.some((c) => c.key === collKey), found.text?.slice(0, 200));
       const empty = await tool("zotero_get_collection_items", { key: collKey });
@@ -358,6 +359,8 @@ try {
         !restoreColl.isError && restoreColl.parsed?.deleted === false,
         restoreColl.text?.slice(0, 200)
       );
+      const restoredChild = await tool("zotero_get_collection_items", { key: subKey });
+      ok("restored child collection", !restoredChild.isError, restoredChild.text?.slice(0, 200));
 
       const item = await tool("zotero_add_item", {
         item_type: "journalArticle",

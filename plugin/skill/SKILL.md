@@ -55,7 +55,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | 库内标签（支持 `query` 过滤与 `limit`/`offset` 分页） | `zotero_get_tags` |
 | 保存的检索：列表/执行（支持 `limit`/`offset`/`compact`） | `zotero_get_searches` / `zotero_run_search` |
 
-> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑（忽略旧 OCR 缓存）并返回 `pending`，之后 `auto` 读取通常仍是 `fulltext-cache`，只有索引写回失败时才返回 `mineru-cache`。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载；`ocr:"never"` 关闭 OCR。OCR 图片会解压到缓存目录并改写为本地 `file://` 路径。
+> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑（忽略旧 OCR 缓存，有文字层的 PDF 会被 OCR 结果覆盖原生全文缓存）并返回 `pending`，之后 `auto` 读取通常仍是 `fulltext-cache`，只有索引写回失败时才返回 `mineru-cache`。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载；`ocr:"never"` 关闭 OCR。OCR 图片会解压到缓存目录并改写为本地 `file://` 路径。
 
 ### 写入与整理
 | 任务 | 工具 |

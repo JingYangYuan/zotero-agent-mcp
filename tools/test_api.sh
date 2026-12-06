@@ -259,6 +259,7 @@ if [ "${MANAGE_TEST:-0}" = "1" ]; then
   fi
   check "manage: create subcollection -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
     -d "{\"name\":\"zotero-agent-mcp-e2e-sub\",\"parent\":\"$MCOLL\"}" "$BASE/collection"
+  MSUB=$(echo "$LAST_BODY" | "$PY" -c "import sys,json;print(json.load(sys.stdin).get('key',''))" 2>/dev/null)
   check "manage: search collections -> 200" 200 -H "$AUTH" "$BASE/collections/search?q=e2e-manage"
   if echo "$LAST_BODY" | "$PY" -c "import sys,json;d=json.load(sys.stdin);assert any(c['key']=='$MCOLL' and 'e2e-sub' in c['path'] for c in d['collections']) or any('e2e-manage' in c['name'] for c in d['collections']),d" 2>/dev/null; then
     PASS=$((PASS+1)); echo "PASS  search collections finds manage collection"
@@ -281,6 +282,7 @@ if [ "${MANAGE_TEST:-0}" = "1" ]; then
   check "manage: restore collection -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
     -d '{"deleted":false}' "$BASE/collection/$MCOLL/update"
   check "manage: restored collection items -> 200" 200 -H "$AUTH" "$BASE/collection/$MCOLL/items"
+  check "manage: restored child collection items -> 200" 200 -H "$AUTH" "$BASE/collection/$MSUB/items"
 
   # ---- pure-metadata item + update/delete cycle ----
   check "manage: create metadata-only item -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \

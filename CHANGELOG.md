@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.10 — 2026-12-06
+
+**收尾三项：父集合级联恢复、delete_tags 空关联 500、versions 分页确认**
+
+- `zotero_update_collection {deleted:false}` 恢复父集合时，用 SQL 遍历整棵集合树并清除所有后代的 `deletedCollections` 记录；`getDescendents()` 会跳过回收站子集合，不能作为恢复依据。
+- `zotero_delete_tags` 先区分有无关联条目的标签：有条目的走 `removeFromLibrary`，无条目的用 `Tags.purge()` 直接清理，避开 Zotero 在空 `itemIDs` 上 `UPDATE ... IN ()` 的 500（此前属于“标签已删但报错”的部分成功）。
+- `zotero_versions` 的 `limit`/`offset` 在 0.7.9 的工具 schema 中已存在（全新桥进程验证通过）；若客户端仍看不到，重启 MCP 客户端或改用本地 node 桥 / `npx -y zotero-agent-mcp@0.7.10`，旧进程不会热更新 tools/list。
+
 ## 0.7.9 — 2026-12-06
 
 **补全全文检索 + 集合筛选**
