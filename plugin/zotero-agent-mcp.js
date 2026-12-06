@@ -828,7 +828,7 @@ var AgentMCP = new function () {
     return { state: state || "pending", progress };
   }
 
-  async function mineruText(att, path) {
+  async function mineruText(att, path, force = false) {
     let key = mineruJobKey(att);
     let cachePath = mineruCachePath(att);
     let cached = await readTextIfExists(cachePath);
@@ -848,6 +848,19 @@ var AgentMCP = new function () {
       delete jobs[key];
       await writeMineruJobs(jobs);
       job = null;
+    }
+
+    if (job && job.state === "failed") {
+      if (force) {
+        // explicit ocr="force" clears the failed record and submits a new batch
+        delete jobs[key];
+        await writeMineruJobs(jobs);
+        job = null;
+      } else if (job.error === "timeout") {
+        throw new ABError(502, "ocr_timeout", "MinerU did not finish within 600 seconds; call again with ocr=\"force\" to resubmit");
+      } else {
+        throw new ABError(502, "ocr_failed", `MinerU OCR failed: ${job.error || "unknown error"}`);
+      }
     }
 
     if (!job) {
@@ -872,13 +885,6 @@ var AgentMCP = new function () {
       if (!job) throw new ABError(502, "ocr_failed", "Could not start a MinerU job");
       kickMineruJob(key, att);
       return { pending: true, state: job.state || "waiting-file", jobId: job.batchId };
-    }
-
-    if (job.state === "failed") {
-      if (job.error === "timeout") {
-        throw new ABError(502, "ocr_timeout", "MinerU did not finish within 600 seconds; call again with ocr=\"force\" to resubmit");
-      }
-      throw new ABError(502, "ocr_failed", `MinerU OCR failed: ${job.error || "unknown error"}`);
     }
 
     if (Date.now() > (job.deadline || job.submittedAt + MINERU_DEADLINE_MS)) {
@@ -1055,7 +1061,7 @@ var AgentMCP = new function () {
       }
       let result;
       try {
-        result = await mineruText(att, path);
+        result = await mineruText(att, path, ocr === "force");
       } catch (e) {
         if (e instanceof ABError) throw e;
         throw new ABError(502, "ocr_network", `MinerU request failed: ${e && e.message ? e.message : e}`);
