@@ -23,6 +23,14 @@ var AgentMCP = new function () {
   const MAX_NOTE_CHARS = 500000;
   const MAX_FILE_BYTES_DEFAULT = 20971520; // 20 MB
 
+  // Zotero 10 removed Item#getItemTypeName(); fall back to ItemTypes.getName.
+  const typeName = (it) => {
+    if (!it) return "";
+    if (typeof it.getItemTypeName === "function") return it.getItemTypeName();
+    try { return Zotero.ItemTypes.getName(it.itemTypeID); } catch (e) {}
+    return it.itemType || "";
+  };
+
   const DEFAULTS = {
     enabled: true,
     "scope-read": true,
@@ -322,7 +330,7 @@ var AgentMCP = new function () {
       key: item.key,
       libraryID: item.libraryID,
       library: Zotero.Libraries.getName(item.libraryID),
-      itemType: d.itemType || item.getItemTypeName(),
+      itemType: d.itemType || typeName(item),
     };
     if (item.parentKey) out.parentKey = item.parentKey;
     for (let [k, v] of Object.entries(d)) {
@@ -2440,7 +2448,7 @@ var AgentMCP = new function () {
       created: true,
       mode: file ? mode : "metadata",
       itemKey: item ? item.key : parent.key,
-      itemType: item ? item.getItemTypeName() : parent.getItemTypeName(),
+      itemType: item ? typeName(item) : typeName(parent),
       itemTitle: item ? item.getField("title") : parent.getField("title"),
       skippedFields,
       libraryID,
@@ -2753,7 +2761,7 @@ var AgentMCP = new function () {
     } catch (e) {
       throw new ABError(400, "bad_request", `Could not update item: ${e && e.message ? e.message : e}`);
     }
-    return { key: item.key, itemType: item.getItemTypeName(), version: item.version, deleted: !!item.deleted, skippedFields, libraryID };
+    return { key: item.key, itemType: typeName(item), version: item.version, deleted: !!item.deleted, skippedFields, libraryID };
   };
 
   const hDeleteItem = async (ctx) => {

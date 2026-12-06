@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.5 — 2026-12-06
+
+**修复 Zotero 10 兼容性：`Item#getItemTypeName` 已被移除**
+
+- `plugin/zotero-agent-mcp.js`：新增 `typeName()` 兜底，优先调用 `item.getItemTypeName()`，不存在时回退到 `Zotero.ItemTypes.getName(item.itemTypeID)`。
+- 修复 Zotero 10.0.10 下 `zotero_add_item` / `zotero_update_item` / `zotero_get_item` 返回 500 `item.getItemTypeName is not a function` 的问题。
+- 兼容旧版 Zotero（`getItemTypeName` 仍存在），无需迁移。
+
 ## 0.6.4 — 2026-12-06
 
 **全面排查并修复 MCP 桥接与后端参数别名不一致、字段静默丢弃及条目类型更新缺陷**
