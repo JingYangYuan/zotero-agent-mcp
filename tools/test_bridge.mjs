@@ -214,7 +214,9 @@ try {
   const item = await tool("zotero_get_item", { key });
   ok("zotero_get_item metadata", !item.isError && item.parsed?.key === key && item.parsed?.itemType, item.text?.slice(0, 200));
 
-  const ft = await tool("zotero_get_fulltext", { key, max_chars: 3000 });
+  // ocr:"never" keeps the suite deterministic: on a machine with a MinerU token
+  // a scanned PDF would otherwise submit a real (paid) OCR job.
+  const ft = await tool("zotero_get_fulltext", { key, max_chars: 3000, ocr: "never" });
   ok(
     "zotero_get_fulltext ok or clean error",
     !ft.isError === true || Number.isInteger(ft.parsed) === false, // isError handled below

@@ -393,6 +393,28 @@
     $("ab-test")?.addEventListener("command", runTest);
     bindCheck("ab-autosync", "autoSync");
 
+    // MinerU OCR settings
+    let mineruInput = $("ab-mineru-token");
+    if (mineruInput) {
+      mineruInput.value = String(P("mineruToken") || "");
+      mineruInput.addEventListener("change", () => {
+        let v = mineruInput.value.trim();
+        S("mineruToken", v);
+        try {
+          api().setMineruToken(v).catch(() => {});
+        } catch (e) {}
+        toast(v ? "MinerU Token 已保存" : "已清除 MinerU Token");
+      });
+    }
+    $("ab-mineru-toggle")?.addEventListener("command", () => {
+      if (!mineruInput) return;
+      let show = mineruInput.getAttribute("type") !== "text";
+      mineruInput.setAttribute("type", show ? "text" : "password");
+      $("ab-mineru-toggle").setAttribute("label", show ? "隐藏" : "显示");
+    });
+    bindCheck("ab-auto-download", "autoDownloadFiles");
+    bindCheck("ab-ocr-index", "ocrWriteIndex");
+
     $("ab-manual-node")?.addEventListener("command", async () => {
       try {
         let entry = await api().serverEntry("node");

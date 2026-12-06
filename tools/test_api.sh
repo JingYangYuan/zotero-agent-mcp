@@ -119,8 +119,8 @@ echo "== fulltext scope =="
 # The item under test depends on library contents: accept 200, or the clean
 # no-attachment / no-text-layer errors (a text-bearing assertion runs below
 # against the suite's own PDF when CREATE_ITEM_TEST=1)
-check_re "fulltext (auto best PDF)"  "200|404|415" -H "$AUTH" "$BASE/item/$KEY/fulltext?maxChars=5000"
-check_re "fulltext offset"           "200|404|415" -H "$AUTH" "$BASE/item/$KEY/fulltext?offset=10&maxChars=500"
+check_re "fulltext (auto best PDF)"  "200|404|415" -H "$AUTH" "$BASE/item/$KEY/fulltext?maxChars=5000&ocr=never"
+check_re "fulltext offset"           "200|404|415" -H "$AUTH" "$BASE/item/$KEY/fulltext?offset=10&maxChars=500&ocr=never"
 
 echo "== annotations scope =="
 check "annotations"                 200 -H "$AUTH" "$BASE/item/$KEY/annotations"
@@ -164,7 +164,7 @@ if [ "${CREATE_ITEM_TEST:-0}" = "1" ]; then
   else
     FAIL=$((FAIL+1)); echo "FAIL  metadata roundtrip (fields+creators)"; echo "$LAST_BODY" | head -c 400; echo
   fi
-  check "created item fulltext -> 200" 200 -H "$AUTH" "$BASE/item/$MKEY/fulltext?maxChars=2000"
+  check "created item fulltext -> 200" 200 -H "$AUTH" "$BASE/item/$MKEY/fulltext?maxChars=2000&ocr=never"
   if echo "$LAST_BODY" | "$PY" -c "import sys,json;d=json.load(sys.stdin);assert 'fulltext probe' in d.get('content',''),d" 2>/dev/null; then
     PASS=$((PASS+1)); echo "PASS  created item fulltext carries probe text"
   else

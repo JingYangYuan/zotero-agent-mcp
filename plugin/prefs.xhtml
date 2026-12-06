@@ -64,6 +64,20 @@
     </groupbox>
 
     <groupbox>
+      <label><html:h2>全文与附件</html:h2></label>
+      <hbox align="center">
+        <label value="MinerU Token" control="ab-mineru-token"/>
+        <html:input id="ab-mineru-token" type="password" class="zam-mono"
+                    spellcheck="false" style="flex:1;min-width:150px" placeholder="留空 = 不启用扫描件 OCR"/>
+        <button id="ab-mineru-toggle" label="显示"/>
+      </hbox>
+      <description class="zam-hint">扫描版 PDF 无文字层时，自动上传到 mineru.net 精准解析 API 做 OCR，并写回 Zotero 全文索引。Token 在 mineru.net「API 管理」页创建，仅存本机，升级插件后保留。</description>
+      <separator class="thin"/>
+      <checkbox id="ab-auto-download" label="附件不在本机时自动从 Zotero 同步下载（支持 Zotero Storage 与 WebDAV）" native="true"/>
+      <checkbox id="ab-ocr-index" label="OCR 结果写回 Zotero 全文索引（可在 Zotero 内搜索，会提升库版本）" native="true"/>
+    </groupbox>
+
+    <groupbox>
       <label><html:h2>接入 agent</html:h2></label>
       <hbox align="center">
         <description id="zam-client-summary" flex="1">检测中…</description>

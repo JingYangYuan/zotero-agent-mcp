@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 — 2026-12-06
+
+**扫描件自动 OCR（MinerU）与附件按需下载**
+
+### 扫描件 OCR
+- `zotero_get_fulltext` 新增 `ocr` 参数（`auto` / `force` / `never`，默认 `auto`）：PDF 没有文字层时自动调用 [MinerU 精准解析 API v4](https://mineru.net/apiManage/docs) 识别，返回 `sourceType: "mineru"`。
+- MinerU 是异步任务：首次调用上传 PDF 并返回 `status: "pending"`，之后用同一 `key` 再次调用会轮询同一个 `batch_id`，不会重复提交或重复计费；识别结果缓存到 `<数据目录>/zotero-agent-mcp/mineru/`。
+- 识别文本按设置写回 Zotero 全文索引（`ocrWriteIndex`，默认开），Zotero 界面内也能搜到；群组只读库自动跳过，返回 `indexed: false`。
+- 修复 `getFulltext` 补索引后未重新读取 `.zotero-ft-cache`、导致首次索引成功的附件仍报 `415 extraction_unavailable` 的缺陷。
+- 新增错误码：`502 ocr_auth_failed` / `502 ocr_failed` / `502 ocr_network` / `413 ocr_too_large` / `504 download_timeout`。
+
+### 附件按需下载
+- `404 file_missing` 不再直接失败：存储型附件（`imported_file` / `imported_url`）缺失时，调用 `Zotero.Sync.Runner.downloadFile` 触发 Zotero 自身按需下载，Zotero Storage 与 WebDAV 均适用，下载完成后再返回本地路径。
+- 该兜底接入 `/item/:key/file`、`/item/:key/path` 与全文读取；错误信息带上 `linkMode`、同步协议、`verified` 与失败原因，便于定位「未登录 / 文件从未上传 / linked file 失效」。
+- 下载最长等待 120 秒，超时返回 `504 download_timeout`（下载在后台继续，重试会复用同一任务）。
+
+### 设置面板
+- 新增「全文与附件」区块：MinerU Token（掩码显示，仅存本机）、附件自动下载开关、OCR 写回索引开关。
+- MinerU Token 同时备份到 `<数据目录>/zotero-agent-mcp/mineru-token`，重装/升级插件后自动恢复，无需重输。
+
+### 测试
+- `tools/test_api.sh`、`tools/test_bridge.mjs` 的全文断言固定传 `ocr=never`，避免在已配置 Token 的机器上触发真实 OCR 费用。
+
 ## 0.6.5 — 2026-12-06
 
 **修复 Zotero 10 兼容性：`Item#getItemTypeName` 已被移除**

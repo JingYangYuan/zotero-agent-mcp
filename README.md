@@ -20,7 +20,7 @@
 | 条件检索 | `/search` ⇄ `zotero_search`（支持纯 `tag`/`item_type`/`collection` 筛选） | read |
 | 最近条目与回收站 | `/items/recent`、`/items/trash` ⇄ `zotero_recent`、`zotero_get_trash` | read |
 | 元数据与子内容 | `/item/:key`、`/item/:key/children` ⇄ `zotero_get_item`、`zotero_get_children` | read |
-| 全文索引读写 | `/item/:key/fulltext`、`POST /item/:key/fulltext/set` ⇄ `zotero_get_fulltext`、`zotero_set_fulltext` | fulltext |
+| 全文索引读写 | `/item/:key/fulltext`、`POST /item/:key/fulltext/set` ⇄ `zotero_get_fulltext`、`zotero_set_fulltext`；扫描件可 `?ocr=auto|force|never` 走 MinerU | fulltext |
 | 高亮与批注 | `/item/:key/annotations` ⇄ `zotero_get_annotations` | annotations |
 | 引文与格式化导出 | `/item/:key/cite` ⇄ `zotero_cite`（CSL / BibTeX / RIS / CSL-JSON / CSV） | export |
 | 附件与本地路径 | `/item/:key/file`、`/item/:key/path` ⇄ `zotero_get_item`、`zotero_get_attachment_path` | files |
@@ -148,8 +148,11 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
 |---|---|
 | 状态栏 | 版本号 · 运行状态 · 当前实际 `baseUrl`（跟随 Zotero 端口） |
 | 服务控制 | 持久化启用开关 · 访问令牌（掩码显示 / 复制 / 确认后重新生成） |
+| 全文与附件 | MinerU Token（掩码显示，升级后保留） · 附件缺失时自动同步下载 · OCR 结果写回全文索引 |
 | 接入 agent | 20 个客户端逐行状态与 `[接入]` / `[更新]` / `[撤销]` · 全部接入 · 连接测试 · 自动同步 · 安装/撤销 Skill · 手动接入复制卡 |
 | 高级设置 | 六个功能作用域开关 · 库白名单 · 审计日志开关与查看 · 打开桥接目录 · 复制通用 `curl` |
+
+**扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 会返回 `status: "pending"` 并在后台用 MinerU 精准解析 API 识别，20–30 秒后再次调用同一 `key` 即可取回文本（同一任务续跑，不会重复提交或重复计费）；识别结果缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，并按设置写回 Zotero 全文索引。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
 
 ## 性能与测试
 

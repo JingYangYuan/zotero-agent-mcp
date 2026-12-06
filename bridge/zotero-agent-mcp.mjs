@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.6.5";
+const VERSION = "0.7.0";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -201,7 +201,7 @@ const TOOLS_ALL = [
   },
   {
     name: "zotero_get_fulltext",
-    description: "Read attachment text; paginate via offset/max.",
+    description: "Read attachment text (offset/max). Scanned PDFs OCR'd if configured; pending=retry later.",
     annotations: RO,
     inputSchema: {
       type: "object",
@@ -210,6 +210,7 @@ const TOOLS_ALL = [
         library: LIB,
         offset: N,
         max_chars: { type: "number", description: "def 200000" },
+        ocr: { type: "string", enum: ["auto", "force", "never"], description: "def auto; force=redo OCR, never=415" },
       },
       required: ["key"],
     },
@@ -620,7 +621,12 @@ async function callTool(name, args) {
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}`, { query: { library: args.library } });
     case "zotero_get_fulltext":
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext`, {
-        query: { library: args.library, offset: args.offset, maxChars: pick(args, "max_chars", "maxChars") },
+        query: {
+          library: args.library,
+          offset: args.offset,
+          maxChars: pick(args, "max_chars", "maxChars"),
+          ocr: args.ocr,
+        },
       });
     case "zotero_get_annotations":
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/annotations`, { query: { library: args.library } });
