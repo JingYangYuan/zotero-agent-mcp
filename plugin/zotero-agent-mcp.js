@@ -3323,11 +3323,29 @@ var AgentMCP = new function () {
         col.parentID = parent.id;
       }
     }
+    let restoring = false;
     if (data.deleted !== undefined) {
-      col.deleted = !!data.deleted;
+      col.deleted = boolParam(data.deleted);
+      restoring = !col.deleted;
     }
     try {
       await col.saveTx();
+      // trash() trashed the descendants too; restoring the parent in Zotero's
+      // UI brings its subcollections back, so clear their deleted rows as well.
+      if (restoring) {
+        let descendants = [];
+        try {
+          await col.loadAllData();
+          descendants = col
+            .getDescendents(false, "collection", true)
+            .map((d) => d.id)
+            .filter(Boolean);
+        } catch (e) {}
+        if (descendants.length) {
+          let placeholders = descendants.map(() => "(?)").join(",");
+          await Zotero.DB.queryAsync(`DELETE FROM deletedCollections WHERE collectionID IN (${placeholders})`, descendants);
+        }
+      }
     } catch (e) {
       throw new ABError(400, "bad_request", `Could not update collection: ${e && e.message ? e.message : e}`);
     }
@@ -3341,14 +3359,20 @@ var AgentMCP = new function () {
     requireEditable(libraryID);
     // Allow erasing a collection that is already in the trash
     let col = await findCollection(libraryID, ctx.pathParams.key, { includeTrashed: true });
-    let permanent = !!data.permanent;
-    if (permanent) {
-      await col.eraseTx(); // member items are only unfiled, never deleted
-    } else {
-      col.deleted = true;
-      await col.saveTx();
+    // Never truthy-coerce: the string "false" would become true and erase the
+    // collection. boolParam accepts only true/"true"/"1"/1.
+    let permanent = boolParam(data.permanent);
+    try {
+      if (permanent) {
+        await col.eraseTx(); // member items are only unfiled, never deleted
+      } else {
+        col.deleted = true;
+        await col.saveTx();
+      }
+    } catch (e) {
+      throw new ABError(400, "bad_request", `Could not delete collection: ${e && e.message ? e.message : e}`);
     }
-    return { key: col.key, deleted: true, permanent, libraryID };
+    return { key: col.key, deleted: !!col.deleted, permanent, libraryID };
   };
 
   const hSearchCollections = async (ctx) => {
@@ -3477,7 +3501,7 @@ var AgentMCP = new function () {
       item.setNote(String(data.note).slice(0, MAX_NOTE_CHARS));
     }
     if (data.deleted !== undefined) {
-      item.deleted = !!data.deleted;
+      item.deleted = boolParam(data.deleted);
     }
     try {
       await item.saveTx();
@@ -3494,7 +3518,7 @@ var AgentMCP = new function () {
     requireEditable(libraryID);
     // includeTrashed: already-trashed items can be deleted permanently from the trash
     let item = await findItem(libraryID, ctx.pathParams.key, { includeTrashed: true });
-    let permanent = !!data.permanent;
+    let permanent = boolParam(data.permanent);
     if (permanent) {
       await item.eraseTx();
     } else {

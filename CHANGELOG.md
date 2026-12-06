@@ -7,6 +7,8 @@
 ### 集合回收站
 - `zotero_update_collection {deleted:false}` 现在可以恢复已删集合：查找集合时包含回收站（`deletedCollections`），不再误报 404。
 - `zotero_delete_collection` 默认仍是进回收站（非永久），`permanent:true` 才 `eraseTx()`；对已在回收站的集合也能永久删除。
+- 布尔参数严格解析：`permanent:"false"` / `deleted:"false"` 不再被真值强转成 `true`（此前字符串 `"false"` 会误触发永久删除）。
+- 恢复父集合时一并恢复其回收站中的子集合，与 Zotero 界面的恢复行为一致。
 - `zotero_get_trash` 新增 `collections` 与 `collectionTotal`，回收站里的集合可见。
 
 ### MinerU 缓存与 OCR

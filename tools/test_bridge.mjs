@@ -340,6 +340,24 @@ try {
       ok("zotero_get_collection_items (empty)", !empty.isError && empty.parsed?.total === 0, empty.text?.slice(0, 200));
       const ren = await tool("zotero_update_collection", { key: collKey, name: "zotero-agent-mcp-e2e-manage-2" });
       ok("zotero_update_collection rename", !ren.isError && ren.parsed?.name === "zotero-agent-mcp-e2e-manage-2", ren.text?.slice(0, 200));
+      const trashColl = await tool("zotero_delete_collection", { key: collKey });
+      ok(
+        "zotero_delete_collection trash",
+        !trashColl.isError && trashColl.parsed?.deleted === true && trashColl.parsed?.permanent === false,
+        trashColl.text?.slice(0, 200)
+      );
+      const trashList = await tool("zotero_get_trash", { limit: 500 });
+      ok(
+        "zotero_get_trash lists collection",
+        !trashList.isError && trashList.parsed?.collections?.some((c) => c.key === collKey),
+        trashList.text?.slice(0, 200)
+      );
+      const restoreColl = await tool("zotero_update_collection", { key: collKey, deleted: false });
+      ok(
+        "zotero_update_collection restore",
+        !restoreColl.isError && restoreColl.parsed?.deleted === false,
+        restoreColl.text?.slice(0, 200)
+      );
 
       const item = await tool("zotero_add_item", {
         item_type: "journalArticle",

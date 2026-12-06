@@ -268,6 +268,19 @@ if [ "${MANAGE_TEST:-0}" = "1" ]; then
   check "manage: rename collection -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
     -d '{"name":"zotero-agent-mcp-e2e-manage-2"}' "$BASE/collection/$MCOLL/update"
   check "manage: collection items empty -> 200" 200 -H "$AUTH" "$BASE/collection/$MCOLL/items"
+  # trash -> visible in trash -> restore -> accessible again
+  check "manage: trash collection -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
+    -d '{}' "$BASE/collection/$MCOLL/delete"
+  check "manage: trashed collection items -> 404" 404 -H "$AUTH" "$BASE/collection/$MCOLL/items"
+  check "manage: trash list -> 200" 200 -H "$AUTH" "$BASE/items/trash?limit=500"
+  if echo "$LAST_BODY" | "$PY" -c "import sys,json;d=json.load(sys.stdin);assert any(c['key']=='$MCOLL' for c in d.get('collections',[])),d" 2>/dev/null; then
+    PASS=$((PASS+1)); echo "PASS  trash lists the collection"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL  trash lists the collection"; echo "$LAST_BODY" | head -c 400; echo
+  fi
+  check "manage: restore collection -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
+    -d '{"deleted":false}' "$BASE/collection/$MCOLL/update"
+  check "manage: restored collection items -> 200" 200 -H "$AUTH" "$BASE/collection/$MCOLL/items"
 
   # ---- pure-metadata item + update/delete cycle ----
   check "manage: create metadata-only item -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
