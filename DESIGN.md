@@ -111,7 +111,8 @@ MCP stdio 传输 = 按行分隔的 JSON-RPC 2.0，手写 300 行 Node 脚本（�
   条目更新的 `version` 参数仅信息性——Zotero 本地保存后版本号异步分配（排队落账），读回即回传会误伤，
   故不做强校验（web API 式乐观锁在本地不可靠）。破坏性上界：不提供"清空整库/批量不可恢复删除"类接口。
 - 不做多令牌/按 agent 分权（单令牌+全局作用域，文档留升级路径）。
-- 不做 GUI 阅读器集成、不做同步。
+- 不做 GUI 阅读器集成、不自建同步协议（v0.7.0 起仅在附件文件缺失时调用 `Zotero.Sync.Runner.downloadFile`，
+  复用 Zotero 自身的 Zotero Storage / WebDAV 按需下载，不实现上传或增量同步）。
 - 不支持 Zotero 6（bootstrap 插件 7+ 专用）。
 - 不搬本地 API 的附件字节替换三段式上传（authorize→upload→register）：给既有条目挂文件用
   `POST /item/:key/attach`（进程内 importFromFile/linkFromFile）替代；亦不搬 connector、publications、群组元数据详情。
