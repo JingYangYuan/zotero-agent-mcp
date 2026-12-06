@@ -4,7 +4,7 @@
   "clients": [
     {
       "id": "claude-code",
-      "label": "Claude",
+      "label": "Claude Code",
       "format": "json-mcpServers",
       "paths": {
         "darwin": [
