@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.11 — 2026-12-06
+
+**集合级联恢复后刷新对象缓存**
+
+- 直接 SQL 清除 `deletedCollections` 不会通知 Zotero 的对象缓存，恢复的子集合在内存中仍带 `deleted:true`，后续 `findCollection` 会误报 404。级联恢复后对涉及的集合执行 `reload(["primaryData"])`。
+
 ## 0.7.10 — 2026-12-06
 
 **收尾三项：父集合级联恢复、delete_tags 空关联 500、versions 分页确认**

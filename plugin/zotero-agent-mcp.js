@@ -3391,6 +3391,11 @@ var AgentMCP = new function () {
           if (ids.length) {
             let ph = ids.map(() => "(?)").join(",");
             await Zotero.DB.queryAsync(`DELETE FROM deletedCollections WHERE collectionID IN (${ph})`, ids);
+            // Raw SQL doesn't notify the object cache; reload so the restored
+            // children no longer report deleted:true.
+            try {
+              await Zotero.Collections.reload(ids, ["primaryData"], true);
+            } catch (e) {}
           }
         } catch (e) {
           Zotero.debug("AgentMCP: collection cascade restore failed: " + e);
