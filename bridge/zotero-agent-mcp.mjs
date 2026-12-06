@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.7.7";
+const VERSION = "0.7.8";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -169,7 +169,7 @@ const TOOLS_ALL = [
   },
   {
     name: "zotero_search",
-    description: "Search title/creator/year or fulltext.",
+    description: "Search title/creator/year or fulltext; hits return parent items.",
     annotations: RO,
     inputSchema: {
       type: "object",

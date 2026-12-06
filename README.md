@@ -17,7 +17,7 @@
 | 状态与库发现 | `GET /ping` ⇄ `zotero_ping`，`/libraries` ⇄ `zotero_libraries` | public / read |
 | 集合树与查找 | `/collections`、`/collections/search` ⇄ `zotero_collections`、`zotero_search_collections` | read |
 | 集合与根库遍历 | `/collection/:key/items` ⇄ `zotero_get_collection_items` | read |
-| 条件检索 | `/search` ⇄ `zotero_search`（支持纯 `tag`/`item_type`/`collection` 筛选） | read |
+| 条件检索 | `/search` ⇄ `zotero_search`（`mode=everything` 含全文索引，命中返回父条目；支持 `tag`/`item_type`/`collection` 筛选） | read |
 | 最近条目与回收站 | `/items/recent`、`/items/trash` ⇄ `zotero_recent`、`zotero_get_trash` | read |
 | 元数据与子内容 | `/item/:key`、`/item/:key/children` ⇄ `zotero_get_item`、`zotero_get_children` | read |
 | 全文索引读写 | `/item/:key/fulltext`、`POST /item/:key/fulltext/set` ⇄ `zotero_get_fulltext`、`zotero_set_fulltext`；扫描件可 `?ocr=auto|force|never` 走 MinerU | fulltext |
@@ -152,7 +152,7 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
 | 接入 agent | 20 个客户端逐行状态与 `[接入]` / `[更新]` / `[撤销]` · 全部接入 · 连接测试 · 自动同步 · 安装/撤销 Skill · 手动接入复制卡 |
 | 高级设置 | 六个功能作用域开关 · 库白名单 · 审计日志开关与查看 · 打开桥接目录 · 复制通用 `curl` |
 
-**扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 提交 MinerU 精准解析后**立即返回** `status: "pending"`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待，可以继续做别的事；稍后用同一 `key` 再调即可取回文本（不会重复提交或重复计费），600 秒未完成报 `502 ocr_timeout`。完成后再次读取通常返回 `sourceType: "fulltext-cache"`（已写回索引），`ocr:"force"` 会真正重跑并返回 `mineru-cache`。识别结果（含图片，图片链接改写为本地 `file://`）缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，缓存键为附件大小 + 修改时间，替换 PDF 后自动失效。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
+**扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 提交 MinerU 精准解析后**立即返回** `status: "pending"`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待，可以继续做别的事；稍后用同一 `key` 再调即可取回文本（不会重复提交或重复计费），600 秒未完成报 `502 ocr_timeout`。完成后再次读取通常返回 `sourceType: "fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑并返回 `status: "pending"`，之后 `auto` 读取通常仍是 `fulltext-cache`，只有索引写回失败时才返回 `mineru-cache`。识别结果（含图片，图片链接改写为本地 `file://`）缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，缓存键为附件大小 + 修改时间，替换 PDF 后自动失效。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
 
 **附件与集合的边界**：`zotero_attach_file` / `zotero_add_item(path)` 入库前拒绝超过 500MB 的文件（`413 file_too_large`），并校验 PDF 的 `%PDF-` 头与 `%%EOF` 尾（`415 invalid_pdf`），避免 Zotero 全文索引在损坏文件上失控。集合删除默认进回收站、可 `zotero_update_collection {deleted:false}` 恢复，`permanent:true` 才永久删除；`zotero_get_trash` 同时列出回收站里的集合。`zotero_versions` 支持 `limit`（默认 500）与 `offset`。
 

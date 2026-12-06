@@ -2773,8 +2773,34 @@ var AgentMCP = new function () {
         all = filtered;
       }
     }
-    let items = await Zotero.Items.getAsync(all);
-    items = items.filter((i) => i.isRegularItem() && !i.deleted);
+    // quicksearch-everything matches full text at the attachment level, so
+    // Zotero.Search returns attachment IDs. Map them to their parent items
+    // before filtering, otherwise pure fulltext hits silently disappear.
+    let rawItems = await Zotero.Items.getAsync(all);
+    let ancestors = new Map();
+    let idsToLoad = [...new Set(rawItems.filter((it) => !it.isRegularItem() && it.parentItemID).map((it) => it.parentItemID))];
+    for (let round = 0; round < 3 && idsToLoad.length; round++) {
+      let loaded = await Zotero.Items.getAsync(idsToLoad);
+      let next = [];
+      for (let a of loaded) {
+        ancestors.set(a.id, a);
+        if (!a.isRegularItem() && a.parentItemID && !ancestors.has(a.parentItemID)) next.push(a.parentItemID);
+      }
+      idsToLoad = [...new Set(next)];
+    }
+    let items = [];
+    let seenItems = new Set();
+    for (let it of rawItems) {
+      let target = it;
+      let depth = 0;
+      while (target && !target.isRegularItem() && target.parentItemID && depth++ < 3) {
+        target = ancestors.get(target.parentItemID) || Zotero.Items.get(target.parentItemID);
+      }
+      if (target && target.isRegularItem() && !target.deleted && !seenItems.has(target.id)) {
+        seenItems.add(target.id);
+        items.push(target);
+      }
+    }
     sortItemsDesc(items);
     let total = items.length;
     let page = items.slice(offset, offset + limit);

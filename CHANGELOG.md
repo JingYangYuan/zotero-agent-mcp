@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.8 — 2026-12-06
+
+**修复全文检索只返回元数据命中**
+
+- `zotero_search(mode=everything)` 此前把 `Zotero.Search` 返回的附件级全文命中用 `isRegularItem()` 全部丢弃，导致只命中全文（含中文 CJK 2-gram）的条目搜不到。现在先把附件/笔记命中映射回父条目，再去重、过滤、分页。
+- 文档修正：`ocr:"force"` 返回 `pending`，之后 `auto` 读取通常为 `fulltext-cache`；`mineru-cache` 仅在 Zotero 索引写回失败时出现，`sourceType:"mineru"` 不可达。
+- 测试补充：全文探针写入后用 `mode=everything` 断言能返回父条目。
+
 ## 0.7.7 — 2026-12-06
 
 **按 34 工具全量测试报告修复集合、缓存、附件与分页问题**
@@ -15,14 +23,14 @@
 - 修复缓存键：Zotero 10 的 `attachmentMD5` 是异步 getter，之前被字符串化成 `[object Promise]`，导致替换 PDF 后仍命中旧缓存。改用文件 `size + mtime` 指纹，替换文件即失效。
 - `ocr:"force"` 现在真正重跑：同时忽略 Zotero 原文缓存与已有 MinerU 缓存，重新提交解析；运行中的任务不会重复提交。
 - 解压 MinerU 结果 zip 中的图片到 `<数据目录>/zotero-agent-mcp/mineru/<key>-<fp>/images/`，并把 Markdown 里的 `images/xxx` 改写成本地 `file://` 路径，不再悬空。
-- 文档口径修正：后台完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引），`ocr:"force"` 命中缓存时为 `mineru-cache`；`mineru` 仅在索引写回失败时出现。
+- 文档口径修正：后台完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑并返回 `pending`，之后 `auto` 读取通常仍是 `fulltext-cache`，`mineru-cache` 仅在索引写回失败时出现，`mineru` 不可达。
 
 ### 附件入库保护
 - `zotero_attach_file` / `zotero_add_item(path)` 入库前校验：超过 500MB 拒绝（413 `file_too_large`）；PDF 检查 `%PDF-` 头与 `%%EOF` 尾，损坏或不完整的 PDF 直接拒绝（415 `invalid_pdf`），避免 Zotero 全文索引在坏文件上失控。
 
 ### 分页
 - `zotero_versions` 新增 `limit`（默认 500，最大 5000）与 `offset`，返回 `total` / `hasMore` / `nextOffset`；`type=fulltext` 不再一次倒出近 2000 条。
-- 中文全文检索经实测可用（Zotero 的 CJK 2-gram 索引会命中），结果返回父条目；无需改检索逻辑。
+- 中文全文检索：Zotero 的 CJK 2-gram 索引本身正常，但插件把附件级命中过滤掉了；修复见 0.7.8。
 
 ## 0.7.6 — 2026-12-06
 

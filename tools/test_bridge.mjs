@@ -387,6 +387,12 @@ try {
         ok("zotero_get_attachment_path", !p.isError && typeof p.parsed?.path === "string" && p.parsed.path.length > 3, p.text?.slice(0, 250));
         const sf = await tool("zotero_set_fulltext", { key: ikey, content: "bridge manage fulltext probe" });
         ok("zotero_set_fulltext", !sf.isError && sf.parsed?.indexedChars > 0, sf.text?.slice(0, 250));
+        const fs1 = await tool("zotero_search", { query: "bridge manage fulltext probe", mode: "everything" });
+        ok(
+          "zotero_search mode=everything finds fulltext parent",
+          !fs1.isError && fs1.parsed?.items?.some((i) => i.key === ikey),
+          fs1.text?.slice(0, 250)
+        );
 
         const del = await tool("zotero_delete_item", { key: ikey });
         ok("zotero_delete_item trash", !del.isError && del.parsed?.deleted === true && !del.parsed?.permanent, del.text?.slice(0, 200));

@@ -339,6 +339,13 @@ if [ "${MANAGE_TEST:-0}" = "1" ]; then
   else
     FAIL=$((FAIL+1)); echo "FAIL  set_fulltext roundtrip"; echo "$LAST_BODY" | head -c 400; echo
   fi
+  check "manage: fulltext search mode=everything -> 200" 200 -H "$AUTH" \
+    "$BASE/search?q=manage%20suite%20fulltext%20probe%20content&mode=everything&limit=50"
+  if echo "$LAST_BODY" | "$PY" -c "import sys,json;d=json.load(sys.stdin);assert any(i.get('key')=='$MKEY' for i in d.get('items',[])),d" 2>/dev/null; then
+    PASS=$((PASS+1)); echo "PASS  fulltext search returns parent item"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL  fulltext search returns parent item"; echo "$LAST_BODY" | head -c 400; echo
+  fi
 
   # ---- trash / restore / permanent ----
   check "manage: delete item (trash) -> 200" 200 -X POST -H "$AUTH" -H "Content-Type: application/json" \
