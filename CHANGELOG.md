@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.7 — 2026-12-06
+
+**按 34 工具全量测试报告修复集合、缓存、附件与分页问题**
+
+### 集合回收站
+- `zotero_update_collection {deleted:false}` 现在可以恢复已删集合：查找集合时包含回收站（`deletedCollections`），不再误报 404。
+- `zotero_delete_collection` 默认仍是进回收站（非永久），`permanent:true` 才 `eraseTx()`；对已在回收站的集合也能永久删除。
+- `zotero_get_trash` 新增 `collections` 与 `collectionTotal`，回收站里的集合可见。
+
+### MinerU 缓存与 OCR
+- 修复缓存键：Zotero 10 的 `attachmentMD5` 是异步 getter，之前被字符串化成 `[object Promise]`，导致替换 PDF 后仍命中旧缓存。改用文件 `size + mtime` 指纹，替换文件即失效。
+- `ocr:"force"` 现在真正重跑：同时忽略 Zotero 原文缓存与已有 MinerU 缓存，重新提交解析；运行中的任务不会重复提交。
+- 解压 MinerU 结果 zip 中的图片到 `<数据目录>/zotero-agent-mcp/mineru/<key>-<fp>/images/`，并把 Markdown 里的 `images/xxx` 改写成本地 `file://` 路径，不再悬空。
+- 文档口径修正：后台完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引），`ocr:"force"` 命中缓存时为 `mineru-cache`；`mineru` 仅在索引写回失败时出现。
+
+### 附件入库保护
+- `zotero_attach_file` / `zotero_add_item(path)` 入库前校验：超过 500MB 拒绝（413 `file_too_large`）；PDF 检查 `%PDF-` 头与 `%%EOF` 尾，损坏或不完整的 PDF 直接拒绝（415 `invalid_pdf`），避免 Zotero 全文索引在坏文件上失控。
+
+### 分页
+- `zotero_versions` 新增 `limit`（默认 500，最大 5000）与 `offset`，返回 `total` / `hasMore` / `nextOffset`；`type=fulltext` 不再一次倒出近 2000 条。
+- 中文全文检索经实测可用（Zotero 的 CJK 2-gram 索引会命中），结果返回父条目；无需改检索逻辑。
+
 ## 0.7.6 — 2026-12-06
 
 **设置页最终精简**

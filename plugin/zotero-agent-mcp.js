@@ -597,13 +597,24 @@ var AgentMCP = new function () {
     return PathUtils.join(bridgeDir(), "mineru");
   }
 
-  function mineruCachePath(att) {
-    let mid = String(att.attachmentMD5 || att.attachmentModificationTime || "nomd5").replace(/[^A-Za-z0-9._-]/g, "_");
-    return PathUtils.join(mineruCacheDir(), `${att.key}-${mid}.md`);
+  // Zotero 10's attachmentMD5 is an async getter; stringifying it produced
+  // "[object Promise]" and a cache key that ignored the actual file. Use the
+  // on-disk size + mtime instead: cheap, and it changes when the PDF is replaced.
+  async function attachmentFingerprint(path) {
+    let stat = await IOUtils.stat(path);
+    return `${stat.size}-${Math.round(stat.lastModified || 0)}`;
   }
 
-  function mineruJobKey(att) {
-    return `${att.libraryID}/${att.key}/${att.attachmentMD5 || "-"}`;
+  function mineruCachePath(att, fp) {
+    return PathUtils.join(mineruCacheDir(), `${att.key}-${fp}.md`);
+  }
+
+  function mineruAssetDir(att, fp) {
+    return PathUtils.join(mineruCacheDir(), `${att.key}-${fp}`);
+  }
+
+  function mineruJobKey(att, fp) {
+    return `${att.libraryID}/${att.key}/${fp}`;
   }
 
   async function readMineruJobs() {
@@ -625,10 +636,20 @@ var AgentMCP = new function () {
     }
   }
 
-  async function writeMineruCache(att, content) {
+  async function writeMineruCache(att, fp, content) {
     try {
       await IOUtils.makeDirectory(mineruCacheDir(), { ignoreExisting: true, createAncestors: true });
-      await IOUtils.writeUTF8(mineruCachePath(att), content);
+      await IOUtils.writeUTF8(mineruCachePath(att, fp), content);
+      // Drop caches left by a previous version of this attachment (e.g. after
+      // the PDF was replaced); keep only the current fingerprint.
+      let keepFile = `${att.key}-${fp}.md`;
+      let keepDir = `${att.key}-${fp}`;
+      let children = await IOUtils.getChildren(mineruCacheDir()).catch(() => []);
+      for (let child of children) {
+        let name = PathUtils.filename(child);
+        if (!name.startsWith(`${att.key}-`) || name === keepFile || name === keepDir) continue;
+        await IOUtils.remove(child, { recursive: true, ignoreAbsent: true }).catch(() => {});
+      }
     } catch (e) {
       Zotero.debug("AgentMCP: mineru cache write failed: " + e);
     }
@@ -683,7 +704,7 @@ var AgentMCP = new function () {
     throw mineruResponseError(res);
   }
 
-  async function mineruReadZipMarkdown(zipPath) {
+  async function mineruReadZipMarkdown(zipPath, destDir) {
     let tmpDir = PathUtils.join(mineruTmpDir(), `${Date.now()}-${randomString(6)}`);
     await IOUtils.makeDirectory(tmpDir, { ignoreExisting: true, createAncestors: true });
     let reader = Components.classes["@mozilla.org/libjar/zip-reader;1"].createInstance(
@@ -692,19 +713,44 @@ var AgentMCP = new function () {
     try {
       reader.open(Zotero.File.pathToFile(zipPath));
       let chosen = null;
+      let images = [];
       let entries = reader.findEntries("*");
       while (entries.hasMore()) {
         let name = entries.getNext();
         if (name === "full.md" || name.endsWith("/full.md")) {
           chosen = name;
-          break;
+          continue;
         }
         if (!chosen && /\.md$/i.test(name) && !name.includes("__MACOSX")) chosen = name;
+        if (!name.includes("__MACOSX") && /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(name)) {
+          images.push(name);
+        }
       }
       if (!chosen) throw new ABError(502, "ocr_failed", "MinerU result zip has no Markdown file");
       let out = PathUtils.join(tmpDir, "full.md");
       reader.extract(chosen, Zotero.File.pathToFile(out));
-      return await IOUtils.readUTF8(out);
+      let md = await IOUtils.readUTF8(out);
+      // Keep the figures: extract them next to the cached Markdown and rewrite
+      // the dangling "images/<hash>.jpg" links to local file:// URLs.
+      if (destDir && images.length) {
+        let imgDir = PathUtils.join(destDir, "images");
+        await IOUtils.makeDirectory(imgDir, { ignoreExisting: true, createAncestors: true });
+        for (let name of images) {
+          let base = name.split("/").pop();
+          if (!base) continue;
+          let target = PathUtils.join(imgDir, base);
+          try {
+            reader.extract(name, Zotero.File.pathToFile(target));
+            let uri = Services.io.newFileURI(Zotero.File.pathToFile(target)).spec;
+            md = md.split(`images/${base}`).join(uri);
+            md = md.split(`(${base})`).join(`(${uri})`);
+            md = md.split(`"${base}"`).join(`"${uri}"`);
+          } catch (e) {
+            Zotero.debug("AgentMCP: MinerU image extract failed for " + name + ": " + e);
+          }
+        }
+      }
+      return md;
     } finally {
       try {
         reader.close();
@@ -713,7 +759,7 @@ var AgentMCP = new function () {
     }
   }
 
-  async function mineruDownloadZip(url) {
+  async function mineruDownloadZip(url, destDir) {
     await IOUtils.makeDirectory(mineruTmpDir(), { ignoreExisting: true, createAncestors: true });
     let tmp = PathUtils.join(mineruTmpDir(), `${Date.now()}-${randomString(6)}.zip`);
     try {
@@ -731,7 +777,7 @@ var AgentMCP = new function () {
         }
         await IOUtils.write(tmp, new Uint8Array(res.response));
       }
-      return await mineruReadZipMarkdown(tmp);
+      return await mineruReadZipMarkdown(tmp, destDir);
     } catch (e) {
       if (e instanceof ABError) throw e;
       throw new ABError(502, "ocr_network", `Downloading the MinerU result failed: ${e.message || e}`);
@@ -740,7 +786,7 @@ var AgentMCP = new function () {
     }
   }
 
-  async function mineruSubmit(att, path) {
+  async function mineruSubmit(att, path, fp) {
     let token = mineruToken();
     let stat = await IOUtils.stat(path);
     if (!stat.size) throw new ABError(404, "file_missing", `Attachment file is empty: ${path}`);
@@ -749,7 +795,7 @@ var AgentMCP = new function () {
     }
     let fileName = String(att.attachmentFilename || `${att.key}.pdf`);
     if (!/\.pdf$/i.test(fileName)) fileName = `${att.key}.pdf`;
-    let dataId = `${att.key}_${att.attachmentMD5 || Date.now()}`.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128);
+    let dataId = `${att.key}_${fp}`.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128);
     let bytes = await IOUtils.read(path);
     let info = await mineruPost(
       "/file-urls/batch",
@@ -793,11 +839,11 @@ var AgentMCP = new function () {
       state: "waiting-file",
       libraryID: att.libraryID,
       attachmentKey: att.key,
-      md5: att.attachmentMD5 || null,
+      fingerprint: fp,
     };
   }
 
-  async function mineruPoll(job) {
+  async function mineruPoll(job, destDir) {
     let token = mineruToken();
     let data = await mineruGet(`/extract-results/batch/${encodeURIComponent(job.batchId)}`, token);
     let list = Array.isArray(data.extract_result) ? data.extract_result : [];
@@ -809,7 +855,7 @@ var AgentMCP = new function () {
     let state = String(item.state || "");
     if (state === "done") {
       if (!item.full_zip_url) throw new ABError(502, "ocr_failed", "MinerU finished without a result URL");
-      let content = await mineruDownloadZip(item.full_zip_url);
+      let content = await mineruDownloadZip(item.full_zip_url, destDir);
       if (!content || !content.trim()) throw new ABError(502, "ocr_failed", "MinerU returned an empty Markdown document");
       return { state, content };
     }
@@ -827,17 +873,21 @@ var AgentMCP = new function () {
   }
 
   async function mineruText(att, path, force = false) {
-    let key = mineruJobKey(att);
-    let cachePath = mineruCachePath(att);
-    let cached = await readTextIfExists(cachePath);
-    if (cached && cached.trim()) {
-      let done = (await readMineruJobs())[key];
-      return {
-        content: cached,
-        cached: true,
-        indexed: done ? done.indexed === true : undefined,
-        indexError: done ? done.indexError : null,
-      };
+    let fp = await attachmentFingerprint(path);
+    let key = mineruJobKey(att, fp);
+    let cachePath = mineruCachePath(att, fp);
+    // force means a real re-run: ignore the existing Markdown cache as well
+    if (!force) {
+      let cached = await readTextIfExists(cachePath);
+      if (cached && cached.trim()) {
+        let done = (await readMineruJobs())[key];
+        return {
+          content: cached,
+          cached: true,
+          indexed: done ? done.indexed === true : undefined,
+          indexError: done ? done.indexError : null,
+        };
+      }
     }
 
     let jobs = await readMineruJobs();
@@ -848,17 +898,17 @@ var AgentMCP = new function () {
       job = null;
     }
 
-    if (job && job.state === "failed") {
-      if (force) {
-        // explicit ocr="force" clears the failed record and submits a new batch
-        delete jobs[key];
-        await writeMineruJobs(jobs);
-        job = null;
-      } else if (job.error === "timeout") {
+    if (job && force && (job.state === "done" || job.state === "failed")) {
+      // explicit ocr="force" clears the old record and submits a new batch;
+      // a currently running job is left alone to avoid double billing
+      delete jobs[key];
+      await writeMineruJobs(jobs);
+      job = null;
+    } else if (job && job.state === "failed") {
+      if (job.error === "timeout") {
         throw new ABError(502, "ocr_timeout", "MinerU did not finish within 600 seconds; call again with ocr=\"force\" to resubmit");
-      } else {
-        throw new ABError(502, "ocr_failed", `MinerU OCR failed: ${job.error || "unknown error"}`);
       }
+      throw new ABError(502, "ocr_failed", `MinerU OCR failed: ${job.error || "unknown error"}`);
     }
 
     if (!job) {
@@ -869,7 +919,7 @@ var AgentMCP = new function () {
         } catch (e) {}
       }
       if (!job) {
-        let p = mineruSubmit(att, path);
+        let p = mineruSubmit(att, path, fp);
         mineruSubmitting.set(key, p);
         try {
           job = await p;
@@ -881,7 +931,7 @@ var AgentMCP = new function () {
         await writeMineruJobs(jobs);
       }
       if (!job) throw new ABError(502, "ocr_failed", "Could not start a MinerU job");
-      kickMineruJob(key, att);
+      kickMineruJob(key, att, fp);
       return { pending: true, state: job.state || "waiting-file", jobId: job.batchId };
     }
 
@@ -894,7 +944,7 @@ var AgentMCP = new function () {
     }
 
     // Already submitted: return immediately and let the background runner finish.
-    kickMineruJob(key, att);
+    kickMineruJob(key, att, fp);
     return {
       pending: true,
       state: job.state || "processing",
@@ -903,15 +953,15 @@ var AgentMCP = new function () {
     };
   }
 
-  function kickMineruJob(key, att) {
+  function kickMineruJob(key, att, fp) {
     if (mineruRunners.has(key)) return;
     mineruRunners.set(key, true);
-    mineruRunJob(key, att)
+    mineruRunJob(key, att, fp)
       .catch((e) => Zotero.debug("AgentMCP: mineru runner error: " + ((e && e.message) || e)))
       .finally(() => mineruRunners.delete(key));
   }
 
-  async function mineruRunJob(key, att) {
+  async function mineruRunJob(key, att, fp) {
     while (true) {
       let jobs = await readMineruJobs();
       let job = jobs[key];
@@ -925,11 +975,11 @@ var AgentMCP = new function () {
       }
       await Zotero.Promise.delay(MINERU_POLL_MS);
       try {
-        let result = await mineruPoll(job);
+        let result = await mineruPoll(job, mineruAssetDir(att, fp));
         jobs = await readMineruJobs();
         job = jobs[key] || job;
         if (result.state === "done") {
-          await writeMineruCache(att, result.content);
+          await writeMineruCache(att, fp, result.content);
           job.state = "done";
           job.finishedAt = Date.now();
           job.progress = null;
@@ -995,6 +1045,19 @@ var AgentMCP = new function () {
   async function readAttachmentFulltextCache(att) {
     let file = Zotero.Fulltext.getItemCacheFile(att);
     if (!file || !file.exists()) {
+      // Never hand a huge or truncated PDF to Zotero's indexer: on a corrupted
+      // 201 MB file it ballooned memory past 8 GB and had to be restarted.
+      try {
+        let path = await att.getFilePathAsync();
+        if (path) {
+          let stat = await IOUtils.stat(path);
+          if (stat.size > MAX_ATTACH_BYTES) return null;
+          if (!(await pdfComplete(path, stat.size))) {
+            Zotero.debug("AgentMCP: skipping full-text indexing for a truncated/corrupt PDF: " + path);
+            return null;
+          }
+        }
+      } catch (e) {}
       // Indexing creates the cache file; re-read it afterwards, otherwise a
       // freshly indexed attachment would still look like a scanned PDF.
       try {
@@ -1259,7 +1322,7 @@ var AgentMCP = new function () {
           filename: a.attachmentFilename || null,
           contentType: a.attachmentContentType || null,
           linkMode: a.attachmentLinkMode,
-          md5: a.attachmentMD5 || null,
+          md5: (await a.attachmentHash) || null,
         });
       }
     } catch (e) {}
@@ -2977,6 +3040,51 @@ var AgentMCP = new function () {
     return file;
   }
 
+  // Attachments over this size are refused before import; a corrupted PDF fed
+  // to Zotero's indexer can otherwise balloon memory and CPU.
+  const MAX_ATTACH_BYTES = 500 * 1024 * 1024;
+
+  function bytesIncludeAscii(bytes, ascii) {
+    let needle = ascii.split("").map((c) => c.charCodeAt(0));
+    outer: for (let i = 0; i <= bytes.length - needle.length; i++) {
+      for (let j = 0; j < needle.length; j++) {
+        if (bytes[i + j] !== needle[j]) continue outer;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function pdfComplete(path, size) {
+    if (!/\.pdf$/i.test(path) || size < 8) return true;
+    let head = await IOUtils.read(path, { maxBytes: 1024 });
+    let tail = await IOUtils.read(path, { offset: Math.max(0, size - 4096), maxBytes: 4096 });
+    return bytesIncludeAscii(head, "%PDF-") && bytesIncludeAscii(tail, "%%EOF");
+  }
+
+  async function validateAttachmentFile(file) {
+    let path = file.path;
+    let stat;
+    try {
+      stat = await IOUtils.stat(path);
+    } catch (e) {
+      throw new ABError(404, "file_not_found", `File not found: ${path}`);
+    }
+    if (!stat.size) throw new ABError(400, "bad_request", `File is empty: ${path}`);
+    if (stat.size > MAX_ATTACH_BYTES) {
+      throw new ABError(413, "file_too_large", `File is ${stat.size} bytes; the attachment limit is 500 MB`);
+    }
+    if (!(await pdfComplete(path, stat.size))) {
+      throw new ABError(
+        415,
+        "invalid_pdf",
+        "File does not look like a complete PDF (missing %PDF- header or %%EOF trailer); " +
+          "Zotero's full-text indexer can hang on corrupted PDFs, so the attachment was not created"
+      );
+    }
+    return stat;
+  }
+
   const hCreateItem = async (ctx) => {
     if (ctx.method !== "POST") {
       throw new ABError(400, "bad_request", "POST JSON {path?, title?, itemType?, fields?, creators?, collections?, tags?, mode?, parentKey?, library?, recognize?}");
@@ -2984,6 +3092,7 @@ var AgentMCP = new function () {
     let data = ctx.data || {};
     let path = String(data.path || "").trim();
     let file = path ? resolveLocalPath(path) : null;
+    if (file) await validateAttachmentFile(file);
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
 
@@ -3155,12 +3264,12 @@ var AgentMCP = new function () {
   };
 
   // ---------- collection helpers (v0.5.0) ----------
-  async function findCollection(libraryID, key) {
+  async function findCollection(libraryID, key, opts = {}) {
     if (!key || !/^[A-Z0-9]{8}$/.test(String(key))) {
       throw new ABError(400, "bad_request", "collection key must be an 8-character Zotero key like 'ABCD1234'");
     }
     let col = await Zotero.Collections.getByLibraryAndKeyAsync(libraryID, key);
-    if (!col || col.deleted) {
+    if (!col || (col.deleted && !opts.includeTrashed)) {
       throw new ABError(404, "not_found", `No collection '${key}' in library ${libraryID}`);
     }
     return col;
@@ -3199,7 +3308,8 @@ var AgentMCP = new function () {
     let data = ctx.data || {};
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
-    let col = await findCollection(libraryID, ctx.pathParams.key);
+    // Include trashed collections so deleted:false can restore one
+    let col = await findCollection(libraryID, ctx.pathParams.key, { includeTrashed: true });
     if (data.name !== undefined && data.name !== null && String(data.name).trim()) {
       col.name = String(data.name).trim();
     }
@@ -3229,7 +3339,8 @@ var AgentMCP = new function () {
     let data = ctx.data || {};
     let libraryID = await resolveLibrary(data.library || "user");
     requireEditable(libraryID);
-    let col = await findCollection(libraryID, ctx.pathParams.key);
+    // Allow erasing a collection that is already in the trash
+    let col = await findCollection(libraryID, ctx.pathParams.key, { includeTrashed: true });
     let permanent = !!data.permanent;
     if (permanent) {
       await col.eraseTx(); // member items are only unfiled, never deleted
@@ -3413,10 +3524,23 @@ var AgentMCP = new function () {
       [libraryID, limit, offset]
     );
     let items = await Zotero.Items.getAsync(rows.map((r) => r.itemID));
+    // Collections live in their own trash (deletedCollections); list them
+    // alongside trashed items so a deleted collection can be found and restored.
+    let colRows = await Zotero.DB.queryAsync(
+      `SELECT c.key AS key, c.collectionName AS name, p.key AS parentKey
+       FROM collections c
+       JOIN deletedCollections dc USING (collectionID)
+       LEFT JOIN collections p ON p.collectionID = c.parentCollectionID
+       WHERE c.libraryID = ?
+       ORDER BY c.collectionName`,
+      [libraryID]
+    );
     return {
       libraryID,
       compact,
       ...pageMeta(total, offset, limit, items.length),
+      collectionTotal: colRows.length,
+      collections: colRows.map((r) => ({ key: r.key, name: r.name, parentKey: r.parentKey || null })),
       items: await Promise.all(items.map((i) => itemToJSON(i, { compact }))),
     };
   };
@@ -3431,6 +3555,7 @@ var AgentMCP = new function () {
       throw new ABError(400, "bad_request", "Can only attach files to regular (top-level) items");
     }
     let file = resolveLocalPath(data.path);
+    await validateAttachmentFile(file);
     let mode = (data.mode || "import").toLowerCase();
     if (!["import", "link"].includes(mode)) {
       throw new ABError(400, "bad_request", "mode must be 'import' or 'link'");
@@ -3646,13 +3771,18 @@ var AgentMCP = new function () {
     } else {
       throw new ABError(400, "bad_request", "type must be items | collections | searches | fulltext");
     }
+    let limit = parseLimit(ctx.params, 500, 5000, false);
+    let offset = parseOffset(ctx.params);
+    let entries = Object.entries(versions).sort((a, b) => a[0].localeCompare(b[0]));
+    let total = entries.length;
+    let page = entries.slice(offset, offset + limit);
     return {
       libraryID,
       type,
       since,
       libraryVersion: Zotero.Libraries.get(libraryID).clientVersion,
-      total: Object.keys(versions).length,
-      versions,
+      ...pageMeta(total, offset, limit, page.length),
+      versions: Object.fromEntries(page),
     };
   };
 

@@ -49,13 +49,13 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | 高亮与批注 | `zotero_get_annotations` |
 | 引文/导出（APA 等 CSL 样式、bibtex/ris/csljson/csv…） | `zotero_cite` |
 | 附件本地路径 | `zotero_get_attachment_path` |
-| 回收站列表（支持 `limit`/`offset`/`compact` 分页） | `zotero_get_trash` |
+| 回收站列表（条目 + 集合；支持 `limit`/`offset`/`compact` 分页） | `zotero_get_trash` |
 | 字段名自省（写元数据前先查） | `zotero_get_schema` |
-| 增量版本（跨会话缓存） | `zotero_versions` |
+| 增量版本（支持 `limit` 默认 500/最大 5000、`offset`） | `zotero_versions` |
 | 库内标签（支持 `query` 过滤与 `limit`/`offset` 分页） | `zotero_get_tags` |
 | 保存的检索：列表/执行（支持 `limit`/`offset`/`compact`） | `zotero_get_searches` / `zotero_run_search` |
 
-> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载；`ocr:"never"` 关闭 OCR。
+> 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑（忽略旧 OCR 缓存），命中缓存时返回 `mineru-cache`。附件文件不在本机时会自动经 Zotero 同步（WebDAV / Zotero Storage）下载；`ocr:"never"` 关闭 OCR。OCR 图片会解压到缓存目录并改写为本地 `file://` 路径。
 
 ### 写入与整理
 | 任务 | 工具 |
@@ -63,11 +63,11 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | 建条目（`item_type` 如 `journalArticle` 等；可带 `fields`/`creators`/`tags`/`collections` 一次写全；`path` 可省略=纯元数据） | `zotero_add_item` |
 | **补/改元数据**（`item_type`、字段、作者、标签、集合、进/出回收站；可带 version 防冲突） | `zotero_update_item` |
 | 改条目集合归属（replace/add/remove；归入子分类时自动逐级加入直到第一层级父分类，保持上下层级数量一致） | `zotero_set_item_collections` |
-| 给既有条目挂本地文件 | `zotero_attach_file` |
+| 给既有条目挂本地文件（≤500MB；PDF 校验头尾，损坏文件拒绝） | `zotero_attach_file` |
 | 删条目（默认进回收站；permanent=true 永删） | `zotero_delete_item` |
 | 建集合（含子集合 parent） | `zotero_create_collection` |
-| 改集合（改名/移动/进回收站） | `zotero_update_collection` |
-| 删集合（成员条目只解除归属不会被删） | `zotero_delete_collection` |
+| 改集合（改名/移动/进回收站；`deleted:false` 从回收站恢复） | `zotero_update_collection` |
+| 删集合（默认进回收站，可恢复；permanent=true 永删；成员条目只解除归属） | `zotero_delete_collection` |
 | 加子笔记 | `zotero_add_note` |
 | 增/删单条目标签 | `zotero_add_tag` |
 | 整库删标签 | `zotero_delete_tags` |

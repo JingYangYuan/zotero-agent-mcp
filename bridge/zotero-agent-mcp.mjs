@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.7.6";
+const VERSION = "0.7.7";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -499,6 +499,8 @@ const TOOLS_ALL = [
       properties: {
         type: { type: "string", description: "items|collections|searches|fulltext" },
         since: N,
+        limit: { type: "number", description: "def 500, max 5000" },
+        offset: N,
         library: LIB,
       },
     },
@@ -744,7 +746,9 @@ async function callTool(name, args) {
     case "zotero_get_schema":
       return api("/schema", { query: { itemType: pick(args, "item_type", "itemType") } });
     case "zotero_versions":
-      return api("/versions", { query: { type: args.type, since: args.since, library: args.library } });
+      return api("/versions", {
+        query: { type: args.type, since: args.since, limit: args.limit, offset: args.offset, library: args.library },
+      });
     case "zotero_set_fulltext":
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext/set`, {
         method: "POST",
