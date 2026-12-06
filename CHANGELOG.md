@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — 2026-12-06
+
+**修复 MinerU 上传 403（SignatureDoesNotMatch）**
+
+- MinerU 返回的 OSS 预签名上传 URL 把空 `Content-Type` 纳入签名；0.7.0 上传时显式带了 `application/pdf`，签名不匹配，PUT 返回 403，表现为 `502 ocr_network: Uploading the PDF to MinerU failed (HTTP 403)`。
+- 上传改为不发送 `Content-Type`（利用 `Zotero.HTTP` 对 `multipart/form-data` 头部的删除分支），与 MinerU 官方 Python 示例的 `requests.put(file_url, data=f)` 行为一致。
+- 上传失败信息现在带 OSS 错误码（如 `SignatureDoesNotMatch`），便于定位。
+
 ## 0.7.0 — 2026-12-06
 
 **扫描件自动 OCR（MinerU）与附件按需下载**

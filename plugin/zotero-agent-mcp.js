@@ -764,15 +764,24 @@ var AgentMCP = new function () {
     );
     let url = info.file_urls && info.file_urls[0];
     if (!info.batch_id || !url) throw new ABError(502, "ocr_failed", "MinerU did not return an upload URL");
+    // The presigned OSS URL signs an empty Content-Type: sending
+    // "application/pdf" yields 403 SignatureDoesNotMatch. Zotero's HTTP helper
+    // deletes a literal "multipart/form-data" header, which makes XHR send the
+    // ArrayBuffer without any Content-Type — exactly what the signature expects.
     let up = await Zotero.HTTP.request("PUT", url, {
-      headers: { "Content-Type": "application/pdf" },
+      headers: { "Content-Type": "multipart/form-data" },
       body: bytes.buffer,
       timeout: 0,
       successCodes: false,
       errorDelayMax: 0,
     });
     if (up.status !== 200 && up.status !== 201) {
-      throw new ABError(502, "ocr_network", `Uploading the PDF to MinerU failed (HTTP ${up.status})`);
+      let detail = "";
+      try {
+        let m = String(up.responseText || "").match(/<Code>([^<]+)<\/Code>/);
+        if (m) detail = `: ${m[1]}`;
+      } catch (e) {}
+      throw new ABError(502, "ocr_network", `Uploading the PDF to MinerU failed (HTTP ${up.status}${detail})`);
     }
     return {
       batchId: info.batch_id,
