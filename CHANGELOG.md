@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.5 — 2026-12-06
+
+**修复设置页链接不可点击**
+
+- 0.7.4 使用的 `class="text-link"` 在 Zotero 10 下只是普通文本；改用 Zotero 自带的 `zotero-text-link` 元素（`<label is="zotero-text-link" href=...>`），点击后由系统浏览器打开 <https://mineru.net/apiManage>。
+
 ## 0.7.4 — 2026-12-06
 
 **设置页精简**
