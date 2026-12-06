@@ -21,6 +21,8 @@
     .zam-client { padding: 2px 0; border-bottom: 1px solid rgba(127,127,127,.16); }
     .zam-client:last-of-type { border-bottom: 0; }
     .zam-client button { font-size: 11px; min-height: 22px; }
+    .zam-more-row { padding: 6px 0 2px; }
+    .zam-more-row button { font-size: 11px; min-height: 22px; }
     .zam-hint { font-size: 10px; color: rgba(127,127,127,.9); }
     .zam-link { color: #0a84ff; text-decoration: underline; cursor: pointer; font-size: 11px; }
     .zam-manual { margin-top: 8px; padding: 8px 10px; border-radius: 6px;
@@ -50,52 +52,53 @@
     </hbox>
 
     <groupbox>
-      <label><html:h2>服务</html:h2></label>
-      <checkbox id="ab-enabled" label="启用服务" native="true"/>
+      <label><html:h2 data-i18n="service">服务</html:h2></label>
+      <checkbox id="ab-enabled" data-i18n="enableService" label="启用服务" native="true"/>
       <separator class="thin"/>
       <hbox align="center">
-        <label value="令牌" control="ab-token"/>
+        <label value="令牌" data-i18n="token" control="ab-token"/>
         <html:input id="ab-token" type="text" class="zam-mono" readonly="readonly"
                     spellcheck="false" style="flex:1;min-width:150px"/>
-        <button id="ab-toggle-token" label="显示"/>
-        <button id="ab-copy-token" label="复制"/>
-        <button id="ab-regen" label="重置"/>
+        <button id="ab-toggle-token" data-i18n="show" label="显示"/>
+        <button id="ab-copy-token" data-i18n="copy" label="复制"/>
+        <button id="ab-regen" data-i18n="reset" label="重置"/>
       </hbox>
-      <description id="zam-token-hint">请求头 Authorization: Bearer &lt;令牌&gt;</description>
+      <description id="zam-token-hint" data-i18n="tokenHint">请求头 Authorization: Bearer &lt;令牌&gt;</description>
     </groupbox>
 
     <groupbox>
-      <label><html:h2>全文与附件</html:h2></label>
+      <label><html:h2 data-i18n="fulltextSection">全文与附件</html:h2></label>
       <hbox align="center">
         <label value="MinerU Token" control="ab-mineru-token"/>
         <html:input id="ab-mineru-token" type="password" class="zam-mono"
-                    spellcheck="false" style="flex:1;min-width:150px" placeholder="留空 = 不启用扫描件 OCR"/>
-        <button id="ab-mineru-toggle" label="显示"/>
+                    spellcheck="false" style="flex:1;min-width:150px"
+                    data-i18n-ph="mineruPlaceholder" placeholder="留空 = 不启用扫描件 OCR"/>
+        <button id="ab-mineru-toggle" data-i18n="show" label="显示"/>
       </hbox>
       <description id="ab-mineru-link" class="zam-link">https://mineru.net/apiManage</description>
     </groupbox>
 
     <groupbox>
-      <label><html:h2>接入 agent</html:h2></label>
+      <label><html:h2 data-i18n="agentsSection">接入 agent</html:h2></label>
       <hbox align="center">
-        <description id="zam-client-summary" flex="1">检测中…</description>
-        <button id="ab-apply-all" label="全部接入"/>
-        <button id="ab-test" label="连接测试"/>
+        <description id="zam-client-summary" flex="1" data-i18n="detecting">检测中…</description>
+        <button id="ab-apply-all" data-i18n="applyAll" label="全部接入"/>
+        <button id="ab-test" data-i18n="test" label="连接测试"/>
       </hbox>
       <vbox id="zam-clients"/>
-      <checkbox id="ab-autosync" label="启动时自动同步已安装的客户端" native="true"/>
+      <checkbox id="ab-autosync" data-i18n="autosync" label="启动时自动同步已安装的客户端" native="true"/>
       <hbox align="center" style="margin-top:6px">
-        <button id="ab-skill-install" label="安装 skill"/>
-        <button id="ab-skill-undo" label="撤销 skill"/>
+        <button id="ab-skill-install" data-i18n="installSkill" label="安装 skill"/>
+        <button id="ab-skill-undo" data-i18n="undoSkill" label="撤销 skill"/>
         <html:span class="zam-hint" id="zam-skill-result" style="margin-left:8px"/>
       </hbox>
       <vbox class="zam-manual">
-        <html:div class="zam-manual-title">未在列表中的客户端？手动接入</html:div>
-        <description class="zam-hint">复制通用 mcpServers 配置并粘贴到目标客户端的 MCP 设置；沙盒或远程环境可用 npx 方式，也可在数据目录新建 clients.local.json 扩展自动列表。</description>
+        <html:div class="zam-manual-title" data-i18n="manualTitle">未在列表中的客户端？手动接入</html:div>
+        <description class="zam-hint" data-i18n="manualDesc">复制通用 mcpServers 配置并粘贴到目标客户端的 MCP 设置；沙盒或远程环境可用 npx 方式，也可在数据目录新建 clients.local.json 扩展自动列表。</description>
         <hbox align="center" style="margin-top:4px">
-          <button id="ab-manual-node" label="复制本地 node 配置"/>
-          <button id="ab-manual-npx" label="复制 npx 配置"/>
-          <button id="ab-manual-toggle" label="查看配置"/>
+          <button id="ab-manual-node" data-i18n="copyNode" label="复制本地 node 配置"/>
+          <button id="ab-manual-npx" data-i18n="copyNpx" label="复制 npx 配置"/>
+          <button id="ab-manual-toggle" data-i18n="viewConfig" label="查看配置"/>
         </hbox>
         <html:pre id="zam-manual-preview" class="zam-code" hidden="hidden"/>
       </vbox>
@@ -103,44 +106,57 @@
     </groupbox>
 
     <groupbox>
-      <label><html:h2>高级</html:h2></label>
+      <label><html:h2 data-i18n="advanced">高级</html:h2></label>
       <hbox align="center">
-        <description flex="1">权限 · 库白名单 · 审计 · 备份与撤销</description>
-        <button id="ab-adv-toggle" label="展开"/>
+        <description flex="1" data-i18n="advDesc">权限 · 库白名单 · 审计 · 备份与撤销</description>
+        <button id="ab-adv-toggle" data-i18n="expand" label="展开"/>
       </hbox>
 
       <vbox id="zam-advanced" hidden="true">
+        <hbox align="center">
+          <label value="界面语言" data-i18n="uiLang" control="ab-lang"/>
+          <menulist id="ab-lang" style="min-width:130px">
+            <menupopup>
+              <menuitem value="zh-CN" label="简体中文"/>
+              <menuitem value="zh-TW" label="繁體中文"/>
+              <menuitem value="en" label="English"/>
+              <menuitem value="ja" label="日本語"/>
+            </menupopup>
+          </menulist>
+        </hbox>
+
         <separator class="thin"/>
         <hbox>
           <vbox flex="1">
-            <checkbox id="ab-scope-read" label="读取" native="true"/>
-            <checkbox id="ab-scope-fulltext" label="全文" native="true"/>
-            <checkbox id="ab-scope-annotations" label="批注" native="true"/>
+            <checkbox id="ab-scope-read" data-i18n="scopeRead" label="读取" native="true"/>
+            <checkbox id="ab-scope-fulltext" data-i18n="scopeFulltext" label="全文" native="true"/>
+            <checkbox id="ab-scope-annotations" data-i18n="scopeAnnotations" label="批注" native="true"/>
           </vbox>
           <vbox flex="1">
-            <checkbox id="ab-scope-export" label="引文 / 导出" native="true"/>
-            <checkbox id="ab-scope-write" label="写入" native="true"/>
-            <checkbox id="ab-scope-files" label="附件下载" native="true"/>
+            <checkbox id="ab-scope-export" data-i18n="scopeExport" label="引文 / 导出" native="true"/>
+            <checkbox id="ab-scope-write" data-i18n="scopeWrite" label="写入" native="true"/>
+            <checkbox id="ab-scope-files" data-i18n="scopeFiles" label="附件下载" native="true"/>
           </vbox>
         </hbox>
 
         <separator class="thin"/>
         <hbox align="center">
-          <label value="允许的库" control="ab-libs"/>
-          <html:input id="ab-libs" type="text" style="flex:1;min-width:180px" placeholder="留空 = 全部"/>
+          <label value="允许的库" data-i18n="allowedLibs" control="ab-libs"/>
+          <html:input id="ab-libs" type="text" style="flex:1;min-width:180px"
+                      data-i18n-ph="libsPlaceholder" placeholder="留空 = 全部"/>
         </hbox>
         <hbox align="center">
-          <checkbox id="ab-audit" label="审计日志" native="true"/>
+          <checkbox id="ab-audit" data-i18n="audit" label="审计日志" native="true"/>
           <spacer flex="1"/>
-          <button id="ab-open-audit" label="打开日志"/>
+          <button id="ab-open-audit" data-i18n="openAudit" label="打开日志"/>
         </hbox>
         <description id="zam-audit-path" class="zam-mono"/>
 
         <separator class="thin"/>
         <hbox align="center">
-          <button id="ab-revert-all" label="撤销全部接入"/>
-          <button id="ab-copy-curl" label="复制 curl"/>
-          <button id="ab-open-bridge" label="打开目录"/>
+          <button id="ab-revert-all" data-i18n="revertAll" label="撤销全部接入"/>
+          <button id="ab-copy-curl" data-i18n="copyCurl" label="复制 curl"/>
+          <button id="ab-open-bridge" data-i18n="openDir" label="打开目录"/>
         </hbox>
         <description id="zam-bridge-path" class="zam-mono"/>
         <description id="zam-node-path" class="zam-hint"/>

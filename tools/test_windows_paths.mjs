@@ -181,7 +181,8 @@ function ok(name, cond, detail) {
     const c = Object.assign({ key: "zotero-agent", format: "json-mcpServers", prefer: "node" }, rawClient);
     const paths = api.clientPaths(c);
     const detects = api.clientDetectPaths(c);
-    ok(`win32 ${c.id}: has >=1 config path`, paths.length >= 1, JSON.stringify(paths));
+    const manual = String(c.format || "").startsWith("manual");
+    ok(`win32 ${c.id}: has >=1 config path`, manual || paths.length >= 1, JSON.stringify(paths));
     ok(`win32 ${c.id}: has >=1 detect path`, detects.length >= 1, JSON.stringify(detects));
     const skill = c.skillDir ? [api.expandPath(c.skillDir)] : [];
     const all = [...paths, ...detects, ...skill];

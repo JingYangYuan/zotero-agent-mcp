@@ -1116,7 +1116,7 @@ var AgentMCP = new function () {
         throw new ABError(415, "extraction_unavailable", `${noText}; OCR is disabled because the files scope is off (PDFs would be uploaded to MinerU)`);
       }
       if (!mineruToken()) {
-        throw new ABError(415, "extraction_unavailable", `${noText}; set a MinerU token in Zotero → Settings → Zotero-Agent-MCP to OCR scanned PDFs automatically`);
+        throw new ABError(415, "extraction_unavailable", `${noText}; set a MinerU token in Zotero → Settings → Zotero-Agent to OCR scanned PDFs automatically`);
       }
       let result;
       try {
@@ -1829,6 +1829,26 @@ var AgentMCP = new function () {
       tokenMatch: null,
       error: null,
     };
+    // DeepSeek Harness (dsh) keeps MCP servers in ~/.dsh/config.yaml. The YAML
+    // shape is too custom to splice safely, so expose it as a manual entry:
+    // detect the file, report the token, and let the UI copy a YAML snippet.
+    if (c.format === "manual-yaml") {
+      let yml = expandPath("~/.dsh/config.yaml");
+      if (await IOUtils.exists(yml)) {
+        out.path = yml;
+        out.pathExists = true;
+        try {
+          let text = await IOUtils.readUTF8(yml);
+          out.configured = /zotero-agent-mcp/.test(text) || /zotero-agent/.test(text);
+          let m = /ZOTERO_AGENT_TOKEN\s*:\s*"?([^"\n]+)"?/.exec(text);
+          if (m) out.tokenMatch = m[1].trim() === String(getPref("token") || "");
+        } catch (e) {
+          out.error = String((e && e.message) || e);
+        }
+      }
+      return out;
+    }
+
     let existing = null;
     for (let p of paths) {
       try {
@@ -1941,6 +1961,25 @@ var AgentMCP = new function () {
 
   async function clientSnippet(client, variant) {
     let entry = await serverEntry(variant || client.prefer || "node");
+    if (client.format === "manual-yaml") {
+      let lines = [
+        "- insert: # zotero-agent-mcp",
+        "    - id: zotero-agent-mcp",
+        '      name: "@deepseek-ai/dsh-mcp-client"',
+        "      config:",
+        '        serverName: "zotero-agent"',
+        '        transport: "stdio"',
+        `        command: ${JSON.stringify(entry.command)}`,
+        "        args:",
+      ];
+      for (let a of entry.args) lines.push(`          - ${JSON.stringify(a)}`);
+      let env = Object.entries(entry.env || {});
+      if (env.length) {
+        lines.push("        env:");
+        for (let [k, v] of env) lines.push(`          ${k}: ${JSON.stringify(v)}`);
+      }
+      return lines.join("\n");
+    }
     if (client.format === "toml-codex") return tomlSnippet(entry);
     if (client.format === "json-opencode") {
       let doc = {
@@ -2203,6 +2242,9 @@ var AgentMCP = new function () {
   }
 
   async function applyClientConfig(c, { remove } = {}) {
+    if (String(c.format || "").startsWith("manual")) {
+      return { id: c.id, ok: false, skipped: true, error: "manual config" };
+    }
     let target = await configTargetPath(c);
     if (!target) return { id: c.id, ok: false, error: "客户端目录不存在" };
     let path = target.path;
@@ -2260,6 +2302,10 @@ var AgentMCP = new function () {
     let clients = await loadClients(true);
     let results = [];
     for (let c of clients) {
+      if (String(c.format || "").startsWith("manual")) {
+        results.push({ id: c.id, ok: false, skipped: true, error: "manual config" });
+        continue;
+      }
       let st = await clientStatus(c);
       if (!st.pathExists && !st.detected) {
         results.push({ id: c.id, ok: false, skipped: true, error: "未安装" });
@@ -2279,6 +2325,7 @@ var AgentMCP = new function () {
     let clients = await loadClients(true);
     let results = [];
     for (let c of clients) {
+      if (String(c.format || "").startsWith("manual")) continue;
       let st = await clientStatus(c);
       if (!st.configured) continue;
       results.push(await applyClientConfig(c, { remove: true }));
@@ -3979,7 +4026,7 @@ var AgentMCP = new function () {
       scripts: [rootURI + "prefs.js"],
       image: rootURI + "icons/prefs-64.png",
       id: "zotero-agent-mcp-prefs",
-      label: "Zotero-Agent-MCP",
+      label: "Zotero-Agent",
     }).catch((e) => Zotero.logError(e));
 
     // Deferred maintenance: token reconciliation, optional legacy migration, file

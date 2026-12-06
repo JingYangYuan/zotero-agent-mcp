@@ -1,8 +1,8 @@
-/* Zotero-Agent-MCP — preferences pane (v0.6.4)
+/* Zotero-Agent — preferences pane
  *
- * Layout: status → service/token → agent connect → advanced.
+ * Layout: status → service/token → fulltext → agent connect → advanced.
  * Client configs are written directly (merge-only, backed up, undoable);
- * start-up auto-sync keeps tokens in step.
+ * start-up auto-sync keeps tokens in step. UI strings: zh-CN / zh-TW / en / ja.
  */
 (function () {
   if (window.__zoteroAgentMCPPrefsLoaded) return;
@@ -21,7 +21,288 @@
   const $ = (id) => window.document.getElementById(id);
   const api = () => Zotero.AgentMCP;
 
-  const state = { tokenVisible: false, statuses: [], clientMap: new Map(), busy: false, loadError: "", armedAt: 0 };
+  // ---------------------------------------------------------------------
+  // i18n
+  // ---------------------------------------------------------------------
+  const STRINGS = {
+    "zh-CN": {
+      service: "服务", enableService: "启用服务", token: "令牌",
+      show: "显示", hide: "隐藏", copy: "复制", reset: "重置",
+      tokenHint: "请求头 Authorization: Bearer <令牌>",
+      fulltextSection: "全文与附件", mineruPlaceholder: "留空 = 不启用扫描件 OCR",
+      agentsSection: "接入 agent", detecting: "检测中…", applyAll: "全部接入",
+      test: "连接测试", autosync: "启动时自动同步已安装的客户端",
+      installSkill: "安装 skill", undoSkill: "撤销 skill",
+      manualTitle: "未在列表中的客户端？手动接入",
+      manualDesc: "复制通用 mcpServers 配置并粘贴到目标客户端的 MCP 设置；沙盒或远程环境可用 npx 方式，也可在数据目录新建 clients.local.json 扩展自动列表。",
+      copyNode: "复制本地 node 配置", copyNpx: "复制 npx 配置",
+      viewConfig: "查看配置", hideConfig: "收起配置",
+      advanced: "高级", advDesc: "权限 · 库白名单 · 审计 · 备份与撤销",
+      expand: "展开", collapse: "收起", uiLang: "界面语言",
+      scopeRead: "读取", scopeFulltext: "全文", scopeAnnotations: "批注",
+      scopeExport: "引文 / 导出", scopeWrite: "写入", scopeFiles: "附件下载",
+      allowedLibs: "允许的库", libsPlaceholder: "留空 = 全部",
+      audit: "审计日志", openAudit: "打开日志", revertAll: "撤销全部接入",
+      copyCurl: "复制 curl", openDir: "打开目录",
+      moreClients: "更多客户端（{n}）", fewerClients: "收起更多",
+      running: "运行中", stopped: "已停用", badgeError: "出错",
+      notInstalled: "未安装", tokenStale: "令牌过期", connected: "已接入",
+      notConnected: "未接入", manualBadge: "手动配置",
+      btnUpdate: "更新", btnRemove: "撤销", btnConnect: "接入", btnCopyConfig: "复制配置",
+      summary: "{installed} 个已安装 · {connected} 个已接入",
+      detectFailed: "检测失败：{err}", clientMissing: "未找到客户端定义",
+      writeFailed: "写入失败", removed: "已撤销", upToDate: "已是最新", written: "已写入",
+      applyFailed: "接入失败", appliedN: "已接入 {n} 个", appliedNFail: "，{n} 个失败（{id}: {err}）",
+      skillSummary: "skill：{n} 个客户端", skillNone: "skill：未安装",
+      testing: "测试中…", testOk: "连接正常 · {ms}ms · {tools} 个工具",
+      testFail: "失败：{err}", testIncomplete: "未完成：{err}",
+      unknownError: "未知错误", cannotStartNode: "无法启动 node",
+      nodeFound: "node：{path}", nodeMissing: "node：未找到，配置里用命令名 node",
+      copied: "已复制", copyFailed: "复制失败", tokenCopied: "令牌已复制",
+      resetConfirm: "重置令牌后会自动改写已接入的客户端配置。继续？",
+      resetDone: "令牌已重置，正在同步客户端",
+      mineruSaved: "MinerU Token 已保存", mineruCleared: "已清除 MinerU Token",
+      nodeConfigCopied: "已复制本地 node 配置", npxConfigCopied: "已复制 npx 配置",
+      generateFailed: "生成失败", genConfigFailed: "生成配置失败：{err}",
+      skillInstalledN: "skill 已安装到 {n} 个", installFailed: "安装失败",
+      undoFailed: "撤销失败", revertedN: "已撤销 {n} 处",
+      revertConfirm: "从所有客户端配置中移除 zotero-agent（其余条目保留）。继续？",
+      initFailed: "初始化失败：{err}",
+      configMode1: "// 方式 1：本地 node 直启（推荐，mcpServers 通用 JSON）",
+      configMode2: "// 方式 2：npx 命令（沙盒 / 无路径环境）",
+    },
+    "zh-TW": {
+      service: "服務", enableService: "啟用服務", token: "權杖",
+      show: "顯示", hide: "隱藏", copy: "複製", reset: "重設",
+      tokenHint: "請求標頭 Authorization: Bearer <權杖>",
+      fulltextSection: "全文與附件", mineruPlaceholder: "留空 = 不啟用掃描件 OCR",
+      agentsSection: "接入 agent", detecting: "偵測中…", applyAll: "全部接入",
+      test: "連線測試", autosync: "啟動時自動同步已安裝的用戶端",
+      installSkill: "安裝 skill", undoSkill: "撤銷 skill",
+      manualTitle: "未在清單中的用戶端？手動接入",
+      manualDesc: "複製通用 mcpServers 設定並貼到目標用戶端的 MCP 設定；沙盒或遠端環境可用 npx 方式，也可在資料目錄新建 clients.local.json 擴充自動清單。",
+      copyNode: "複製本機 node 設定", copyNpx: "複製 npx 設定",
+      viewConfig: "檢視設定", hideConfig: "收起設定",
+      advanced: "進階", advDesc: "權限 · 資料庫白名單 · 稽核 · 備份與撤銷",
+      expand: "展開", collapse: "收起", uiLang: "介面語言",
+      scopeRead: "讀取", scopeFulltext: "全文", scopeAnnotations: "註解",
+      scopeExport: "引文 / 匯出", scopeWrite: "寫入", scopeFiles: "附件下載",
+      allowedLibs: "允許的資料庫", libsPlaceholder: "留空 = 全部",
+      audit: "稽核日誌", openAudit: "開啟日誌", revertAll: "撤銷全部接入",
+      copyCurl: "複製 curl", openDir: "開啟目錄",
+      moreClients: "更多用戶端（{n}）", fewerClients: "收起更多",
+      running: "執行中", stopped: "已停用", badgeError: "出錯",
+      notInstalled: "未安裝", tokenStale: "權杖過期", connected: "已接入",
+      notConnected: "未接入", manualBadge: "手動設定",
+      btnUpdate: "更新", btnRemove: "撤銷", btnConnect: "接入", btnCopyConfig: "複製設定",
+      summary: "{installed} 個已安裝 · {connected} 個已接入",
+      detectFailed: "偵測失敗：{err}", clientMissing: "找不到用戶端定義",
+      writeFailed: "寫入失敗", removed: "已撤銷", upToDate: "已是最新", written: "已寫入",
+      applyFailed: "接入失敗", appliedN: "已接入 {n} 個", appliedNFail: "，{n} 個失敗（{id}: {err}）",
+      skillSummary: "skill：{n} 個用戶端", skillNone: "skill：未安裝",
+      testing: "測試中…", testOk: "連線正常 · {ms}ms · {tools} 個工具",
+      testFail: "失敗：{err}", testIncomplete: "未完成：{err}",
+      unknownError: "未知錯誤", cannotStartNode: "無法啟動 node",
+      nodeFound: "node：{path}", nodeMissing: "node：未找到，設定裡用指令名 node",
+      copied: "已複製", copyFailed: "複製失敗", tokenCopied: "權杖已複製",
+      resetConfirm: "重設權杖後會自動改寫已接入的用戶端設定。繼續？",
+      resetDone: "權杖已重設，正在同步用戶端",
+      mineruSaved: "MinerU Token 已儲存", mineruCleared: "已清除 MinerU Token",
+      nodeConfigCopied: "已複製本機 node 設定", npxConfigCopied: "已複製 npx 設定",
+      generateFailed: "產生失敗", genConfigFailed: "產生設定失敗：{err}",
+      skillInstalledN: "skill 已安裝到 {n} 個", installFailed: "安裝失敗",
+      undoFailed: "撤銷失敗", revertedN: "已撤銷 {n} 處",
+      revertConfirm: "從所有用戶端設定中移除 zotero-agent（其餘條目保留）。繼續？",
+      initFailed: "初始化失敗：{err}",
+      configMode1: "// 方式 1：本機 node 直啟（推薦，mcpServers 通用 JSON）",
+      configMode2: "// 方式 2：npx 指令（沙盒 / 無路徑環境）",
+    },
+    en: {
+      service: "Service", enableService: "Enable service", token: "Token",
+      show: "Show", hide: "Hide", copy: "Copy", reset: "Reset",
+      tokenHint: "Header Authorization: Bearer <token>",
+      fulltextSection: "Full text & files", mineruPlaceholder: "Empty = OCR disabled",
+      agentsSection: "Connect agents", detecting: "Detecting…", applyAll: "Connect all",
+      test: "Test connection", autosync: "Auto-sync installed clients at startup",
+      installSkill: "Install skill", undoSkill: "Remove skill",
+      manualTitle: "Client not listed? Connect manually",
+      manualDesc: "Copy the generic mcpServers config into the target client's MCP settings. Sandboxed or remote setups can use npx; you can also add clients.local.json in the data directory to extend the registry.",
+      copyNode: "Copy local node config", copyNpx: "Copy npx config",
+      viewConfig: "View config", hideConfig: "Hide config",
+      advanced: "Advanced", advDesc: "Scopes · library allowlist · audit · backup & undo",
+      expand: "Expand", collapse: "Collapse", uiLang: "Language",
+      scopeRead: "Read", scopeFulltext: "Full text", scopeAnnotations: "Annotations",
+      scopeExport: "Citation / export", scopeWrite: "Write", scopeFiles: "File downloads",
+      allowedLibs: "Allowed libraries", libsPlaceholder: "Empty = all",
+      audit: "Audit log", openAudit: "Open log", revertAll: "Disconnect all",
+      copyCurl: "Copy curl", openDir: "Open folder",
+      moreClients: "More clients ({n})", fewerClients: "Show less",
+      running: "Running", stopped: "Disabled", badgeError: "Error",
+      notInstalled: "Not installed", tokenStale: "Stale token", connected: "Connected",
+      notConnected: "Not connected", manualBadge: "Manual setup",
+      btnUpdate: "Update", btnRemove: "Remove", btnConnect: "Connect", btnCopyConfig: "Copy config",
+      summary: "{installed} installed · {connected} connected",
+      detectFailed: "Detection failed: {err}", clientMissing: "Client definition not found",
+      writeFailed: "Write failed", removed: "Removed", upToDate: "Already up to date", written: "Written",
+      applyFailed: "Connect failed", appliedN: "Connected {n}", appliedNFail: ", {n} failed ({id}: {err})",
+      skillSummary: "skill: {n} clients", skillNone: "skill: not installed",
+      testing: "Testing…", testOk: "OK · {ms}ms · {tools} tools",
+      testFail: "Failed: {err}", testIncomplete: "Incomplete: {err}",
+      unknownError: "unknown error", cannotStartNode: "cannot start node",
+      nodeFound: "node: {path}", nodeMissing: "node: not found; use the command name in the config",
+      copied: "Copied", copyFailed: "Copy failed", tokenCopied: "Token copied",
+      resetConfirm: "Resetting the token will rewrite every connected client config. Continue?",
+      resetDone: "Token reset; syncing clients",
+      mineruSaved: "MinerU token saved", mineruCleared: "MinerU token cleared",
+      nodeConfigCopied: "Local node config copied", npxConfigCopied: "npx config copied",
+      generateFailed: "Generation failed", genConfigFailed: "Could not build the config: {err}",
+      skillInstalledN: "skill installed for {n} clients", installFailed: "Install failed",
+      undoFailed: "Remove failed", revertedN: "Removed {n}",
+      revertConfirm: "Remove zotero-agent from all client configs (other entries are kept). Continue?",
+      initFailed: "Initialization failed: {err}",
+      configMode1: "// Option 1: local node (recommended, generic mcpServers JSON)",
+      configMode2: "// Option 2: npx command (sandbox / no local path)",
+    },
+    ja: {
+      service: "サービス", enableService: "サービスを有効化", token: "トークン",
+      show: "表示", hide: "隠す", copy: "コピー", reset: "リセット",
+      tokenHint: "ヘッダー Authorization: Bearer <トークン>",
+      fulltextSection: "全文と添付ファイル", mineruPlaceholder: "空欄 = スキャン PDF の OCR 無効",
+      agentsSection: "エージェント接続", detecting: "検出中…", applyAll: "すべて接続",
+      test: "接続テスト", autosync: "起動時にインストール済みクライアントを自動同期",
+      installSkill: "スキルをインストール", undoSkill: "スキルを削除",
+      manualTitle: "一覧にないクライアント？手動接続",
+      manualDesc: "汎用の mcpServers 設定をコピーして対象クライアントの MCP 設定に貼り付けてください。サンドボックスやリモート環境では npx 方式を使えます。データディレクトリに clients.local.json を置いて一覧を拡張することもできます。",
+      copyNode: "ローカル node 設定をコピー", copyNpx: "npx 設定をコピー",
+      viewConfig: "設定を表示", hideConfig: "設定を隠す",
+      advanced: "詳細設定", advDesc: "権限 · ライブラリ許可リスト · 監査 · バックアップと取り消し",
+      expand: "展開", collapse: "折りたたむ", uiLang: "表示言語",
+      scopeRead: "読み取り", scopeFulltext: "全文", scopeAnnotations: "注釈",
+      scopeExport: "引用・エクスポート", scopeWrite: "書き込み", scopeFiles: "添付ファイルのダウンロード",
+      allowedLibs: "許可するライブラリ", libsPlaceholder: "空欄 = すべて",
+      audit: "監査ログ", openAudit: "ログを開く", revertAll: "すべて切断",
+      copyCurl: "curl をコピー", openDir: "フォルダを開く",
+      moreClients: "その他のクライアント（{n}）", fewerClients: "折りたたむ",
+      running: "稼働中", stopped: "停止中", badgeError: "エラー",
+      notInstalled: "未インストール", tokenStale: "トークン期限切れ", connected: "接続済み",
+      notConnected: "未接続", manualBadge: "手動設定",
+      btnUpdate: "更新", btnRemove: "解除", btnConnect: "接続", btnCopyConfig: "設定をコピー",
+      summary: "インストール {installed} · 接続 {connected}",
+      detectFailed: "検出に失敗：{err}", clientMissing: "クライアント定義が見つかりません",
+      writeFailed: "書き込みに失敗", removed: "解除しました", upToDate: "最新です", written: "書き込みました",
+      applyFailed: "接続に失敗", appliedN: "{n} 件を接続", appliedNFail: "、{n} 件失敗（{id}: {err}）",
+      skillSummary: "skill：{n} クライアント", skillNone: "skill：未インストール",
+      testing: "テスト中…", testOk: "正常 · {ms}ms · ツール {tools} 個",
+      testFail: "失敗：{err}", testIncomplete: "未完了：{err}",
+      unknownError: "不明なエラー", cannotStartNode: "node を起動できません",
+      nodeFound: "node：{path}", nodeMissing: "node：見つかりません。設定ではコマンド名 node を使用",
+      copied: "コピーしました", copyFailed: "コピーに失敗", tokenCopied: "トークンをコピーしました",
+      resetConfirm: "トークンをリセットすると、接続済みのクライアント設定がすべて書き換えられます。続行しますか？",
+      resetDone: "トークンをリセットしました。クライアントを同期中",
+      mineruSaved: "MinerU トークンを保存しました", mineruCleared: "MinerU トークンを削除しました",
+      nodeConfigCopied: "ローカル node 設定をコピーしました", npxConfigCopied: "npx 設定をコピーしました",
+      generateFailed: "生成に失敗", genConfigFailed: "設定を生成できません：{err}",
+      skillInstalledN: "skill を {n} 件にインストールしました", installFailed: "インストールに失敗",
+      undoFailed: "解除に失敗", revertedN: "{n} 件を解除しました",
+      revertConfirm: "すべてのクライアント設定から zotero-agent を削除します（他の項目は保持）。続行しますか？",
+      initFailed: "初期化に失敗：{err}",
+      configMode1: "// 方法 1：ローカル node（推奨、汎用 mcpServers JSON）",
+      configMode2: "// 方法 2：npx コマンド（サンドボックス / ローカルパスなし）",
+    },
+  };
+
+  const LANGS = [
+    { id: "zh-CN", label: "简体中文" },
+    { id: "zh-TW", label: "繁體中文" },
+    { id: "en", label: "English" },
+    { id: "ja", label: "日本語" },
+  ];
+
+  const state = {
+    lang: "zh-CN",
+    tokenVisible: false,
+    statuses: [],
+    clientMap: new Map(),
+    busy: false,
+    loadError: "",
+    armedAt: 0,
+    showMore: false,
+  };
+
+  function t(key, vars) {
+    let table = STRINGS[state.lang] || STRINGS["zh-CN"];
+    let s = table[key];
+    if (s === undefined) s = STRINGS["zh-CN"][key];
+    if (s === undefined) s = key;
+    if (vars) {
+      for (let [k, v] of Object.entries(vars)) s = s.split("{" + k + "}").join(String(v));
+    }
+    return s;
+  }
+
+  function detectLang() {
+    let saved = P("uiLang");
+    if (saved && STRINGS[saved]) return saved;
+    let loc = "";
+    try {
+      loc = String(Zotero.locale || "").toLowerCase();
+    } catch (e) {}
+    if (!loc) return "zh-CN";
+    if (loc.includes("zh")) {
+      return loc.includes("tw") || loc.includes("hk") || loc.includes("hant") ? "zh-TW" : "zh-CN";
+    }
+    if (loc.includes("ja")) return "ja";
+    return "en";
+  }
+
+  function applyI18n() {
+    for (let el of window.document.querySelectorAll("[data-i18n]")) {
+      let val = t(el.getAttribute("data-i18n"));
+      if (el.hasAttribute("label")) el.setAttribute("label", val);
+      else if (el.hasAttribute("value")) el.setAttribute("value", val);
+      else el.textContent = val;
+    }
+    for (let el of window.document.querySelectorAll("[data-i18n-ph]")) {
+      el.setAttribute("placeholder", t(el.getAttribute("data-i18n-ph")));
+    }
+  }
+
+  function refreshToggleLabels() {
+    let tok = $("ab-toggle-token");
+    if (tok) tok.setAttribute("label", state.tokenVisible ? t("hide") : t("show"));
+    let mineru = $("ab-mineru-token");
+    let mt = $("ab-mineru-toggle");
+    if (mt) mt.setAttribute("label", mineru && mineru.getAttribute("type") === "text" ? t("hide") : t("show"));
+    let adv = $("zam-advanced");
+    let ab = $("ab-adv-toggle");
+    if (ab) ab.setAttribute("label", adv && !adv.hasAttribute("hidden") ? t("collapse") : t("expand"));
+    let pre = $("zam-manual-preview");
+    let mb = $("ab-manual-toggle");
+    if (mb) mb.setAttribute("label", pre && !pre.hasAttribute("hidden") ? t("hideConfig") : t("viewConfig"));
+  }
+
+  function bindLang() {
+    let ml = $("ab-lang");
+    if (!ml) return;
+    ml.value = state.lang;
+    ml.addEventListener("command", () => {
+      let v = ml.value;
+      if (!STRINGS[v]) return;
+      state.lang = v;
+      S("uiLang", v);
+      applyI18n();
+      refreshToggleLabels();
+      refreshStatus();
+      refreshTokenField();
+      renderClients();
+      if ($("zam-advanced") && !$("zam-advanced").hasAttribute("hidden")) refreshAdvancedInfo();
+    });
+    // Make sure every registered language is offered even if the markup drifts.
+    let popup = ml.querySelector("menupopup");
+    if (popup && !popup.children.length) {
+      for (let l of LANGS) popup.appendChild(x("menuitem", { value: l.id, label: l.label }));
+    }
+  }
 
   function el(ns, tag, attrs, text) {
     let node = window.document.createElementNS(ns, tag);
@@ -44,13 +325,13 @@
 
   let toastTimer = null;
   function toast(msg) {
-    let t = $("zam-toast");
-    if (!t) return;
-    t.textContent = msg;
-    t.classList.add("show");
+    let node = $("zam-toast");
+    if (!node) return;
+    node.textContent = msg;
+    node.classList.add("show");
     if (toastTimer) clearTimeout(toastTimer);
-    let ms = msg && (msg.includes("失败") || msg.length > 24) ? 4000 : 1600;
-    toastTimer = setTimeout(() => t.classList.remove("show"), ms);
+    let ms = msg && msg.length > 24 ? 4000 : 1600;
+    toastTimer = setTimeout(() => node.classList.remove("show"), ms);
   }
 
   function copyText(str) {
@@ -65,7 +346,7 @@
     }
   }
   function copyAndToast(str, label) {
-    toast(copyText(str) ? (label || "已复制") : "复制失败");
+    toast(copyText(str) ? label || t("copied") : t("copyFailed"));
   }
 
   function setBusy(btn, busy) {
@@ -76,15 +357,15 @@
 
   // ---------- token ----------
   function maskedToken() {
-    let t = String(P("token") || "");
-    return t ? t.slice(0, 4) + "••••••••" + t.slice(-2) : "";
+    let tok = String(P("token") || "");
+    return tok ? tok.slice(0, 4) + "••••••••" + tok.slice(-2) : "";
   }
   function refreshTokenField() {
     let input = $("ab-token");
     if (!input) return;
     input.value = state.tokenVisible ? String(P("token") || "") : maskedToken();
     let btn = $("ab-toggle-token");
-    if (btn) btn.setAttribute("label", state.tokenVisible ? "隐藏" : "显示");
+    if (btn) btn.setAttribute("label", state.tokenVisible ? t("hide") : t("show"));
   }
 
   // ---------- status ----------
@@ -97,17 +378,84 @@
     if (st) {
       let on = !!P("enabled");
       st.classList.toggle("off", !on);
-      st.textContent = on ? "运行中" : "已停用";
+      st.textContent = on ? t("running") : t("stopped");
     }
   }
 
   // ---------- clients ----------
-  function badgeFor(s) {
-    if (s.error) return { cls: "bad", text: "出错", title: s.error };
-    if (!s.detected && !s.pathExists) return { cls: "", text: "未安装" };
-    if (s.configured && s.tokenMatch === false) return { cls: "warn", text: "令牌过期" };
-    if (s.configured) return { cls: "ok", text: "已接入" };
-    return { cls: "", text: "未接入" };
+  // The first row of the settings pane: the tools people actually use.
+  const TOP_IDS = [
+    "claude-code",
+    "antigravity",
+    "codex",
+    "gemini-cli",
+    "workbuddy",
+    "pi",
+    "deepseek-harness",
+    "zcode",
+    "minimax-code",
+    "kimi-code",
+    "omp",
+  ];
+
+  function isManual(client) {
+    return !!client && String(client.format || "").startsWith("manual");
+  }
+
+  function badgeFor(s, manual) {
+    if (manual) return s.configured ? { cls: "ok", text: t("connected") } : { cls: "", text: t("manualBadge") };
+    if (s.error) return { cls: "bad", text: t("badgeError"), title: s.error };
+    if (!s.detected && !s.pathExists) return { cls: "", text: t("notInstalled") };
+    if (s.configured && s.tokenMatch === false) return { cls: "warn", text: t("tokenStale") };
+    if (s.configured) return { cls: "ok", text: t("connected") };
+    return { cls: "", text: t("notConnected") };
+  }
+
+  function clientRow(s) {
+    let row = x("hbox", { class: "zam-client", align: "center" });
+    row.appendChild(h("span", { class: "zam-name" }, s.label));
+
+    let client = state.clientMap.get(s.id);
+    let manual = isManual(client);
+    let b = badgeFor(s, manual);
+    let badge = h("span", { class: "zam-badge " + b.cls }, b.text);
+    if (b.title) badge.setAttribute("title", b.title);
+    row.appendChild(badge);
+    row.appendChild(x("spacer", { flex: "1" }));
+
+    if (manual) {
+      row.appendChild(
+        x("button", {
+          label: t("btnCopyConfig"),
+          title: s.path || "",
+          oncommand: async () => {
+            try {
+              let snippet = await api().clientSnippet(client, "node");
+              copyAndToast(snippet, t("copied"));
+            } catch (e) {
+              toast(t("generateFailed"));
+            }
+          },
+        })
+      );
+      return row;
+    }
+
+    if (s.detected || s.pathExists) {
+      if (s.configured) {
+        row.appendChild(
+          x("button", { label: t("btnUpdate"), title: s.path, oncommand: () => writeOne(client, false) })
+        );
+        row.appendChild(
+          x("button", { label: t("btnRemove"), title: s.path, oncommand: () => writeOne(client, true) })
+        );
+      } else {
+        row.appendChild(
+          x("button", { label: t("btnConnect"), title: s.path || "", oncommand: () => writeOne(client, false) })
+        );
+      }
+    }
+    return row;
   }
 
   function renderClients() {
@@ -117,58 +465,43 @@
 
     let installed = 0;
     let connected = 0;
-    let sorted = state.statuses.slice().sort((a, b) => {
+    for (let s of state.statuses) {
+      if (s.detected || s.pathExists) installed++;
+      if (s.configured) connected++;
+    }
+
+    let byId = new Map(state.statuses.map((s) => [s.id, s]));
+    let top = TOP_IDS.map((id) => byId.get(id)).filter(Boolean);
+    let rest = state.statuses.filter((s) => !TOP_IDS.includes(s.id));
+    rest.sort((a, b) => {
       let ai = a.detected || a.pathExists ? 0 : 1;
       let bi = b.detected || b.pathExists ? 0 : 1;
       return ai - bi;
     });
-    for (let s of sorted) {
-      if (s.detected) installed++;
-      if (s.configured) connected++;
-      let row = x("hbox", { class: "zam-client", align: "center" });
-      row.appendChild(h("span", { class: "zam-name" }, s.label));
 
-      let b = badgeFor(s);
-      let badge = h("span", { class: "zam-badge " + b.cls }, b.text);
-      if (b.title) badge.setAttribute("title", b.title);
-      row.appendChild(badge);
-      row.appendChild(x("spacer", { flex: "1" }));
-
-      let client = state.clientMap.get(s.id);
-      if (s.detected || s.pathExists) {
-        if (s.configured) {
-          row.appendChild(
-            x("button", {
-              label: "更新",
-              title: s.path,
-              oncommand: () => writeOne(client, false),
-            })
-          );
-          row.appendChild(
-            x("button", {
-              label: "撤销",
-              title: s.path,
-              oncommand: () => writeOne(client, true),
-            })
-          );
-        } else {
-          row.appendChild(
-            x("button", {
-              label: "接入",
-              title: s.path || "",
-              oncommand: () => writeOne(client, false),
-            })
-          );
-        }
-      }
+    for (let s of top) box.appendChild(clientRow(s));
+    if (rest.length) {
+      let row = x("hbox", { class: "zam-more-row", align: "center" });
+      row.appendChild(
+        x("button", {
+          label: state.showMore ? t("fewerClients") : t("moreClients", { n: rest.length }),
+          oncommand: () => {
+            state.showMore = !state.showMore;
+            renderClients();
+          },
+        })
+      );
       box.appendChild(row);
+      if (state.showMore) {
+        for (let s of rest) box.appendChild(clientRow(s));
+      }
     }
 
     let summary = $("zam-client-summary");
     if (summary) {
       summary.textContent = state.loadError
-        ? "检测失败：" + state.loadError
-        : `${installed} 个已安装 · ${connected} 个已接入`;
+        ? t("detectFailed", { err: state.loadError })
+        : t("summary", { installed, connected });
     }
     renderSkillState();
   }
@@ -190,14 +523,14 @@
   }
 
   async function writeOne(client, remove) {
-    if (!client) return toast("未找到客户端定义");
+    if (!client) return toast(t("clientMissing"));
     try {
       let r = await api().applyClientConfig(client, { remove });
-      if (!r.ok) return toast(r.error || "写入失败");
-      toast(remove ? "已撤销" : r.unchanged ? "已是最新" : "已写入");
+      if (!r.ok) return toast(r.error || t("writeFailed"));
+      toast(remove ? t("removed") : r.unchanged ? t("upToDate") : t("written"));
     } catch (e) {
       Zotero.logError(e);
-      toast("写入失败");
+      toast(t("writeFailed"));
     }
     loadClients(true);
   }
@@ -211,15 +544,15 @@
       let results = await api().applyAllClientConfigs();
       let ok = results.filter((r) => r.ok).length;
       let failed = results.filter((r) => !r.ok && !r.skipped);
-      let msg = `已接入 ${ok} 个`;
+      let msg = t("appliedN", { n: ok });
       if (failed.length) {
         let first = failed[0];
-        msg += `，${failed.length} 个失败（${first.id}: ${first.error || "写入失败"}）`;
+        msg += t("appliedNFail", { n: failed.length, id: first.id, err: first.error || t("writeFailed") });
       }
       toast(msg);
     } catch (e) {
       Zotero.logError(e);
-      toast("接入失败");
+      toast(t("applyFailed"));
     }
     state.busy = false;
     setBusy(btn, false);
@@ -235,7 +568,7 @@
       states = await api().skillState();
     } catch (e) {}
     let installed = states.filter((s) => s.installed);
-    out.textContent = installed.length ? `skill：${installed.length} 个客户端` : "skill：未安装";
+    out.textContent = installed.length ? t("skillSummary", { n: installed.length }) : t("skillNone");
   }
 
   // ---------- connection test ----------
@@ -245,7 +578,7 @@
     if (state.busy) return;
     state.busy = true;
     setBusy(btn, true);
-    if (out) out.textContent = "测试中…";
+    if (out) out.textContent = t("testing");
 
     let deep = null;
     try {
@@ -254,9 +587,9 @@
       deep = { error: String((e && e.message) || e) };
     }
     let msg;
-    if (deep && deep.mcpOk) msg = `连接正常 · ${deep.ms}ms · ${deep.tools} 个工具`;
-    else if (deep && deep.nodeOk) msg = `失败：${deep.error || "未知错误"}`;
-    else msg = `未完成：${(deep && deep.error) || "无法启动 node"}`;
+    if (deep && deep.mcpOk) msg = t("testOk", { ms: deep.ms, tools: deep.tools });
+    else if (deep && deep.nodeOk) msg = t("testFail", { err: deep.error || t("unknownError") });
+    else msg = t("testIncomplete", { err: (deep && deep.error) || t("cannotStartNode") });
     if (out) out.textContent = msg;
     state.busy = false;
     setBusy(btn, false);
@@ -295,22 +628,25 @@
       let npxEntry = await api().serverEntry("npx");
       let npxCmd = "npx " + npxEntry.args.join(" ");
       pre.textContent =
-        "// 方式 1：本地 node 直启（推荐，mcpServers 通用 JSON）\n" +
+        t("configMode1") +
+        "\n" +
         JSON.stringify({ mcpServers: { "zotero-agent": nodeEntry } }, null, 2) +
-        "\n\n// 方式 2：npx 命令（沙盒 / 无路径环境）\n" +
+        "\n\n" +
+        t("configMode2") +
+        "\n" +
         npxCmd;
     } catch (e) {
-      pre.textContent = "生成配置失败：" + String((e && e.message) || e);
+      pre.textContent = t("genConfigFailed", { err: String((e && e.message) || e) });
     }
   }
 
   function curlExample() {
-    const t = String(P("token") || "");
+    const tok = String(P("token") || "");
     const u = api().baseUrl();
     return [
       `curl ${u}/ping`,
-      `curl -H "Authorization: Bearer ${t}" "${u}/search?q=the&limit=5"`,
-      `curl -H "Authorization: Bearer ${t}" "${u}/item/ABCD1234/fulltext?maxChars=20000"`,
+      `curl -H "Authorization: Bearer ${tok}" "${u}/search?q=the&limit=5"`,
+      `curl -H "Authorization: Bearer ${tok}" "${u}/item/ABCD1234/fulltext?maxChars=20000"`,
     ].join("\n");
   }
 
@@ -323,7 +659,9 @@
     if (nodeInfo) {
       try {
         let found = await api().nodeFound();
-        nodeInfo.textContent = found ? "node：" + (await api().nodePath()) : "node：未找到，配置里用命令名 node";
+        nodeInfo.textContent = found
+          ? t("nodeFound", { path: await api().nodePath() })
+          : t("nodeMissing");
       } catch (e) {}
     }
   }
@@ -347,6 +685,7 @@
     // XUL sometimes dispatches a command event while the pane is being inserted;
     // ignore commands for a moment so buttons never fire on their own.
     state.armedAt = Date.now() + 400;
+    state.lang = detectLang();
     let root = $("zotero-agent-mcp-prefs");
     if (root) {
       root.addEventListener(
@@ -360,6 +699,10 @@
         true
       );
     }
+
+    applyI18n();
+    bindLang();
+    refreshToggleLabels();
 
     let logo = $("zam-logo");
     if (logo) {
@@ -376,16 +719,14 @@
       state.tokenVisible = !state.tokenVisible;
       refreshTokenField();
     });
-    $("ab-copy-token")?.addEventListener("command", () =>
-      copyAndToast(String(P("token") || ""), "令牌已复制")
-    );
+    $("ab-copy-token")?.addEventListener("command", () => copyAndToast(String(P("token") || ""), t("tokenCopied")));
     $("ab-regen")?.addEventListener("command", () => {
-      let ok = Services.prompt.confirm(window, "Zotero-Agent-MCP", "重置令牌后会自动改写已接入的客户端配置。继续？");
+      let ok = Services.prompt.confirm(window, "Zotero-Agent", t("resetConfirm"));
       if (!ok) return;
       api().regenerateToken();
       refreshTokenField();
       updateManualPreview();
-      toast("令牌已重置，正在同步客户端");
+      toast(t("resetDone"));
       setTimeout(() => loadClients(true), 600);
     });
 
@@ -403,14 +744,14 @@
         try {
           api().setMineruToken(v).catch(() => {});
         } catch (e) {}
-        toast(v ? "MinerU Token 已保存" : "已清除 MinerU Token");
+        toast(v ? t("mineruSaved") : t("mineruCleared"));
       });
     }
     $("ab-mineru-toggle")?.addEventListener("command", () => {
       if (!mineruInput) return;
       let show = mineruInput.getAttribute("type") !== "text";
       mineruInput.setAttribute("type", show ? "text" : "password");
-      $("ab-mineru-toggle").setAttribute("label", show ? "隐藏" : "显示");
+      $("ab-mineru-toggle").setAttribute("label", show ? t("hide") : t("show"));
     });
     $("ab-mineru-link")?.addEventListener("click", () => {
       try {
@@ -423,17 +764,17 @@
     $("ab-manual-node")?.addEventListener("command", async () => {
       try {
         let entry = await api().serverEntry("node");
-        copyAndToast(JSON.stringify({ mcpServers: { "zotero-agent": entry } }, null, 2), "已复制本地 node 配置");
+        copyAndToast(JSON.stringify({ mcpServers: { "zotero-agent": entry } }, null, 2), t("nodeConfigCopied"));
       } catch (e) {
-        toast("生成失败");
+        toast(t("generateFailed"));
       }
     });
     $("ab-manual-npx")?.addEventListener("command", async () => {
       try {
         let entry = await api().serverEntry("npx");
-        copyAndToast(JSON.stringify({ mcpServers: { "zotero-agent": entry } }, null, 2), "已复制 npx 配置");
+        copyAndToast(JSON.stringify({ mcpServers: { "zotero-agent": entry } }, null, 2), t("npxConfigCopied"));
       } catch (e) {
-        toast("生成失败");
+        toast(t("generateFailed"));
       }
     });
     $("ab-manual-toggle")?.addEventListener("command", async () => {
@@ -446,7 +787,7 @@
       } else {
         pre.setAttribute("hidden", "hidden");
       }
-      $("ab-manual-toggle").setAttribute("label", show ? "收起配置" : "查看配置");
+      $("ab-manual-toggle").setAttribute("label", show ? t("hideConfig") : t("viewConfig"));
     });
 
     $("ab-skill-install")?.addEventListener("command", async () => {
@@ -455,10 +796,10 @@
       try {
         let results = await api().installSkills();
         let ok = results.filter((r) => r.ok).length;
-        toast(`skill 已安装到 ${ok} 个`);
+        toast(t("skillInstalledN", { n: ok }));
       } catch (e) {
         Zotero.logError(e);
-        toast("安装失败");
+        toast(t("installFailed"));
       }
       setBusy(btn, false);
       renderSkillState();
@@ -466,9 +807,9 @@
     $("ab-skill-undo")?.addEventListener("command", async () => {
       try {
         let results = await api().uninstallSkills();
-        toast(`已撤销 ${results.filter((r) => r.ok).length} 处`);
+        toast(t("revertedN", { n: results.filter((r) => r.ok).length }));
       } catch (e) {
-        toast("撤销失败");
+        toast(t("undoFailed"));
       }
       renderSkillState();
     });
@@ -479,7 +820,7 @@
       let show = box.hasAttribute("hidden");
       if (show) box.removeAttribute("hidden");
       else box.setAttribute("hidden", "true");
-      $("ab-adv-toggle").setAttribute("label", show ? "收起" : "展开");
+      $("ab-adv-toggle").setAttribute("label", show ? t("collapse") : t("expand"));
       if (show) refreshAdvancedInfo();
     });
 
@@ -493,17 +834,17 @@
     bindInput("ab-libs", "allowedLibraries", false);
 
     $("ab-revert-all")?.addEventListener("command", async () => {
-      let ok = Services.prompt.confirm(window, "Zotero-Agent-MCP", "从所有客户端配置中移除 zotero-agent（其余条目保留）。继续？");
+      let ok = Services.prompt.confirm(window, "Zotero-Agent", t("revertConfirm"));
       if (!ok) return;
       try {
         let results = await api().revertAllClientConfigs();
-        toast(`已撤销 ${results.filter((r) => r.ok).length} 个`);
+        toast(t("revertedN", { n: results.filter((r) => r.ok).length }));
       } catch (e) {
-        toast("撤销失败");
+        toast(t("undoFailed"));
       }
       loadClients(true);
     });
-    $("ab-copy-curl")?.addEventListener("command", () => copyAndToast(curlExample(), "已复制"));
+    $("ab-copy-curl")?.addEventListener("command", () => copyAndToast(curlExample(), t("copied")));
     $("ab-open-bridge")?.addEventListener("command", () => openPath(api().bridgePath()));
     $("ab-open-audit")?.addEventListener("command", () => openPath(api().auditPath()));
 
@@ -532,7 +873,7 @@
   function surfaceError(msg) {
     try {
       let box = window.document.getElementById("zam-client-summary");
-      if (box) box.textContent = "初始化失败：" + msg;
+      if (box) box.textContent = t("initFailed", { err: msg });
     } catch (e) {}
   }
 

@@ -4,7 +4,7 @@
   "clients": [
     {
       "id": "claude-code",
-      "label": "Claude Code",
+      "label": "Claude",
       "format": "json-mcpServers",
       "paths": {
         "darwin": [
@@ -75,7 +75,7 @@
     },
     {
       "id": "codex",
-      "label": "Codex CLI",
+      "label": "Codex",
       "format": "toml-codex",
       "paths": {
         "darwin": [
@@ -97,7 +97,7 @@
     },
     {
       "id": "gemini-cli",
-      "label": "Gemini CLI",
+      "label": "Gemini",
       "format": "json-mcpServers",
       "paths": {
         "darwin": [
@@ -245,7 +245,7 @@
     },
     {
       "id": "omp",
-      "label": "Oh-My-Pi (OMP)",
+      "label": "OMP",
       "format": "json-mcpServers",
       "paths": {
         "darwin": [
@@ -393,7 +393,7 @@
     },
     {
       "id": "pi",
-      "label": "Pi agent",
+      "label": "Pi",
       "format": "json-mcpServers",
       "paths": {
         "darwin": [
@@ -491,6 +491,41 @@
       "skillDir": "",
       "prefer": "node",
       "note": "合并进 ~/.kiro/settings/mcp.json 的 mcpServers"
+    },
+    {
+      "id": "deepseek-harness",
+      "label": "DeepSeek Harness",
+      "format": "manual-yaml",
+      "paths": {},
+      "detectPaths": [
+        "~/.dsh",
+        "~/.dsh/config.yaml"
+      ],
+      "skillDir": "",
+      "prefer": "node",
+      "note": "dsh 的 MCP 配置是 YAML：把片段追加到 ~/.dsh/config.yaml"
+    },
+    {
+      "id": "minimax-code",
+      "label": "MiniMax Code",
+      "format": "json-mcpServers",
+      "paths": {
+        "darwin": [
+          "~/.minimax/mcp.json"
+        ],
+        "linux": [
+          "~/.minimax/mcp.json"
+        ],
+        "win32": [
+          "%USERPROFILE%/.minimax/mcp.json"
+        ]
+      },
+      "detectPaths": [
+        "~/.minimax"
+      ],
+      "skillDir": "~/.minimax/skills/zotero-agent",
+      "prefer": "node",
+      "note": "写入 ~/.minimax/mcp.json 的 mcpServers（保留其 type/enabled 字段）"
     }
   ]
 }

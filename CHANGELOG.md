@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0 — 2026-12-06
+
+**显示名改为 Zotero-Agent、四语言界面、客户端分层收纳**
+
+- 插件显示名、设置面板标题与 skill 中的界面名改为 **Zotero-Agent**（插件 ID `zotero-agent-mcp@yjy.dev` 与 npm 包名不变，升级不换身份）。
+- 高级展开区新增界面语言：简体中文 / 繁體中文 / English / 日本語；存 `uiLang` 偏好，首次使用跟随 Zotero locale。所有面板文案与动态状态均已覆盖。
+- 接入列表分为两层：第一层固定为 Claude、Antigravity、Codex、Gemini、WorkBuddy、Pi、DeepSeek Harness、ZCode、MiniMax Code、Kimi Code、OMP；其余 11 个收进「更多客户端」折叠行。
+- 新增 MiniMax Code：写入 `~/.minimax/mcp.json` 的 `mcpServers`（自动合并）。
+- 新增 DeepSeek Harness：其 MCP 配置为 `~/.dsh/config.yaml`（YAML），无法安全自动合并，行内提供「复制配置」按钮，复制可直接追加的 YAML 片段。
+- `clients.json` 扩到 22 个客户端；测试对 manual 客户端跳过配置路径断言。
+
 ## 0.7.12 — 2026-12-06
 
 **修复父集合级联恢复首次调用失效、delete_tags 事务错误**

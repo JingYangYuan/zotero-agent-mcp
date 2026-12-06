@@ -103,7 +103,7 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
   http://127.0.0.1:23119/zotero-agent-mcp/item
 ```
 
-## 客户端适配（20 个）
+## 客户端适配（22 个）
 
 插件启动时自动扫描已安装的客户端并合并写入 `zotero-agent` 配置，同时保持与设置面板中令牌的同步：
 
@@ -132,7 +132,7 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
 
 扩展与手动接入说明：
 
-- **面板一键管理**：打开 Zotero 设置面板的 **Zotero-Agent-MCP → 接入 agent**（Windows：**编辑 → 设置**；macOS：**Zotero → 设置**），已安装客户端自动置顶并标注 `已接入 / 未接入 / 未安装 / 令牌过期`，内置「未覆盖客户端手动接入」卡片（一键复制通用 `node` / `npx` JSON 与预览）及真实 `node` **连接测试**。
+- **面板一键管理**：打开 Zotero 设置面板的 **Zotero-Agent → 接入 agent**（Windows：**编辑 → 设置**；macOS：**Zotero → 设置**），已安装客户端自动置顶并标注 `已接入 / 未接入 / 未安装 / 令牌过期`，内置「未覆盖客户端手动接入」卡片（一键复制通用 `node` / `npx` JSON 与预览）及真实 `node` **连接测试**。
 - **自定义注册表与片段**：在 `<Zotero 数据目录>/zotero-agent-mcp/clients.local.json` 中按 `id` 追加或覆盖客户端条目；全部客户端的 `node`/`npx` 参考片段会导出在 `agent-configs.json`。
 
 ## 工作机制与安全模型
@@ -148,8 +148,9 @@ curl -X POST -H "Authorization: Bearer <令牌>" -H "Content-Type: application/j
 |---|---|
 | 状态栏 | 版本号 · 运行状态 · 当前实际 `baseUrl`（跟随 Zotero 端口） |
 | 服务控制 | 持久化启用开关 · 访问令牌（掩码显示 / 复制 / 确认后重新生成） |
+| 界面语言 | 高级展开区可切换 简体中文 / 繁體中文 / English / 日本語 |
 | 全文与附件 | MinerU Token（掩码显示，升级后保留） · 附件缺失时自动同步下载 · OCR 结果写回全文索引 |
-| 接入 agent | 20 个客户端逐行状态与 `[接入]` / `[更新]` / `[撤销]` · 全部接入 · 连接测试 · 自动同步 · 安装/撤销 Skill · 手动接入复制卡 |
+| 接入 agent | 22 个客户端逐行状态与 `[接入]` / `[更新]` / `[撤销]` · 前 11 个置顶、其余收纳 · 全部接入 · 连接测试 · 自动同步 · 安装/撤销 Skill · 手动接入复制卡 |
 | 高级设置 | 六个功能作用域开关 · 库白名单 · 审计日志开关与查看 · 打开桥接目录 · 复制通用 `curl` |
 
 **扫描件与未下载附件**：PDF 没有文字层时，`zotero_get_fulltext` 提交 MinerU 精准解析后**立即返回** `status: "pending"`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待，可以继续做别的事；稍后用同一 `key` 再调即可取回文本（不会重复提交或重复计费），600 秒未完成报 `502 ocr_timeout`。完成后再次读取通常返回 `sourceType: "fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑并返回 `status: "pending"`（有文字层的 PDF 也会被 OCR 结果覆盖原生全文缓存），之后 `auto` 读取通常仍是 `fulltext-cache`，只有索引写回失败时才返回 `mineru-cache`。识别结果（含图片，图片链接改写为本地 `file://`）缓存到 `<数据目录>/zotero-agent-mcp/mineru/`，缓存键为附件大小 + 修改时间，替换 PDF 后自动失效。附件文件不在本机时（Zotero 文件「按需下载」、WebDAV 未同步），`/item/:key/path` 与全文读取会调用 Zotero 自身的文件同步按需下载，再返回本地路径。
@@ -212,7 +213,7 @@ zotero-agent-mcp/
 │   ├── bootstrap.js             # 插件生命周期钩子
 │   ├── zotero-agent-mcp.js      # HTTP 路由、分页引擎、客户端配置器与核心逻辑
 │   ├── prefs.xhtml / prefs.js   # Zotero 设置面板 UI
-│   ├── clients.json             # 20 个客户端路径与配置格式注册表
+│   ├── clients.json             # 22 个客户端路径与配置格式注册表
 │   ├── icons/                   # 插件图标资源（SVG + PNG）
 │   ├── skill/SKILL.md           # 内置 Agent Zotero 操作路由 Skill
 │   └── *-source.js              # build.sh 生成的内置脚本资源

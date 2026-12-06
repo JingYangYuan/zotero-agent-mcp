@@ -26,7 +26,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 
 ## 连接不上时（交给用户操作，不要自己改配置）
 
-- Zotero 设置 → **Zotero-Agent-MCP** →「接入 agent」：插件启动时会自动把 MCP 配置合并写入已安装客户端的配置文件并自动同步令牌；逐行可「更新 / 撤销」，异常时点「连接测试」。
+- Zotero 设置 → **Zotero-Agent** →「接入 agent」：插件启动时会自动把 MCP 配置合并写入已安装客户端的配置文件并自动同步令牌；逐行可「更新 / 撤销」，异常时点「连接测试」。
 - 同一面板的「连接测试」会用 node 真启一次桥接并回读 `/ping`，输出耗时与工具数；失败会给出原因（Zotero 没开 / 令牌不符 / node 缺失）。
 - 需要自检命令时可直接执行：`node <Zotero 数据目录>/zotero-agent-mcp/zotero-agent-mcp.mjs --selftest`。
 - 令牌在面板里默认掩码显示，点「显示」才可见；重新生成后所有已接入客户端都要重新复制配置。
@@ -102,7 +102,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 
 ## 故障排查
 
-- 工具报 "Cannot reach Zotero AgentMCP" → Zotero 没开或插件被禁用：让用户打开 Zotero，设置 → Zotero-Agent-MCP 确认「启用服务」勾选，再点「连接测试」。
+- 工具报 "Cannot reach Zotero AgentMCP" → Zotero 没开或插件被禁用：让用户打开 Zotero，设置 → Zotero-Agent 确认「启用服务」勾选，再点「连接测试」。
 - 401 → 令牌不符：面板点击「复制」令牌，或重新复制该客户端的配置（面板会标出「令牌不同」的客户端）。
 - 403 scope_disabled → 面板「高级设置」里打开对应作用域。
 - 写条目报字段被跳过 → 见 `skippedFields`，用 `zotero_get_schema` 核对字段名。
