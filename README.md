@@ -72,7 +72,6 @@ Claude Code、Claude Desktop、Cursor、Codex、Gemini CLI、Antigravity、WorkB
 - **提示插件不兼容**：请确认使用的是 Zotero 7–11，并从 Releases 安装最新版 `.xpi`。
 - **连接不上 Zotero**：确认 Zotero 正在运行、已开启「允许此计算机上的其他应用程序与 Zotero 通讯」、本机已安装 Node.js ≥ 18，并在插件面板点击「连接测试」查看提示。
 - **工具返回无权限**：到 **Zotero-Agent → 高级** 中确认对应权限开关已打开。
-- **客户端里仍显示旧的 34 个工具**：重启或重新连接该 AI 客户端的 MCP 服务即可刷新工具列表。
 - **界面语言**：在 **Zotero-Agent → 高级** 中可切换 简体中文 / 繁體中文 / English / 日本語。
 
 ## License
