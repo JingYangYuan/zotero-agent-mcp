@@ -115,7 +115,7 @@ function createEnv({ isWin, homeDir, env = {}, specialDirs = {}, files = new Map
       files.delete(p);
     },
   };
-  const getPref = (k) => (k === "token" ? "TEST_TOKEN_123" : undefined);
+  const getPref = () => undefined;
   const homeDirPath = () => homeDir;
   const serverEntry = async () => ({
     type: "stdio",
@@ -123,7 +123,6 @@ function createEnv({ isWin, homeDir, env = {}, specialDirs = {}, files = new Map
     args: [isWin ? "C:\\Users\\YJY\\Zotero\\zotero-agent-mcp\\zotero-agent-mcp.mjs" : "/Users/yjy/Zotero/zotero-agent-mcp/zotero-agent-mcp.mjs"],
     env: {
       ZOTERO_AGENT_URL: "http://127.0.0.1:23119/zotero-agent-mcp",
-      ZOTERO_AGENT_TOKEN: "TEST_TOKEN_123",
     },
   });
 
@@ -331,7 +330,7 @@ function ok(name, cond, detail) {
   const wrClaude = await winFs.api.applyClientConfig(byId["claude-code"]);
   ok("win32 claude-code write succeeds", wrClaude.ok === true, wrClaude.error);
   const stClaudeAfter = await winFs.api.clientStatus(byId["claude-code"]);
-  ok("win32 claude-code configured & tokenMatch=true", stClaudeAfter.configured && stClaudeAfter.tokenMatch === true);
+  ok("win32 claude-code configured=true", stClaudeAfter.configured === true);
   ok(
     "win32 claude-code backup created with backslash path",
     files.has("C:\\Users\\YJY\\.claude.json.zotero-agent-mcp.bak")
@@ -345,27 +344,27 @@ function ok(name, cond, detail) {
   const wrWorkbuddy = await winFs.api.applyClientConfig(byId["workbuddy"]);
   ok("win32 workbuddy write succeeds", wrWorkbuddy.ok === true, wrWorkbuddy.error);
   const stWorkbuddy = await winFs.api.clientStatus(byId["workbuddy"]);
-  ok("win32 workbuddy configured & tokenMatch=true", stWorkbuddy.configured && stWorkbuddy.tokenMatch === true);
+  ok("win32 workbuddy configured=true", stWorkbuddy.configured === true);
 
   // Amp (amp.mcpServers format)
   const wrAmp = await winFs.api.applyClientConfig(byId["amp"]);
   ok("win32 amp write succeeds", wrAmp.ok === true, wrAmp.error);
   const stAmp = await winFs.api.clientStatus(byId["amp"]);
-  ok("win32 amp configured & tokenMatch=true", stAmp.configured && stAmp.tokenMatch === true);
+  ok("win32 amp configured=true", stAmp.configured === true);
 
-  // Codex CRLF + stale token detection + update + fallback move
+  // Codex CRLF detection + update + fallback move
   const stCodexBefore = await winFs.api.clientStatus(byId["codex"]);
   ok(
-    "win32 codex CRLF detects configured & tokenMatch=false",
-    stCodexBefore.configured === true && stCodexBefore.tokenMatch === false,
+    "win32 codex CRLF detects configured=true",
+    stCodexBefore.configured === true,
     JSON.stringify(stCodexBefore)
   );
   const wrCodex = await winFs.api.applyClientConfig(byId["codex"]);
   ok("win32 codex write succeeds", wrCodex.ok === true, wrCodex.error);
   const stCodexAfter = await winFs.api.clientStatus(byId["codex"]);
   ok(
-    "win32 codex updated & tokenMatch=true",
-    stCodexAfter.configured === true && stCodexAfter.tokenMatch === true,
+    "win32 codex updated & configured=true",
+    stCodexAfter.configured === true && !files.get("C:\\Users\\YJY\\.codex\\config.toml").includes("OLD_TOKEN"),
     JSON.stringify(stCodexAfter)
   );
 

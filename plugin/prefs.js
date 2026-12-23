@@ -1,8 +1,8 @@
 /* Zotero-Agent — preferences pane
  *
- * Layout: status → service/token → fulltext → agent connect → advanced.
+ * Layout: status → service → fulltext → agent connect → advanced.
  * Client configs are written directly (merge-only, backed up, undoable);
- * start-up auto-sync keeps tokens in step. UI strings: zh-CN / zh-TW / en / ja.
+ * start-up auto-sync keeps client configs up to date. UI strings: zh-CN / zh-TW / en / ja.
  */
 (function () {
   if (window.__zoteroAgentMCPPrefsLoaded) return;
@@ -26,9 +26,8 @@
   // ---------------------------------------------------------------------
   const STRINGS = {
     "zh-CN": {
-      service: "服务", enableService: "启用服务", token: "令牌",
-      show: "显示", hide: "隐藏", copy: "复制", reset: "重置",
-      tokenHint: "请求头 Authorization: Bearer <令牌>",
+      service: "服务", enableService: "启用服务",
+      show: "显示", hide: "隐藏", copy: "复制",
       fulltextSection: "全文与附件", mineruPlaceholder: "留空 = 不启用扫描件 OCR",
       agentsSection: "接入 agent", detecting: "检测中…", applyAll: "全部接入",
       test: "连接测试", autosync: "启动时自动同步已安装的客户端",
@@ -46,7 +45,7 @@
       copyCurl: "复制 curl", openDir: "打开目录",
       moreClients: "更多客户端（{n}）", fewerClients: "收起更多",
       running: "运行中", stopped: "已停用", badgeError: "出错",
-      notInstalled: "未安装", tokenStale: "令牌过期", connected: "已接入",
+      notInstalled: "未安装", connected: "已接入",
       notConnected: "未接入", manualBadge: "手动配置",
       btnUpdate: "更新", btnRemove: "撤销", btnConnect: "接入", btnCopyConfig: "复制配置", btnHelp: "说明",
       dshHelp: "DeepSeek Harness 通过插件 @deepseek-ai/dsh-mcp-client 接入 MCP（项目主页：github.com/deepseek-ai/deepseek-harness）。\n\n安装步骤：\n1. 点「复制配置」，得到一段 YAML。\n2. 打开 ~/.dsh/config.yaml，把它追加到文件末尾（与现有 - insert: 块同级）。\n3. 确认 dsh 已加载 @deepseek-ai/dsh-mcp-client 插件（magpie 的条目用的就是同一插件）。\n4. 完全退出并重启 DeepSeek Harness。\n5. 在 dsh 里执行 /mcp 或 dsh mcp list，确认 zotero-agent 已出现。",
@@ -60,9 +59,7 @@
       testFail: "失败：{err}", testIncomplete: "未完成：{err}",
       unknownError: "未知错误", cannotStartNode: "无法启动 node",
       nodeFound: "node：{path}", nodeMissing: "node：未找到，配置里用命令名 node",
-      copied: "已复制", copyFailed: "复制失败", tokenCopied: "令牌已复制",
-      resetConfirm: "重置令牌后会自动改写已接入的客户端配置。继续？",
-      resetDone: "令牌已重置，正在同步客户端",
+      copied: "已复制", copyFailed: "复制失败",
       mineruSaved: "MinerU Token 已保存", mineruCleared: "已清除 MinerU Token",
       nodeConfigCopied: "已复制本地 node 配置", npxConfigCopied: "已复制 npx 配置",
       generateFailed: "生成失败", genConfigFailed: "生成配置失败：{err}",
@@ -74,9 +71,8 @@
       configMode2: "// 方式 2：npx 命令（沙盒 / 无路径环境）",
     },
     "zh-TW": {
-      service: "服務", enableService: "啟用服務", token: "權杖",
-      show: "顯示", hide: "隱藏", copy: "複製", reset: "重設",
-      tokenHint: "請求標頭 Authorization: Bearer <權杖>",
+      service: "服務", enableService: "啟用服務",
+      show: "顯示", hide: "隱藏", copy: "複製",
       fulltextSection: "全文與附件", mineruPlaceholder: "留空 = 不啟用掃描件 OCR",
       agentsSection: "接入 agent", detecting: "偵測中…", applyAll: "全部接入",
       test: "連線測試", autosync: "啟動時自動同步已安裝的用戶端",
@@ -94,7 +90,7 @@
       copyCurl: "複製 curl", openDir: "開啟目錄",
       moreClients: "更多用戶端（{n}）", fewerClients: "收起更多",
       running: "執行中", stopped: "已停用", badgeError: "出錯",
-      notInstalled: "未安裝", tokenStale: "權杖過期", connected: "已接入",
+      notInstalled: "未安裝", connected: "已接入",
       notConnected: "未接入", manualBadge: "手動設定",
       btnUpdate: "更新", btnRemove: "撤銷", btnConnect: "接入", btnCopyConfig: "複製設定", btnHelp: "說明",
       dshHelp: "DeepSeek Harness 透過外掛 @deepseek-ai/dsh-mcp-client 接入 MCP（專案首頁：github.com/deepseek-ai/deepseek-harness）。\n\n安裝步驟：\n1. 點「複製設定」，取得一段 YAML。\n2. 開啟 ~/.dsh/config.yaml，將它附加到檔案結尾（與現有 - insert: 區塊同層）。\n3. 確認 dsh 已載入 @deepseek-ai/dsh-mcp-client 外掛（magpie 的項目用的就是同一個外掛）。\n4. 完全結束並重新啟動 DeepSeek Harness。\n5. 在 dsh 裡執行 /mcp 或 dsh mcp list，確認 zotero-agent 已出現。",
@@ -108,9 +104,7 @@
       testFail: "失敗：{err}", testIncomplete: "未完成：{err}",
       unknownError: "未知錯誤", cannotStartNode: "無法啟動 node",
       nodeFound: "node：{path}", nodeMissing: "node：未找到，設定裡用指令名 node",
-      copied: "已複製", copyFailed: "複製失敗", tokenCopied: "權杖已複製",
-      resetConfirm: "重設權杖後會自動改寫已接入的用戶端設定。繼續？",
-      resetDone: "權杖已重設，正在同步用戶端",
+      copied: "已複製", copyFailed: "複製失敗",
       mineruSaved: "MinerU Token 已儲存", mineruCleared: "已清除 MinerU Token",
       nodeConfigCopied: "已複製本機 node 設定", npxConfigCopied: "已複製 npx 設定",
       generateFailed: "產生失敗", genConfigFailed: "產生設定失敗：{err}",
@@ -122,9 +116,8 @@
       configMode2: "// 方式 2：npx 指令（沙盒 / 無路徑環境）",
     },
     en: {
-      service: "Service", enableService: "Enable service", token: "Token",
-      show: "Show", hide: "Hide", copy: "Copy", reset: "Reset",
-      tokenHint: "Header Authorization: Bearer <token>",
+      service: "Service", enableService: "Enable service",
+      show: "Show", hide: "Hide", copy: "Copy",
       fulltextSection: "Full text & files", mineruPlaceholder: "Empty = OCR disabled",
       agentsSection: "Connect agents", detecting: "Detecting…", applyAll: "Connect all",
       test: "Test connection", autosync: "Auto-sync installed clients at startup",
@@ -142,7 +135,7 @@
       copyCurl: "Copy curl", openDir: "Open folder",
       moreClients: "More clients ({n})", fewerClients: "Show less",
       running: "Running", stopped: "Disabled", badgeError: "Error",
-      notInstalled: "Not installed", tokenStale: "Stale token", connected: "Connected",
+      notInstalled: "Not installed", connected: "Connected",
       notConnected: "Not connected", manualBadge: "Manual setup",
       btnUpdate: "Update", btnRemove: "Remove", btnConnect: "Connect", btnCopyConfig: "Copy config", btnHelp: "How to",
       dshHelp: "DeepSeek Harness consumes MCP servers through the @deepseek-ai/dsh-mcp-client plugin (github.com/deepseek-ai/deepseek-harness).\n\nInstall steps:\n1. Click Copy config to get a YAML block.\n2. Open ~/.dsh/config.yaml and append it at the end (same level as the existing - insert: blocks).\n3. Make sure dsh has loaded @deepseek-ai/dsh-mcp-client (the magpie entry uses the same plugin).\n4. Quit DeepSeek Harness completely and restart it.\n5. Run /mcp or dsh mcp list inside dsh and confirm zotero-agent is listed.",
@@ -156,9 +149,7 @@
       testFail: "Failed: {err}", testIncomplete: "Incomplete: {err}",
       unknownError: "unknown error", cannotStartNode: "cannot start node",
       nodeFound: "node: {path}", nodeMissing: "node: not found; use the command name in the config",
-      copied: "Copied", copyFailed: "Copy failed", tokenCopied: "Token copied",
-      resetConfirm: "Resetting the token will rewrite every connected client config. Continue?",
-      resetDone: "Token reset; syncing clients",
+      copied: "Copied", copyFailed: "Copy failed",
       mineruSaved: "MinerU token saved", mineruCleared: "MinerU token cleared",
       nodeConfigCopied: "Local node config copied", npxConfigCopied: "npx config copied",
       generateFailed: "Generation failed", genConfigFailed: "Could not build the config: {err}",
@@ -170,9 +161,8 @@
       configMode2: "// Option 2: npx command (sandbox / no local path)",
     },
     ja: {
-      service: "サービス", enableService: "サービスを有効化", token: "トークン",
-      show: "表示", hide: "隠す", copy: "コピー", reset: "リセット",
-      tokenHint: "ヘッダー Authorization: Bearer <トークン>",
+      service: "サービス", enableService: "サービスを有効化",
+      show: "表示", hide: "隠す", copy: "コピー",
       fulltextSection: "全文と添付ファイル", mineruPlaceholder: "空欄 = スキャン PDF の OCR 無効",
       agentsSection: "エージェント接続", detecting: "検出中…", applyAll: "すべて接続",
       test: "接続テスト", autosync: "起動時にインストール済みクライアントを自動同期",
@@ -190,7 +180,7 @@
       copyCurl: "curl をコピー", openDir: "フォルダを開く",
       moreClients: "その他のクライアント（{n}）", fewerClients: "折りたたむ",
       running: "稼働中", stopped: "停止中", badgeError: "エラー",
-      notInstalled: "未インストール", tokenStale: "トークン期限切れ", connected: "接続済み",
+      notInstalled: "未インストール", connected: "接続済み",
       notConnected: "未接続", manualBadge: "手動設定",
       btnUpdate: "更新", btnRemove: "解除", btnConnect: "接続", btnCopyConfig: "設定をコピー", btnHelp: "手順",
       dshHelp: "DeepSeek Harness は @deepseek-ai/dsh-mcp-client プラグイン経由で MCP を利用します（プロジェクト：github.com/deepseek-ai/deepseek-harness）。\n\nインストール手順：\n1. 「設定をコピー」で YAML を取得します。\n2. ~/.dsh/config.yaml を開き、末尾に追記します（既存の - insert: ブロックと同じ階層）。\n3. dsh が @deepseek-ai/dsh-mcp-client を読み込んでいることを確認します（magpie の項目も同じプラグインです）。\n4. DeepSeek Harness を完全に終了して再起動します。\n5. dsh で /mcp または dsh mcp list を実行し、zotero-agent が表示されることを確認します。",
@@ -204,9 +194,7 @@
       testFail: "失敗：{err}", testIncomplete: "未完了：{err}",
       unknownError: "不明なエラー", cannotStartNode: "node を起動できません",
       nodeFound: "node：{path}", nodeMissing: "node：見つかりません。設定ではコマンド名 node を使用",
-      copied: "コピーしました", copyFailed: "コピーに失敗", tokenCopied: "トークンをコピーしました",
-      resetConfirm: "トークンをリセットすると、接続済みのクライアント設定がすべて書き換えられます。続行しますか？",
-      resetDone: "トークンをリセットしました。クライアントを同期中",
+      copied: "コピーしました", copyFailed: "コピーに失敗",
       mineruSaved: "MinerU トークンを保存しました", mineruCleared: "MinerU トークンを削除しました",
       nodeConfigCopied: "ローカル node 設定をコピーしました", npxConfigCopied: "npx 設定をコピーしました",
       generateFailed: "生成に失敗", genConfigFailed: "設定を生成できません：{err}",
@@ -228,7 +216,6 @@
 
   const state = {
     lang: "zh-CN",
-    tokenVisible: false,
     statuses: [],
     clientMap: new Map(),
     busy: false,
@@ -276,8 +263,6 @@
   }
 
   function refreshToggleLabels() {
-    let tok = $("ab-toggle-token");
-    if (tok) tok.setAttribute("label", state.tokenVisible ? t("hide") : t("show"));
     let mineru = $("ab-mineru-token");
     let mt = $("ab-mineru-toggle");
     if (mt) mt.setAttribute("label", mineru && mineru.getAttribute("type") === "text" ? t("hide") : t("show"));
@@ -301,7 +286,6 @@
       applyI18n();
       refreshToggleLabels();
       refreshStatus();
-      refreshTokenField();
       renderClients();
       if ($("zam-advanced") && !$("zam-advanced").hasAttribute("hidden")) refreshAdvancedInfo();
     });
@@ -359,21 +343,7 @@
 
   function setBusy(btn, busy) {
     if (!btn) return;
-    if (busy) btn.setAttribute("disabled", "true");
-    else btn.removeAttribute("disabled");
-  }
-
-  // ---------- token ----------
-  function maskedToken() {
-    let tok = String(P("token") || "");
-    return tok ? tok.slice(0, 4) + "••••••••" + tok.slice(-2) : "";
-  }
-  function refreshTokenField() {
-    let input = $("ab-token");
-    if (!input) return;
-    input.value = state.tokenVisible ? String(P("token") || "") : maskedToken();
-    let btn = $("ab-toggle-token");
-    if (btn) btn.setAttribute("label", state.tokenVisible ? t("hide") : t("show"));
+    btn.toggleAttribute("disabled", !!busy);
   }
 
   // ---------- status ----------
@@ -414,7 +384,6 @@
     if (manual) return s.configured ? { cls: "ok", text: t("connected") } : { cls: "", text: t("manualBadge") };
     if (s.error) return { cls: "bad", text: t("badgeError"), title: s.error };
     if (!s.detected && !s.pathExists) return { cls: "", text: t("notInstalled") };
-    if (s.configured && s.tokenMatch === false) return { cls: "warn", text: t("tokenStale") };
     if (s.configured) return { cls: "ok", text: t("connected") };
     return { cls: "", text: t("notConnected") };
   }
@@ -672,12 +641,11 @@
   }
 
   function curlExample() {
-    const tok = String(P("token") || "");
     const u = api().baseUrl();
     return [
       `curl ${u}/ping`,
-      `curl -H "Authorization: Bearer ${tok}" "${u}/search?q=the&limit=5"`,
-      `curl -H "Authorization: Bearer ${tok}" "${u}/item/ABCD1234/fulltext?maxChars=20000"`,
+      `curl "${u}/search?q=the&limit=5"`,
+      `curl "${u}/item/ABCD1234/fulltext?maxChars=20000"`,
     ].join("\n");
   }
 
@@ -744,22 +712,6 @@
 
     bindCheck("ab-enabled", "enabled", refreshStatus);
     refreshStatus();
-    refreshTokenField();
-
-    $("ab-toggle-token")?.addEventListener("command", () => {
-      state.tokenVisible = !state.tokenVisible;
-      refreshTokenField();
-    });
-    $("ab-copy-token")?.addEventListener("command", () => copyAndToast(String(P("token") || ""), t("tokenCopied")));
-    $("ab-regen")?.addEventListener("command", () => {
-      let ok = Services.prompt.confirm(window, "Zotero-Agent", t("resetConfirm"));
-      if (!ok) return;
-      api().regenerateToken();
-      refreshTokenField();
-      updateManualPreview();
-      toast(t("resetDone"));
-      setTimeout(() => loadClients(true), 600);
-    });
 
     $("ab-apply-all")?.addEventListener("command", applyAll);
     $("ab-test")?.addEventListener("command", runTest);
@@ -812,11 +764,9 @@
       let pre = $("zam-manual-preview");
       if (!pre) return;
       let show = pre.hasAttribute("hidden");
+      pre.toggleAttribute("hidden", !show);
       if (show) {
-        pre.removeAttribute("hidden");
         await updateManualPreview();
-      } else {
-        pre.setAttribute("hidden", "hidden");
       }
       $("ab-manual-toggle").setAttribute("label", show ? t("hideConfig") : t("viewConfig"));
     });
@@ -849,8 +799,7 @@
       let box = $("zam-advanced");
       if (!box) return;
       let show = box.hasAttribute("hidden");
-      if (show) box.removeAttribute("hidden");
-      else box.setAttribute("hidden", "true");
+      box.toggleAttribute("hidden", !show);
       $("ab-adv-toggle").setAttribute("label", show ? t("collapse") : t("expand"));
       if (show) refreshAdvancedInfo();
     });

@@ -43,7 +43,7 @@ const entryJson = JSON.stringify(
     type: "stdio",
     command: "/usr/local/bin/node",
     args: ["/Users/yjy/Zotero/zotero-agent-mcp/zotero-agent-mcp.mjs"],
-    env: { ZOTERO_AGENT_URL: "http://127.0.0.1:23119/zotero-agent-mcp", ZOTERO_AGENT_TOKEN: "TESTTOKEN" },
+    env: { ZOTERO_AGENT_URL: "http://127.0.0.1:23119/zotero-agent-mcp" },
   },
   null,
   2
@@ -156,7 +156,7 @@ testJsonFile("zcode", path.join(os.homedir(), ".zcode", "cli", "config.json"), [
   const tmp = path.join(os.tmpdir(), "zam-codex-test.toml");
   const original = `model = "gpt-5"\n\n[mcp_servers.stata]\ncommand = "/usr/local/bin/stata-mcp"\n\n[mcp_servers.stata.env]\nLOG_LEVEL = "INFO"\n`;
   fs.writeFileSync(tmp, original);
-  const entry = { command: "/usr/local/bin/node", args: ["/x/bridge.mjs"], env: { ZOTERO_AGENT_TOKEN: "TESTTOKEN" } };
+  const entry = { command: "/usr/local/bin/node", args: ["/x/bridge.mjs"], env: { ZOTERO_AGENT_URL: "http://127.0.0.1:23119/zotero-agent-mcp" } };
   const added = M.tomlSetSection(original, "zotero-agent", entry);
   ok("codex: section added", added.includes("[mcp_servers.zotero-agent]") && added.includes("[mcp_servers.zotero-agent.env]"));
   ok("codex: existing sections untouched", added.includes("[mcp_servers.stata]") && added.includes('LOG_LEVEL = "INFO"'));
@@ -164,8 +164,8 @@ testJsonFile("zcode", path.join(os.homedir(), ".zcode", "cli", "config.json"), [
   const addedTwice = M.tomlSetSection(added, "zotero-agent", entry);
   ok("codex: idempotent", addedTwice.trim() === added.trim(), "rewrite changed content");
 
-  const updated = M.tomlSetSection(added, "zotero-agent", { ...entry, env: { ZOTERO_AGENT_TOKEN: "NEWTOKEN" } });
-  ok("codex: token updated", updated.includes("NEWTOKEN") && !updated.includes("TESTTOKEN"));
+  const updated = M.tomlSetSection(added, "zotero-agent", { ...entry, env: { ZOTERO_AGENT_URL: "http://127.0.0.1:23120/zotero-agent-mcp" } });
+  ok("codex: entry updated", updated.includes("23120") && !updated.includes("23119"));
   ok("codex: single section after update", (updated.match(/\[mcp_servers\.zotero-agent\]/g) || []).length === 1);
 
   const removed = M.tomlStripSection(added, "zotero-agent");

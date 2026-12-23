@@ -178,3 +178,11 @@ MCP stdio 传输 = 按行分隔的 JSON-RPC 2.0，手写 300 行 Node 脚本（�
 6. 连接测试：`MCP 自检 ~80ms，34 个工具`。
 7. skill：安装 6/6（软链）、撤销 6/6、清单清零。
 8. 重启：令牌不变、数据目录文件不被重写（mtime 不变）。
+
+---
+
+## 5. v0.9.0：Zotero 11 适配、工具精简重构与去令牌（2026-12-23）
+
+- **Zotero 11 / Firefox 153 适配**：升级 `strict_max_version` 至 `11.*`；`bootstrap.js` 对插件内置脚本改用 `loadSubScriptWithOptions(..., { allowUnsafeURL: true })`；`prefs.js` 对 XUL `disabled`/`hidden` 改用 `toggleAttribute` 布尔属性语义。
+- **34 → 11 工具合并**：插件内置 HTTP API 保留 34 路由向后兼容；MCP 桥接层移除碎片化与旧工具名，按 `只读(6) / 非破坏性写入(4) / 破坏性删除(1)` 合并为 11 个工具（`--tools=core` 为 7 个，`--tools=readonly` 为 6 个），消除同工具混用读写/破坏性权限的隐患，并进一步压缩 `tools/list` 上下文占用。
+- **移除本地访问令牌**：插件绑定 `127.0.0.1` 且 Zotero 本身自带 Host 校验与浏览器请求拦截，取消本地 Bearer 令牌生成、401 鉴权与多端令牌同步流程，保留作用域开关、库白名单与外部 MinerU OCR API Token。

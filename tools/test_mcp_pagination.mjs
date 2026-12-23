@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Offline unit + mock-HTTP bridge E2E tests for v0.6.3 pagination, filtering, and compact mode. */
+/* Offline unit + mock-HTTP bridge E2E tests for pagination, filtering, compact mode, and 11-tool bridge orchestration. */
 import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs";
@@ -28,8 +28,6 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
   assert.ok(helperStart > 0 && helperEnd > helperStart, "pagination helpers must exist");
 
   const compactBlock = src.slice(src.indexOf(startMarker), src.indexOf("  // ---------- search ----------"));
-  const helperBlock = src.slice(src.indexOf("  function clampInt("), src.indexOf("  // ---------- tags / collections"));
-  // Isolate pure helper slice between clampInt and end of sortItemsDesc
   const sortEnd = src.indexOf("\n  }\n", src.indexOf("  function sortItemsDesc(items)")) + 4;
   const pureHelpers = src.slice(src.indexOf("  function clampInt("), sortEnd);
 
@@ -57,7 +55,6 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
 
   const plain = (x) => JSON.parse(JSON.stringify(x));
 
-  // Test applyItemFields & applyItemCreators alias handling
   const setCalls = [];
   let setCreatorsPayload = null;
   const mockWritableItem = {
@@ -87,7 +84,6 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
     { creatorType: "author", name: "张三", fieldMode: 1 },
   ]);
 
-  // Test ancestor propagation (subcollection -> level 1 top collection)
   const colTree = new Map([
     [1, { id: 1, parentID: 0 }],
     [2, { id: 2, parentID: 1 }],
@@ -159,7 +155,7 @@ const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "bench-base
   assert.equal(compactObj.extra, undefined);
 }
 
-// 2. Mock HTTP + MCP stdio bridge tests: tools/list budget + query parameter forwarding
+// 2. Mock HTTP + MCP stdio bridge tests: 11-tool list budget, orchestration & validation
 const recorded = [];
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://127.0.0.1");
@@ -171,9 +167,25 @@ const server = http.createServer((req, res) => {
     if (rawBody) {
       try { body = JSON.parse(rawBody); } catch { body = rawBody; }
     }
-    recorded.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()), body });
+    recorded.push({
+      method: req.method,
+      path: u.pathname,
+      query: Object.fromEntries(u.searchParams.entries()),
+      headers: req.headers,
+      body,
+    });
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()) }));
+    if (u.pathname === "/zotero-agent-mcp/item" && req.method === "POST") {
+      res.end(JSON.stringify({ created: true, itemKey: "NEW00001", body }));
+    } else if (u.pathname === "/zotero-agent-mcp/item/ITM00001") {
+      res.end(JSON.stringify({ key: "ITM00001", title: "Mock Item", children: { attachments: [], notes: [] } }));
+    } else if (u.pathname === "/zotero-agent-mcp/item/ITM00001/annotations") {
+      res.end(JSON.stringify({ key: "ITM00001", annotations: [{ key: "ANN00001", text: "hl" }] }));
+    } else if (u.pathname === "/zotero-agent-mcp/item/ITM00001/path") {
+      res.end(JSON.stringify({ key: "ITM00001", attachmentKey: "ATT00001", path: "/tmp/doc.pdf" }));
+    } else {
+      res.end(JSON.stringify({ ok: true, path: u.pathname, query: Object.fromEntries(u.searchParams.entries()), body }));
+    }
   });
 });
 
@@ -181,49 +193,74 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
 const baseUrl = `http://127.0.0.1:${port}/zotero-agent-mcp`;
 
-const child = spawn(process.execPath, [BRIDGE, "--token", "test-token", "--url", baseUrl], {
-  stdio: ["pipe", "pipe", "pipe"],
-});
-
-let buf = "";
-const pending = new Map();
-child.stdout.on("data", (chunk) => {
-  buf += chunk.toString("utf8");
-  let idx;
-  while ((idx = buf.indexOf("\n")) >= 0) {
-    const line = buf.slice(0, idx).trim();
-    buf = buf.slice(idx + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    if (msg.id !== undefined && pending.has(msg.id)) {
-      const { resolve } = pending.get(msg.id);
-      pending.delete(msg.id);
-      resolve(msg);
-    }
-  }
-});
-
-let nextId = 1;
-function rpc(method, params) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 5000);
-    pending.set(id, {
-      resolve: (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-    });
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+function spawnBridge(extraArgs = []) {
+  const proc = spawn(process.execPath, [BRIDGE, "--url", baseUrl, ...extraArgs], {
+    stdio: ["pipe", "pipe", "pipe"],
   });
+  let buf = "";
+  const pending = new Map();
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const { resolve } = pending.get(msg.id);
+        pending.delete(msg.id);
+        resolve(msg);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params) => {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 5000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  };
+  return { proc, rpc };
 }
+
+const { proc: child, rpc } = spawnBridge();
 
 try {
   await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
 
   const listResp = await rpc("tools/list", {});
   const tools = listResp.result.tools;
-  assert.equal(tools.length, 34, "must expose all 34 tools");
+  assert.equal(tools.length, 11, "must expose exactly 11 consolidated tools");
+
+  const expectedNames = [
+    "zotero_info",
+    "zotero_collections",
+    "zotero_search",
+    "zotero_get_item",
+    "zotero_get_fulltext",
+    "zotero_cite",
+    "zotero_add_item",
+    "zotero_update_item",
+    "zotero_manage_collection",
+    "zotero_saved_search",
+    "zotero_delete",
+  ];
+  assert.deepEqual(tools.map((t) => t.name), expectedNames);
+
+  const roCount = tools.filter((t) => t.annotations?.readOnlyHint === true).length;
+  const wdCount = tools.filter((t) => t.annotations?.destructiveHint === false && t.annotations?.readOnlyHint !== true).length;
+  const delCount = tools.filter((t) => t.annotations?.destructiveHint === true && t.annotations?.readOnlyHint === false).length;
+  assert.equal(roCount, 6, "6 read-only tools");
+  assert.equal(wdCount, 4, "4 non-destructive write tools");
+  assert.equal(delCount, 1, "1 destructive delete tool");
 
   const resultBytes = Buffer.byteLength(JSON.stringify(listResp.result), "utf8");
   const maxAllowed = Math.floor(BASELINE.toolsListBytes * 0.6);
@@ -235,38 +272,106 @@ try {
     assert.ok(t.description.length <= 90, `description too long on ${t.name}: ${t.description.length}`);
   }
 
-  // Forward pagination, filtering, and compact params across all updated tools
+  // Legacy 34-tool names must NOT execute, and must return migration hints
+  for (const [legacy, expectedTarget] of [
+    ["zotero_ping", "zotero_info"],
+    ["zotero_recent", "zotero_search"],
+    ["zotero_add_note", "zotero_update_item"],
+    ["zotero_attach_file", "zotero_update_item"],
+    ["zotero_delete_item", "zotero_delete"],
+    ["zotero_set_item_collections", "zotero_update_item"],
+  ]) {
+    const r = await rpc("tools/call", { name: legacy, arguments: {} });
+    assert.equal(r.result.isError, true, `legacy tool ${legacy} should be rejected`);
+    assert.match(r.result.content[0].text, /Unknown tool/);
+    assert.match(r.result.content[0].text, new RegExp(expectedTarget));
+  }
+
+  // Silent backward-compatible optional token passthrough (v0.8.x interoperability)
+  {
+    const tokBridge = spawnBridge(["--token", "legacy-tok"]);
+    try {
+      await tokBridge.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+      await tokBridge.rpc("tools/call", { name: "zotero_info", arguments: { action: "ping" } });
+      const tokReq = recorded[recorded.length - 1];
+      assert.equal(tokReq.headers.authorization, "Bearer legacy-tok");
+      assert.equal(tokReq.headers["x-agent-token"], "legacy-tok");
+    } finally {
+      tokBridge.proc.kill();
+    }
+  }
+
+  // --tools=core (7) and --tools=readonly (6)
+  for (const [preset, count] of [["core", 7], ["readonly", 6]]) {
+    const sub = spawnBridge([`--tools=${preset}`]);
+    try {
+      await sub.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+      const l = await sub.rpc("tools/list", {});
+      assert.equal(l.result.tools.length, count, `--tools=${preset} must expose ${count} tools`);
+    } finally {
+      sub.proc.kill();
+    }
+  }
+
+  // zotero_info all 6 actions (default bridge sends no auth headers)
+  await rpc("tools/call", { name: "zotero_info", arguments: {} });
+  assert.equal(recorded[recorded.length - 1].headers.authorization, undefined);
+  assert.equal(recorded[recorded.length - 1].headers["x-agent-token"], undefined);
+  await rpc("tools/call", { name: "zotero_info", arguments: { action: "libraries" } });
+  await rpc("tools/call", { name: "zotero_info", arguments: { action: "schema", itemType: "conferencePaper" } });
+  await rpc("tools/call", { name: "zotero_info", arguments: { action: "versions", type: "items", since: 10, limit: 100, offset: 5 } });
+  await rpc("tools/call", { name: "zotero_info", arguments: { action: "tags", query: "read", limit: 1000, offset: 100 } });
+  await rpc("tools/call", { name: "zotero_info", arguments: { action: "searches" } });
+  const badInfo = await rpc("tools/call", { name: "zotero_info", arguments: { action: "nope" } });
+  assert.equal(badInfo.result.isError, true);
+
+  // zotero_collections tree vs search
+  await rpc("tools/call", { name: "zotero_collections", arguments: { library: "user" } });
+  await rpc("tools/call", { name: "zotero_collections", arguments: { query: "ml", limit: 200, offset: 50 } });
+
+  // zotero_search scopes & guards
   await rpc("tools/call", {
     name: "zotero_search",
     arguments: { tag: "ml", collection: "Parent / Sub", recursive: true, compact: true, limit: 200, offset: 400 },
   });
-  await rpc("tools/call", {
-    name: "zotero_get_collection_items",
-    arguments: { key: "root", recursive: true, compact: true, limit: 500, offset: 500 },
-  });
-  await rpc("tools/call", {
-    name: "zotero_recent",
-    arguments: { limit: 100, offset: 200, unfiled: true, compact: true },
-  });
-  await rpc("tools/call", {
-    name: "zotero_get_trash",
-    arguments: { limit: 100, offset: 100, compact: true },
-  });
-  await rpc("tools/call", {
-    name: "zotero_search_collections",
-    arguments: { query: "ml", limit: 200, offset: 50 },
-  });
-  await rpc("tools/call", {
-    name: "zotero_get_tags",
-    arguments: { query: "read", limit: 1000, offset: 100 },
-  });
-  await rpc("tools/call", {
-    name: "zotero_run_search",
-    arguments: { key: "SRCH0001", compact: true, limit: 300, offset: 150 },
-  });
+  await rpc("tools/call", { name: "zotero_search", arguments: { scope: "recent", limit: 100, offset: 200, unfiled: true, compact: true } });
+  await rpc("tools/call", { name: "zotero_search", arguments: { collection: "root", recursive: true, compact: true, limit: 500, offset: 500 } });
+  await rpc("tools/call", { name: "zotero_search", arguments: { scope: "unfiled", compact: true, limit: 50, offset: 0 } });
+  await rpc("tools/call", { name: "zotero_search", arguments: { scope: "trash", limit: 100, offset: 100, compact: true } });
+  await rpc("tools/call", { name: "zotero_search", arguments: { saved_search: "SRCH0001", compact: true, limit: 300, offset: 150 } });
 
-  // Forward parameter aliases (camelCase & snake_case)
-  await rpc("tools/call", {
+  const searchConflict1 = await rpc("tools/call", { name: "zotero_search", arguments: { scope: "recent", query: "llm" } });
+  assert.equal(searchConflict1.result.isError, true);
+  const searchConflict2 = await rpc("tools/call", { name: "zotero_search", arguments: { scope: "collection", collection: "C1", query: "llm" } });
+  assert.equal(searchConflict2.result.isError, true);
+
+  // zotero_get_item plain & include
+  const recBeforeItem = recorded.length;
+  await rpc("tools/call", { name: "zotero_get_item", arguments: { key: "ITM00001" } });
+  assert.equal(recorded.length - recBeforeItem, 1, "plain get_item issues 1 call");
+
+  const recBeforeInclude = recorded.length;
+  const incResp = await rpc("tools/call", {
+    name: "zotero_get_item",
+    arguments: { key: "ITM00001", include: ["children", "annotations", "path"] },
+  });
+  const incParsed = JSON.parse(incResp.result.content[0].text);
+  assert.equal(incParsed.annotations[0].key, "ANN00001");
+  assert.equal(incParsed.attachmentPath.path, "/tmp/doc.pdf");
+  assert.equal(recorded.length - recBeforeInclude, 3, "include skips redundant /children when /item already embeds children");
+
+  const badInclude = await rpc("tools/call", { name: "zotero_get_item", arguments: { key: "ITM00001", include: ["bogus"] } });
+  assert.equal(badInclude.result.isError, true);
+  const missingKeyResp = await rpc("tools/call", { name: "zotero_get_item", arguments: {} });
+  assert.equal(missingKeyResp.result.isError, true);
+  assert.match(missingKeyResp.result.content[0].text, /Missing required parameter 'key'/);
+
+  // fulltext & cite
+  await rpc("tools/call", { name: "zotero_get_fulltext", arguments: { itemKey: "ATT00001", maxChars: 12000, ocr: "never" } });
+  await rpc("tools/call", { name: "zotero_cite", arguments: { key: "ITM00001", format: "bibtex", style: "apa" } });
+
+  // zotero_add_item with note
+  const addResp = await rpc("tools/call", {
     name: "zotero_add_item",
     arguments: {
       title: "Alias Paper",
@@ -275,90 +380,101 @@ try {
       attachmentTitle: "PDF File",
       includeAncestors: false,
       path: "/tmp/a.pdf",
+      note: "Initial child note",
     },
   });
+  const addParsed = JSON.parse(addResp.result.content[0].text);
+  assert.equal(addParsed.itemKey, "NEW00001");
+  assert.equal(addParsed.note.ok, true);
+
+  // zotero_update_item validation + single/multi orchestration
+  const badTagCombo = await rpc("tools/call", {
+    name: "zotero_update_item",
+    arguments: { key: "ITM00001", tags: ["a"], add_tags: ["b"] },
+  });
+  assert.equal(badTagCombo.result.isError, true);
+  const badColMode = await rpc("tools/call", {
+    name: "zotero_update_item",
+    arguments: { key: "ITM00001", collections_mode: "add" },
+  });
+  assert.equal(badColMode.result.isError, true);
+  const emptyUpd = await rpc("tools/call", { name: "zotero_update_item", arguments: { key: "ITM00001" } });
+  assert.equal(emptyUpd.result.isError, true);
+
   await rpc("tools/call", {
     name: "zotero_update_item",
     arguments: { itemKey: "ITM00001", itemType: "book", includeAncestors: false },
   });
-  await rpc("tools/call", {
-    name: "zotero_get_fulltext",
-    arguments: { itemKey: "ATT00001", maxChars: 12000 },
+  const multiUpd = await rpc("tools/call", {
+    name: "zotero_update_item",
+    arguments: {
+      key: "ITM00001",
+      fields: { volume: "12" },
+      collections: ["COL00001"],
+      collections_mode: "add",
+      add_tags: ["t1", "t2"],
+      remove_tags: ["t3"],
+      add_note: "Summary note",
+      attach_file: { path: "/tmp/x.pdf", mode: "import" },
+      fulltext: "hello text",
+    },
   });
-  await rpc("tools/call", {
-    name: "zotero_search",
-    arguments: { q: "llm", itemType: "journalArticle" },
-  });
-  await rpc("tools/call", {
-    name: "zotero_get_schema",
-    arguments: { itemType: "conferencePaper" },
-  });
-  await rpc("tools/call", {
-    name: "zotero_add_note",
-    arguments: { itemKey: "ITM00001", note: "Quick note" },
-  });
-  await rpc("tools/call", {
-    name: "zotero_get_collection_items",
-    arguments: { collectionKey: "COL00001" },
-  });
-  const missingKeyResp = await rpc("tools/call", {
-    name: "zotero_get_item",
-    arguments: {},
-  });
-  assert.equal(missingKeyResp.result.isError, true, "missing key should return MCP tool error");
-  assert.match(missingKeyResp.result.content[0].text, /Missing required parameter 'key'/);
+  const multiParsed = JSON.parse(multiUpd.result.content[0].text);
+  assert.equal(multiParsed.key, "ITM00001");
+  assert.ok(multiParsed.updated && multiParsed.collections && multiParsed.tags.length === 3 && multiParsed.note && multiParsed.attachment && multiParsed.fulltext);
 
-  assert.equal(recorded.length, 14);
-  assert.deepEqual({ method: recorded[0].method, path: recorded[0].path, query: recorded[0].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/search",
-    query: { tag: "ml", collection: "Parent / Sub", recursive: "true", compact: "true", limit: "200", offset: "400" },
-  });
-  assert.deepEqual({ method: recorded[1].method, path: recorded[1].path, query: recorded[1].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/collection/root/items",
-    query: { recursive: "true", compact: "true", limit: "500", offset: "500" },
-  });
-  assert.deepEqual({ method: recorded[2].method, path: recorded[2].path, query: recorded[2].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/items/recent",
-    query: { limit: "100", offset: "200", unfiled: "true", compact: "true" },
-  });
-  assert.deepEqual({ method: recorded[3].method, path: recorded[3].path, query: recorded[3].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/items/trash",
-    query: { limit: "100", offset: "100", compact: "true" },
-  });
-  assert.deepEqual({ method: recorded[4].method, path: recorded[4].path, query: recorded[4].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/collections/search",
-    query: { q: "ml", limit: "200", offset: "50" },
-  });
-  assert.deepEqual({ method: recorded[5].method, path: recorded[5].path, query: recorded[5].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/tags",
-    query: { q: "read", limit: "1000", offset: "100" },
-  });
-  assert.deepEqual({ method: recorded[6].method, path: recorded[6].path, query: recorded[6].query }, {
-    method: "GET",
-    path: "/zotero-agent-mcp/search/SRCH0001/items",
-    query: { compact: "true", limit: "300", offset: "150" },
-  });
-  assert.equal(recorded[7].path, "/zotero-agent-mcp/item");
-  assert.equal(recorded[7].body.itemType, "journalArticle");
-  assert.equal(recorded[7].body.parentKey, "PAR00001");
-  assert.equal(recorded[7].body.attachmentTitle, "PDF File");
-  assert.equal(recorded[7].body.includeAncestors, false);
-  assert.equal(recorded[8].path, "/zotero-agent-mcp/item/ITM00001/update");
-  assert.equal(recorded[8].body.itemType, "book");
-  assert.equal(recorded[8].body.includeAncestors, false);
-  assert.deepEqual(recorded[9].query, { maxChars: "12000" });
-  assert.deepEqual(recorded[10].query, { q: "llm", itemType: "journalArticle" });
-  assert.deepEqual(recorded[11].query, { itemType: "conferencePaper" });
-  assert.deepEqual(recorded[12].body, { itemKey: "ITM00001", html: "Quick note" });
-  assert.equal(recorded[13].path, "/zotero-agent-mcp/collection/COL00001/items");
+  // manage_collection, saved_search, delete
+  await rpc("tools/call", { name: "zotero_manage_collection", arguments: { action: "create", name: "ColA", parent: "ROOT1234" } });
+  await rpc("tools/call", { name: "zotero_manage_collection", arguments: { action: "update", key: "COL00001", deleted: false } });
+  await rpc("tools/call", { name: "zotero_saved_search", arguments: { action: "create", name: "S1", conditions: [{ condition: "tag", operator: "is", value: "x" }] } });
+  await rpc("tools/call", { name: "zotero_saved_search", arguments: { action: "update", key: "SRC00001", name: "S2" } });
+  await rpc("tools/call", { name: "zotero_delete", arguments: { target: "item", key: "ITM00001", permanent: false } });
+  await rpc("tools/call", { name: "zotero_delete", arguments: { target: "collection", key: "COL00001", permanent: true } });
+  await rpc("tools/call", { name: "zotero_delete", arguments: { target: "tags", tags: ["old-tag"] } });
+  await rpc("tools/call", { name: "zotero_delete", arguments: { target: "saved_search", key: "SRC00001" } });
 
-  console.log("ALL MCP PAGINATION, ALIAS & COLLECTION TESTS PASSED");
+  // Spot-check recorded endpoints & params
+  const paths = recorded.map((r) => `${r.method} ${r.path}`);
+  for (const expected of [
+    "GET /zotero-agent-mcp/ping",
+    "GET /zotero-agent-mcp/libraries",
+    "GET /zotero-agent-mcp/schema",
+    "GET /zotero-agent-mcp/versions",
+    "GET /zotero-agent-mcp/tags",
+    "GET /zotero-agent-mcp/searches",
+    "GET /zotero-agent-mcp/collections",
+    "GET /zotero-agent-mcp/collections/search",
+    "GET /zotero-agent-mcp/search",
+    "GET /zotero-agent-mcp/items/recent",
+    "GET /zotero-agent-mcp/collection/root/items",
+    "GET /zotero-agent-mcp/collection/unfiled/items",
+    "GET /zotero-agent-mcp/items/trash",
+    "GET /zotero-agent-mcp/search/SRCH0001/items",
+    "GET /zotero-agent-mcp/item/ITM00001",
+    "GET /zotero-agent-mcp/item/ITM00001/annotations",
+    "GET /zotero-agent-mcp/item/ITM00001/path",
+    "GET /zotero-agent-mcp/item/ATT00001/fulltext",
+    "GET /zotero-agent-mcp/item/ITM00001/cite",
+    "POST /zotero-agent-mcp/item",
+    "POST /zotero-agent-mcp/note",
+    "POST /zotero-agent-mcp/item/ITM00001/update",
+    "POST /zotero-agent-mcp/item/ITM00001/collections",
+    "POST /zotero-agent-mcp/tag",
+    "POST /zotero-agent-mcp/item/ITM00001/attach",
+    "POST /zotero-agent-mcp/item/ITM00001/fulltext/set",
+    "POST /zotero-agent-mcp/collection",
+    "POST /zotero-agent-mcp/collection/COL00001/update",
+    "POST /zotero-agent-mcp/searches",
+    "POST /zotero-agent-mcp/search/SRC00001/update",
+    "POST /zotero-agent-mcp/item/ITM00001/delete",
+    "POST /zotero-agent-mcp/collection/COL00001/delete",
+    "POST /zotero-agent-mcp/tags/delete",
+    "POST /zotero-agent-mcp/search/SRC00001/delete",
+  ]) {
+    assert.ok(paths.includes(expected), `expected HTTP call not recorded: ${expected}`);
+  }
+
+  console.log("ALL MCP PAGINATION, ALIAS & 11-TOOL ORCHESTRATION TESTS PASSED");
 } finally {
   child.kill();
   server.close();

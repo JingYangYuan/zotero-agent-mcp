@@ -1,11 +1,11 @@
 /* Zotero-Agent-MCP — core module
  * Loaded as a subscript of bootstrap.js with ctx = { Zotero, rootURI, id, version }.
  * Registers HTTP endpoints on Zotero.Server (127.0.0.1:23119) under /zotero-agent-mcp/,
- * guarded by a bearer token, per-scope switches, library allowlist,
+ * guarded by per-scope switches, library allowlist,
  * and an append-only audit log. Also releases the MCP bridge script + config
  * into the Zotero data directory.
  *
- * Verified against Zotero 10.0.2 xpcom sources:
+ * Verified against Zotero 10/11 xpcom sources:
  *  - endpoint dispatch: chrome/content/zotero/xpcom/server/server.js
  *  - fulltext: xpcom/fulltext.js, server/server_localAPI.js (ItemFullText)
  *  - quick copy: xpcom/quickCopy.js
@@ -48,9 +48,8 @@ var AgentMCP = new function () {
   let registeredEndpoints = [];
   let bridgeReleasedVersion = null;
   let exportTranslatorCache = new Map();
-  // Resolved once the deferred startup maintenance (token reconciliation, file
-  // release, audit rotation) has finished. Handlers await it so a request that
-  // lands in the first few milliseconds never races the token restore.
+  // Resolved once the deferred startup maintenance (file release, client config
+  // sync, audit rotation) has finished. Handlers await it before running.
   let readyPromise = Promise.resolve();
   let nodePathCache;
   let clientsCache = null;
@@ -100,12 +99,6 @@ var AgentMCP = new function () {
     for (let i = 0; i < len; i++) s += chars[Math.floor(Math.random() * chars.length)];
     return s;
   }
-  // Reinstalling/upgrading a plugin wipes its prefs branch, which would rotate
-  // the token and break every saved agent config. Keep a copy of the token in
-  // the data directory and restore it whenever the pref comes back empty.
-  function tokenFilePath() {
-    return PathUtils.join(bridgeDir(), "token");
-  }
 
   // One-time migration from the former 'agentbridge' branding (v0.2.x):
   // legacy data dir ~/Zotero/agentbridge and audit file ~/Zotero/agentbridge-audit.jsonl
@@ -113,12 +106,6 @@ var AgentMCP = new function () {
     try {
       let oldDir = PathUtils.join(Zotero.DataDirectory.dir, "agentbridge");
       if (await IOUtils.exists(oldDir)) {
-        await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true });
-        let oldTok = PathUtils.join(oldDir, "token");
-        let newTok = tokenFilePath();
-        if ((await IOUtils.exists(oldTok)) && !(await IOUtils.exists(newTok))) {
-          await IOUtils.move(oldTok, newTok);
-        }
         await IOUtils.remove(oldDir, { recursive: true });
       }
       let oldAudit = PathUtils.join(Zotero.DataDirectory.dir, "agentbridge-audit.jsonl");
@@ -135,35 +122,7 @@ var AgentMCP = new function () {
     }
   }
 
-  async function restoreStableToken() {
-    let tokFile = tokenFilePath();
-    let saved = null;
-    try {
-      if (await IOUtils.exists(tokFile)) {
-        saved = (await IOUtils.readUTF8(tokFile)).trim();
-      }
-    } catch (e) {}
-    let cur = String(getPref("token") || "");
-    if (saved) {
-      // Authoritative copy exists (survives upgrade pref-wipes) — always adopt it
-      if (cur !== saved) {
-        setPref("token", saved);
-      }
-    } else if (!cur) {
-      setPref("token", randomString(40));
-    }
-    let finalTok = String(getPref("token") || "");
-    if (finalTok && finalTok !== saved) {
-      try {
-        await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true });
-        await IOUtils.writeUTF8(tokFile, finalTok);
-      } catch (e) {
-        Zotero.debug("AgentMCP: token file write failed: " + e);
-      }
-    }
-  }
-
-  // Same upgrade-proof storage for the MinerU token: the plugin prefs branch is
+  // Upgrade-proof storage for the MinerU token: the plugin prefs branch is
   // wiped on reinstall, but the data-directory copy survives.
   function mineruTokenFilePath() {
     return PathUtils.join(bridgeDir(), "mineru-token");
@@ -204,17 +163,6 @@ var AgentMCP = new function () {
       Zotero.debug("AgentMCP: mineru token file write failed: " + e);
     }
     return tok;
-  };
-
-  this.regenerateToken = function () {
-    let t = randomString(40);
-    setPref("token", t);
-    IOUtils.writeUTF8(tokenFilePath(), t).catch(() => {});
-    // Refresh the released snippets and rewrite every client config with the new token.
-    releaseBridgeFiles()
-      .then(() => AgentMCP.autoSyncClients())
-      .catch((e) => Zotero.logError(e));
-    return t;
   };
 
   function scopeEnabled(scope) {
@@ -277,21 +225,7 @@ var AgentMCP = new function () {
   this.maybeRotateAudit = maybeRotateAudit;
 
   // ---------- auth ----------
-  function extractToken(options) {
-    let h = options.headers || {};
-    let auth = h.authorization || "";
-    if (/^bearer\s+/i.test(auth)) {
-      return String(auth.replace(/^bearer\s+/i, "")).trim();
-    }
-    if (h["x-agent-token"]) {
-      return String(h["x-agent-token"]).trim();
-    }
-    try {
-      return (options.searchParams.get("token") || "").trim();
-    } catch (e) {
-      return "";
-    }
-  }
+  // Local loopback (127.0.0.1) is guarded by Zotero's Host check and scope switches.
 
   // ---------- library helpers ----------
   async function resolveLibrary(param) {
@@ -1316,13 +1250,17 @@ var AgentMCP = new function () {
       let atts = Zotero.Items.get(item.getAttachments());
       for (let a of atts) {
         if (a.deleted) continue;
+        let md5 = null;
+        try {
+          md5 = (await a.attachmentHash) || (await a.attachmentMD5) || null;
+        } catch (e) {}
         out.attachments.push({
           key: a.key,
           title: a.getField("title") || null,
           filename: a.attachmentFilename || null,
           contentType: a.attachmentContentType || null,
           linkMode: a.attachmentLinkMode,
-          md5: (await a.attachmentHash) || null,
+          md5,
         });
       }
     } catch (e) {}
@@ -1476,14 +1414,17 @@ var AgentMCP = new function () {
   let subprocessModule;
   function getSubprocess() {
     if (subprocessModule !== undefined) return subprocessModule;
-    subprocessModule = null;
     try {
       let m = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
-      subprocessModule = m.Subprocess || null;
+      if (m && m.Subprocess) return (subprocessModule = m.Subprocess);
+    } catch (e) {}
+    try {
+      let m = ChromeUtils.import("resource://gre/modules/Subprocess.jsm");
+      if (m && m.Subprocess) return (subprocessModule = m.Subprocess);
     } catch (e) {
       Zotero.debug("AgentMCP: Subprocess module unavailable: " + e);
     }
-    return subprocessModule;
+    return (subprocessModule = null);
   }
   this.processesAvailable = () => !!getSubprocess();
 
@@ -1779,20 +1720,6 @@ var AgentMCP = new function () {
     return list.map(expandPath).filter(Boolean);
   }
 
-  // Pull the token out of a client entry so stale configs can be flagged.
-  function entryToken(entry) {
-    if (!entry || typeof entry !== "object") return "";
-    let env = (entry.env && entry.env.ZOTERO_AGENT_TOKEN) || (entry.environment && entry.environment.ZOTERO_AGENT_TOKEN) || "";
-    if (env) return String(env);
-    let args = Array.isArray(entry.args) ? entry.args : Array.isArray(entry.command) ? entry.command : [];
-    for (let i = 0; i < args.length; i++) {
-      let a = String(args[i]);
-      if (a === "--token" && args[i + 1]) return String(args[i + 1]);
-      if (a.startsWith("--token=")) return a.slice("--token=".length);
-    }
-    return "";
-  }
-
   function jsonEntryContainer(doc, format) {
     if (!doc || typeof doc !== "object") return null;
     if (format === "json-vscode-servers") return doc.servers || null;
@@ -1826,12 +1753,11 @@ var AgentMCP = new function () {
       path: "",
       pathExists: false,
       configured: false,
-      tokenMatch: null,
       error: null,
     };
     // DeepSeek Harness (dsh) keeps MCP servers in ~/.dsh/config.yaml. The YAML
     // shape is too custom to splice safely, so expose it as a manual entry:
-    // detect the file, report the token, and let the UI copy a YAML snippet.
+    // detect the file and let the UI copy a YAML snippet.
     if (c.format === "manual-yaml") {
       let yml = expandPath("~/.dsh/config.yaml");
       if (await IOUtils.exists(yml)) {
@@ -1840,8 +1766,6 @@ var AgentMCP = new function () {
         try {
           let text = await IOUtils.readUTF8(yml);
           out.configured = /zotero-agent-mcp/.test(text) || /zotero-agent/.test(text);
-          let m = /ZOTERO_AGENT_TOKEN\s*:\s*"?([^"\n]+)"?/.exec(text);
-          if (m) out.tokenMatch = m[1].trim() === String(getPref("token") || "");
         } catch (e) {
           out.error = String((e && e.message) || e);
         }
@@ -1864,7 +1788,6 @@ var AgentMCP = new function () {
     }
     out.path = existing;
     out.pathExists = true;
-    let current = String(getPref("token") || "");
     try {
       let stat = await IOUtils.stat(existing);
       if (stat.size > 4 * 1024 * 1024) {
@@ -1875,25 +1798,14 @@ var AgentMCP = new function () {
       }
       let text = (await IOUtils.readUTF8(existing)).replace(/^\uFEFF/, "");
       if (c.format === "toml-codex") {
-        let headerRe = tomlHeaderRe(c.key);
         let mainRe = new RegExp(
           `^\\[mcp_servers\\."?${c.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"?\\]\\s*$`
         );
-        let inTarget = false;
-        let lines = [];
         for (let line of text.split(/\r?\n/)) {
-          if (/^\s*\[/.test(line)) {
-            let trimmed = line.trim();
-            if (mainRe.test(trimmed)) out.configured = true;
-            inTarget = headerRe.test(trimmed);
-            continue;
+          if (/^\s*\[/.test(line) && mainRe.test(line.trim())) {
+            out.configured = true;
+            break;
           }
-          if (inTarget) lines.push(line);
-        }
-        if (out.configured) {
-          let sec = lines.join("\n");
-          let tok = /ZOTERO_AGENT_TOKEN\s*=\s*"([^"]*)"/.exec(sec) || /"--token"\s*,\s*"([^"]*)"/.exec(sec);
-          if (tok) out.tokenMatch = tok[1] === current;
         }
         return out;
       }
@@ -1908,10 +1820,6 @@ var AgentMCP = new function () {
       let container = jsonEntryContainer(doc, c.format);
       let entry = container ? container[c.key] : null;
       out.configured = !!entry;
-      if (entry) {
-        let tok = entryToken(entry);
-        if (tok) out.tokenMatch = tok === current;
-      }
       return out;
     } catch (e) {
       out.error = String((e && e.message) || e);
@@ -1930,10 +1838,9 @@ var AgentMCP = new function () {
 
   // ---------- config snippets ----------
   async function serverEntry(variant) {
-    let token = String(getPref("token") || "");
     let url = baseUrl();
     if (variant === "npx") {
-      let args = ["--prefer-offline", "-y", "zotero-agent-mcp", "--token", token];
+      let args = ["--prefer-offline", "-y", "zotero-agent-mcp"];
       if (url !== "http://127.0.0.1:23119/zotero-agent-mcp") args.push("--url", url);
       return { type: "stdio", command: "npx", args, env: {} };
     }
@@ -1942,7 +1849,7 @@ var AgentMCP = new function () {
       type: "stdio",
       command: node,
       args: [AgentMCP.bridgePath()],
-      env: { ZOTERO_AGENT_URL: url, ZOTERO_AGENT_TOKEN: token },
+      env: { ZOTERO_AGENT_URL: url },
     };
   }
   this.serverEntry = serverEntry;
@@ -2334,7 +2241,7 @@ var AgentMCP = new function () {
   }
   this.revertAllClientConfigs = revertAll;
 
-  // Called on startup and after a token change: keeps every detected client in sync.
+  // Called on startup: keeps every detected client in sync.
   this.autoSyncClients = async function () {
     if (getPref("autoSync") === false) return [];
     let results = await applyAll();
@@ -2348,7 +2255,7 @@ var AgentMCP = new function () {
   // Ready-to-paste snippets for scripts/CI: one file, rewritten only when it changes.
   async function releaseAgentConfigs() {
     let clients = await loadClients();
-    let out = { url: baseUrl(), bridge: AgentMCP.bridgePath(), tokenHint: "full token in each snippet", clients: {} };
+    let out = { url: baseUrl(), bridge: AgentMCP.bridgePath(), clients: {} };
     for (let c of clients) {
       out.clients[c.id] = {
         label: c.label || c.id,
@@ -2551,12 +2458,13 @@ var AgentMCP = new function () {
       if (await writeIfChanged(dataFilePath("clients.json"), pretty)) wrote++;
     }
     if (await writeIfChanged(dataFilePath("version.txt"), String(AgentMCP.version))) wrote++;
+    // Remove obsolete local token file from pre-0.9.0 installs if present.
+    await IOUtils.remove(PathUtils.join(dir, "token"), { ignoreAbsent: true }).catch(() => {});
     // convenience config file (kept for hand-rolled setups)
     let cfg = {
       _comment:
         "Generated by Zotero-Agent-MCP. Paste the 'mcpServers' block into your agent's MCP config, or use the settings pane's per-client copy buttons.",
       url: baseUrl(),
-      token: getPref("token"),
       bridge: dest,
       mcpServers: {
         "zotero-agent": await serverEntry("node"),
@@ -2589,7 +2497,7 @@ var AgentMCP = new function () {
       out.ms = Date.now() - t0;
       return out;
     }
-    let res = await runProcess(node, [bridge, "--url", baseUrl(), "--token", String(getPref("token") || ""), "--selftest"], 15000);
+    let res = await runProcess(node, [bridge, "--url", baseUrl(), "--selftest"], 15000);
     out.ms = Date.now() - t0;
     if (!res || res.code !== 0) {
       out.error = (res && (res.stderr || "").trim()) || "自检失败";
@@ -2630,38 +2538,28 @@ var AgentMCP = new function () {
     if (scope && typeof scope === "object") {
       scope = scope[options.method] ?? null;
     }
-    // Requests can arrive in the first milliseconds after startup, before the token
-    // has been reconciled with its on-disk copy. Already resolved afterwards (free).
     if (readyPromise) await readyPromise;
     let t0 = Date.now();
     let status = 500;
     let body;
-    let tokenSeen = "";
     try {
       if (!getPref("enabled")) {
         status = 503;
-        body = errBody("disabled", "Zotero-Agent-MCP is disabled in Zotero Settings → AgentMCP");
+        body = errBody("disabled", "Zotero-Agent-MCP is disabled in Zotero Settings → Zotero-Agent");
+      } else if (!scopeEnabled(scope)) {
+        status = 403;
+        body = errBody("scope_disabled", `Scope '${scope}' is disabled in Zotero Settings → Zotero-Agent`);
       } else {
-        tokenSeen = extractToken(options);
-        let real = String(getPref("token") || "");
-        if (scope && (!tokenSeen || tokenSeen !== real)) {
-          status = 401;
-          body = errBody("unauthorized", "Missing or invalid token. Pass header 'Authorization: Bearer <token>' or 'X-Agent-Token: <token>'. Token is in Zotero Settings → AgentMCP.");
-        } else if (!scopeEnabled(scope)) {
-          status = 403;
-          body = errBody("scope_disabled", `Scope '${scope}' is disabled in Zotero Settings → AgentMCP`);
-        } else {
-          let ctx = {
-            method: options.method,
-            pathname: options.pathname,
-            pathParams: options.pathParams || {},
-            params: options.searchParams,
-            data: options.data,
-          };
-          let result = await handler(ctx);
-          status = 200;
-          body = result;
-        }
+        let ctx = {
+          method: options.method,
+          pathname: options.pathname,
+          pathParams: options.pathParams || {},
+          params: options.searchParams,
+          data: options.data,
+        };
+        let result = await handler(ctx);
+        status = 200;
+        body = result;
       }
     } catch (e) {
       if (e instanceof ABError) {
@@ -2679,7 +2577,6 @@ var AgentMCP = new function () {
       method: options.method,
       status,
       scope: scope || "-",
-      token: tokenSeen ? tokenSeen.slice(0, 4) + "…" : "-",
       ms: Date.now() - t0,
     });
     return [status, "application/json", JSON.stringify(body)];
@@ -4008,9 +3905,6 @@ var AgentMCP = new function () {
     Zotero.AgentMCP = AgentMCP; // expose for prefs.js and debugging
 
     seedDefaults();
-    // Seed a token synchronously so the very first request has something to match;
-    // the on-disk copy is reconciled below and wins if it differs.
-    if (!String(getPref("token") || "")) setPref("token", randomString(40));
 
     for (let r of ROUTES) {
       let ep = makeEndpoint(r.scope, r.handler, { methods: r.methods });
@@ -4029,12 +3923,11 @@ var AgentMCP = new function () {
       label: "Zotero-Agent",
     }).catch((e) => Zotero.logError(e));
 
-    // Deferred maintenance: token reconciliation, optional legacy migration, file
-    // release, daily audit rotation. Nothing here is needed to answer a request.
+    // Deferred maintenance: optional legacy migration, file
+    // release, client config sync, daily audit rotation. Nothing here is needed to answer a request.
     readyPromise = (async () => {
       try {
         await migrateOldBranding();
-        await restoreStableToken();
         await restoreMineruToken();
         await releaseBridgeFiles();
         await AgentMCP.autoSyncClients();

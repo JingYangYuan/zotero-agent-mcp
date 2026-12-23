@@ -3,25 +3,19 @@
  * Released by "Zotero-Agent-MCP" to <Zotero data dir>/zotero-agent-mcp/zotero-agent-mcp.mjs.
  *
  * Config (CLI args or env):
- *   --token / -t       or ZOTERO_AGENT_TOKEN (bearer token from Zotero Settings → AgentMCP;
- *                      falls back to ~/Zotero/zotero-agent-mcp/token when readable)
  *   --url / -u         or ZOTERO_AGENT_URL (default http://127.0.0.1:23119/zotero-agent-mcp)
- *   --tools            or ZOTERO_AGENT_TOOLS: "full" (default, 34 tools) or "core" (13 tools)
+ *   --tools            or ZOTERO_AGENT_TOOLS: "full" (default, 11 tools), "core" (7), or "readonly" (6)
  *
  * Protocol: newline-delimited JSON-RPC 2.0 (MCP stdio transport).
  * All diagnostics go to stderr; stdout carries only protocol messages.
  *
- * v0.6.0: one-line tool descriptions + MCP annotations (smaller tools/list, ~55% of v0.5.1),
- * compact JSON responses, tools/list result serialized once at startup.
+ * v0.9.0: consolidated 34 -> 11 resource-oriented tools with one-line descriptions,
+ * strict read/write/delete separation, zero legacy aliases, and no local token required.
  */
 
 import readline from "node:readline";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const VERSION = "0.8.1";
+const VERSION = "0.9.0";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -32,6 +26,7 @@ function parseArgs(argv) {
     } else if (a === "--version" || a === "-v") {
       opts.version = true;
     } else if (a === "--token" || a === "-t") {
+      // Silent backward compatibility when connecting to older v0.8.x plugins.
       if (i + 1 < argv.length) opts.token = argv[++i];
     } else if (a.startsWith("--token=")) {
       opts.token = a.slice("--token=".length);
@@ -48,21 +43,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-function readFallbackToken() {
-  const candidates = [
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "token"),
-    path.join(os.homedir(), "Zotero", "zotero-agent-mcp", "token"),
-    path.join(os.homedir(), "Documents", "Zotero", "zotero-agent-mcp", "token"),
-  ];
-  for (const p of candidates) {
-    try {
-      const t = fs.readFileSync(p, "utf8").trim();
-      if (t) return t;
-    } catch {}
-  }
-  return "";
-}
-
 const CLI = parseArgs(process.argv.slice(2));
 if (CLI.version) {
   process.stdout.write(`zotero-agent-mcp ${VERSION}\n`);
@@ -74,14 +54,13 @@ if (CLI.help) {
       `zotero-agent-mcp v${VERSION} — MCP stdio bridge for Zotero-Agent-MCP`,
       ``,
       `Usage:`,
-      `  zotero-agent-mcp [--token <TOKEN>] [--url <URL>] [--tools full|core]`,
-      `  npx --prefer-offline -y zotero-agent-mcp --token <TOKEN>`,
+      `  zotero-agent-mcp [--url <URL>] [--tools full|core|readonly]`,
+      `  npx --prefer-offline -y zotero-agent-mcp`,
       `  zotero-agent-mcp --selftest      # one-shot connectivity check, prints JSON`,
       ``,
       `Options:`,
-      `  -t, --token <TOKEN>  Bearer token from Zotero Settings → Zotero-Agent-MCP (or env ZOTERO_AGENT_TOKEN)`,
       `  -u, --url <URL>      Plugin base URL (default: http://127.0.0.1:23119/zotero-agent-mcp)`,
-      `      --tools <set>    "full" (default, 34 tools) or "core" (13 tools, smaller context)`,
+      `      --tools <set>    "full" (default, 11 tools), "core" (7), or "readonly" (6)`,
       `  -v, --version        Print version and exit`,
       `  -h, --help           Show this help and exit`,
     ].join("\n") + "\n"
@@ -90,22 +69,24 @@ if (CLI.help) {
 }
 
 const BASE_URL = (CLI.url || process.env.ZOTERO_AGENT_URL || "http://127.0.0.1:23119/zotero-agent-mcp").replace(/\/+$/, "");
-const TOKEN = CLI.token || process.env.ZOTERO_AGENT_TOKEN || readFallbackToken();
-const TOOL_SET = String(CLI.tools || process.env.ZOTERO_AGENT_TOOLS || "full").toLowerCase() === "core" ? "core" : "full";
+const TOKEN = CLI.token || process.env.ZOTERO_AGENT_TOKEN || "";
+const rawToolSet = String(CLI.tools || process.env.ZOTERO_AGENT_TOOLS || "full").toLowerCase();
+const TOOL_SET = rawToolSet === "core" ? "core" : rawToolSet === "readonly" ? "readonly" : "full";
 
 function log(msg) {
   process.stderr.write(`[zotero-agent-mcp] ${msg}\n`);
 }
 
-async function api(path, { method = "GET", query = {}, body } = {}) {
-  const u = new URL(BASE_URL + path);
+async function api(apiPath, { method = "GET", query = {}, body } = {}) {
+  const u = new URL(BASE_URL + apiPath);
   for (const [k, v] of Object.entries(query)) {
     if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, String(v));
   }
-  const headers = {
-    Authorization: `Bearer ${TOKEN}`,
-    "X-Agent-Token": TOKEN,
-  };
+  const headers = {};
+  if (TOKEN) {
+    headers.Authorization = `Bearer ${TOKEN}`;
+    headers["X-Agent-Token"] = TOKEN;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res;
   try {
@@ -132,6 +113,7 @@ async function api(path, { method = "GET", query = {}, body } = {}) {
   }
   return json;
 }
+
 // ---------- schema helpers (every byte here lands in the model's context) ----------
 const S = { type: "string" };
 const N = { type: "number" };
@@ -150,58 +132,77 @@ const DEL = { readOnlyHint: false, destructiveHint: true };
 
 const TOOLS_ALL = [
   {
-    name: "zotero_ping",
-    description: "Check reachability, version, scopes.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "zotero_libraries",
-    description: "List libraries (personal+groups).",
-    annotations: RO,
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "zotero_collections",
-    description: "List a library's collection tree.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { library: LIB } },
-  },
-  {
-    name: "zotero_search",
-    description: "Search title/creator/year or fulltext; hits return parent items.",
+    name: "zotero_info",
+    description: "Status, libraries, schema, tags, saved searches, or sync versions.",
     annotations: RO,
     inputSchema: {
       type: "object",
       properties: {
-        query: S,
+        action: { type: "string", enum: ["ping", "libraries", "schema", "versions", "tags", "searches"], description: "def ping" },
         library: LIB,
-        mode: { type: "string", description: "title|everything" },
-        tag: S,
-        item_type: S,
-        collection: S,
-        recursive: B,
-        compact: B,
+        item_type: { type: "string", description: "for schema, e.g. journalArticle" },
+        type: { type: "string", description: "versions: items|collections|searches|fulltext" },
+        since: N,
+        query: { type: "string", description: "filter tags" },
         limit: N,
         offset: N,
       },
     },
   },
   {
-    name: "zotero_recent",
-    description: "Recent modified items.",
+    name: "zotero_collections",
+    description: "List collection tree or search collections by name/path.",
     annotations: RO,
-    inputSchema: { type: "object", properties: { library: LIB, limit: N, offset: N, unfiled: B, compact: B } },
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: S,
+        library: LIB,
+        limit: N,
+        offset: N,
+      },
+    },
+  },
+  {
+    name: "zotero_search",
+    description: "Search or list items (search, recent, collection, unfiled, trash, saved_search).",
+    annotations: RO,
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["search", "recent", "collection", "unfiled", "trash", "saved_search"], description: "auto if omitted" },
+        query: S,
+        mode: { type: "string", enum: ["title", "everything"] },
+        collection: { type: "string", description: "key|name|root|unfiled" },
+        saved_search: KEY,
+        tag: S,
+        item_type: S,
+        unfiled: B,
+        recursive: B,
+        compact: B,
+        limit: N,
+        offset: N,
+        library: LIB,
+      },
+    },
   },
   {
     name: "zotero_get_item",
-    description: "Item metadata: creators, tags, children, attachment.",
+    description: "Get item metadata; optionally include children, annotations, or attachment path.",
     annotations: RO,
-    inputSchema: { type: "object", properties: { key: KEY, library: LIB }, required: ["key"] },
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: KEY,
+        include: { type: "array", items: { type: "string", enum: ["children", "annotations", "path"] } },
+        library: LIB,
+      },
+      required: ["key"],
+    },
   },
   {
     name: "zotero_get_fulltext",
-    description: "Read text (offset/max). Scanned PDFs OCR in background; pending=check later, 600s cap.",
+    description: "Read PDF/EPUB text (offset/max_chars). Scanned PDFs OCR in background (pending).",
     annotations: RO,
     inputSchema: {
       type: "object",
@@ -210,33 +211,21 @@ const TOOLS_ALL = [
         library: LIB,
         offset: N,
         max_chars: { type: "number", description: "def 200000" },
-        ocr: { type: "string", enum: ["auto", "force", "never"], description: "def auto; force=redo OCR, never=415" },
+        ocr: { type: "string", enum: ["auto", "force", "never"], description: "def auto" },
       },
       required: ["key"],
     },
   },
   {
-    name: "zotero_get_annotations",
-    description: "Highlights and annotation comments.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { key: KEY, library: LIB }, required: ["key"] },
-  },
-  {
-    name: "zotero_get_children",
-    description: "List child attachments and child notes.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { key: KEY, library: LIB }, required: ["key"] },
-  },
-  {
     name: "zotero_cite",
-    description: "Format citation or export bibtex/ris/csljson.",
+    description: "Format citation/bibliography or export bibtex/ris/csljson/csv.",
     annotations: RO,
     inputSchema: {
       type: "object",
       properties: {
         key: KEY,
         library: LIB,
-        format: { type: "string", description: "bibliography|citation|bibtex|ris|csv" },
+        format: { type: "string", description: "bibliography|citation|bibtex|ris|csljson|csv" },
         style: S,
       },
       required: ["key"],
@@ -244,7 +233,7 @@ const TOOLS_ALL = [
   },
   {
     name: "zotero_add_item",
-    description: "Create an item from a file or metadata.",
+    description: "Create an item from a local file and/or metadata, tags, collections, or note.",
     annotations: WD,
     inputSchema: {
       type: "object",
@@ -256,31 +245,17 @@ const TOOLS_ALL = [
         creators: CA,
         collections: A,
         tags: A,
-        mode: { type: "string", description: "import|link" },
+        note: S,
+        mode: { type: "string", enum: ["import", "link"] },
         parent_key: KEY,
-        library: LIB,
         recognize: B,
-      },
-    },
-  },
-  {
-    name: "zotero_set_item_collections",
-    description: "Set collections (auto-adds parent folders).",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        collections: { type: "array", items: { type: "string" }, description: "empty+replace clears" },
-        mode: { type: "string", description: "replace|add|remove" },
         library: LIB,
       },
-      required: ["key", "collections"],
     },
   },
   {
     name: "zotero_update_item",
-    description: "Update metadata, creators, tags, collections, trash.",
+    description: "Update metadata, collections, tags, child note, attachment, or fulltext index.",
     annotations: WD,
     inputSchema: {
       type: "object",
@@ -290,9 +265,24 @@ const TOOLS_ALL = [
         item_type: S,
         fields: O,
         creators: CA,
-        tags: A,
-        collections: { type: "array", items: { type: "string" }, description: "[] unfiles" },
-        note: S,
+        tags: { type: "array", items: S, description: "replace all tags" },
+        add_tags: A,
+        remove_tags: A,
+        collections: { type: "array", items: S, description: "[]+replace unfiles" },
+        collections_mode: { type: "string", enum: ["replace", "add", "remove"], description: "def replace" },
+        note: { type: "string", description: "edit note item HTML" },
+        add_note: { type: "string", description: "add child note HTML" },
+        attach_file: {
+          type: "object",
+          properties: {
+            path: S,
+            mode: { type: "string", enum: ["import", "link"] },
+            title: S,
+            recognize: B,
+          },
+          required: ["path"],
+        },
+        fulltext: { type: "string", description: "set attachment fulltext" },
         deleted: B,
         version: N,
         library: LIB,
@@ -301,272 +291,81 @@ const TOOLS_ALL = [
     },
   },
   {
-    name: "zotero_delete_item",
-    description: "Trash an item; permanent=true erases it.",
-    annotations: DEL,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        permanent: B,
-        library: LIB,
-      },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_get_trash",
-    description: "List trashed items.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { library: LIB, limit: N, offset: N, compact: B } },
-  },
-  {
-    name: "zotero_attach_file",
-    description: "Attach a local file to an item (import|link).",
+    name: "zotero_manage_collection",
+    description: "Create, rename, move, or restore/trash a collection.",
     annotations: WD,
     inputSchema: {
       type: "object",
       properties: {
-        key: KEY,
-        path: S,
-        mode: { type: "string", description: "import|link" },
-        title: S,
-        recognize: B,
-        library: LIB,
-      },
-      required: ["key", "path"],
-    },
-  },
-  {
-    name: "zotero_get_attachment_path",
-    description: "Local filesystem path of an item's attachment.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { key: KEY, library: LIB }, required: ["key"] },
-  },
-  {
-    name: "zotero_create_collection",
-    description: "Create a collection, optionally nested.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        name: S,
-        parent: S,
-        library: LIB,
-      },
-      required: ["name"],
-    },
-  },
-  {
-    name: "zotero_update_collection",
-    description: "Rename, move or trash a collection.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
+        action: { type: "string", enum: ["create", "update"] },
         key: KEY,
         name: S,
-        parent: { type: ["string", "null"], description: "null = top level" },
+        parent: { type: ["string", "null"], description: "key|name|null(top)" },
         deleted: B,
         library: LIB,
       },
-      required: ["key"],
+      required: ["action"],
     },
   },
   {
-    name: "zotero_delete_collection",
-    description: "Delete a collection; items only unfiled.",
+    name: "zotero_saved_search",
+    description: "Create or update a saved search from {condition,operator,value} rules.",
+    annotations: WD,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update"] },
+        key: KEY,
+        name: S,
+        conditions: CA,
+        library: LIB,
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "zotero_delete",
+    description: "Delete item, collection, tags, or saved_search (trash by default; permanent=true erases).",
     annotations: DEL,
     inputSchema: {
       type: "object",
       properties: {
+        target: { type: "string", enum: ["item", "collection", "tags", "saved_search"] },
         key: KEY,
+        tags: A,
         permanent: B,
         library: LIB,
       },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_search_collections",
-    description: "Find collections by name.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { query: S, library: LIB, limit: N, offset: N }, required: ["query"] },
-  },
-  {
-    name: "zotero_get_collection_items",
-    description: "List items in collection, root, or unfiled.",
-    annotations: RO,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: { type: "string", description: "key|name|root|unfiled" },
-        library: LIB,
-        recursive: B,
-        compact: B,
-        limit: N,
-        offset: N,
-      },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_get_tags",
-    description: "List tags used in a library.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { query: S, library: LIB, limit: N, offset: N } },
-  },
-  {
-    name: "zotero_delete_tags",
-    description: "Remove tags library-wide (max 200).",
-    annotations: DEL,
-    inputSchema: {
-      type: "object",
-      properties: { tags: A, library: LIB },
-      required: ["tags"],
-    },
-  },
-  {
-    name: "zotero_get_searches",
-    description: "List saved searches.",
-    annotations: RO,
-    inputSchema: { type: "object", properties: { library: LIB } },
-  },
-  {
-    name: "zotero_create_search",
-    description: "Create a saved search from {condition,operator,value} triples.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        name: S,
-        conditions: CA,
-        library: LIB,
-      },
-      required: ["name", "conditions"],
-    },
-  },
-  {
-    name: "zotero_update_search",
-    description: "Update a saved search's name/conditions.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        name: S,
-        conditions: CA,
-        library: LIB,
-      },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_delete_search",
-    description: "Delete a saved search.",
-    annotations: DEL,
-    inputSchema: {
-      type: "object",
-      properties: { key: KEY, library: LIB },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_run_search",
-    description: "Run a saved search and return matching items.",
-    annotations: RO,
-    inputSchema: {
-      type: "object",
-      properties: { key: KEY, library: LIB, compact: B, limit: N, offset: N },
-      required: ["key"],
-    },
-  },
-  {
-    name: "zotero_get_schema",
-    description: "Introspect valid field/creator names.",
-    annotations: RO,
-    inputSchema: {
-      type: "object",
-      properties: { item_type: { type: "string", description: "e.g. journalArticle" } },
-    },
-  },
-  {
-    name: "zotero_versions",
-    description: "Object versions for incremental sync.",
-    annotations: RO,
-    inputSchema: {
-      type: "object",
-      properties: {
-        type: { type: "string", description: "items|collections|searches|fulltext" },
-        since: N,
-        limit: { type: "number", description: "def 500, max 5000" },
-        offset: N,
-        library: LIB,
-      },
-    },
-  },
-  {
-    name: "zotero_set_fulltext",
-    description: "Write text into an attachment's fulltext index.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        content: S,
-        library: LIB,
-      },
-      required: ["key", "content"],
-    },
-  },
-  {
-    name: "zotero_add_note",
-    description: "Add a child note to an item.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        html: S,
-        library: LIB,
-      },
-      required: ["key", "html"],
-    },
-  },
-  {
-    name: "zotero_add_tag",
-    description: "Add or remove a single tag on an item.",
-    annotations: WD,
-    inputSchema: {
-      type: "object",
-      properties: {
-        key: KEY,
-        tag: S,
-        action: { type: "string", description: "add|remove" },
-        library: LIB,
-      },
-      required: ["key", "tag"],
+      required: ["target"],
     },
   },
 ];
 
 const CORE_TOOLS = new Set([
-  "zotero_ping",
-  "zotero_libraries",
+  "zotero_info",
   "zotero_collections",
   "zotero_search",
-  "zotero_recent",
   "zotero_get_item",
   "zotero_get_fulltext",
-  "zotero_get_annotations",
-  "zotero_get_children",
-  "zotero_cite",
   "zotero_add_item",
   "zotero_update_item",
-  "zotero_set_item_collections",
 ]);
 
-const TOOLS = TOOL_SET === "core" ? TOOLS_ALL.filter((t) => CORE_TOOLS.has(t.name)) : TOOLS_ALL;
+const READONLY_TOOLS = new Set([
+  "zotero_info",
+  "zotero_collections",
+  "zotero_search",
+  "zotero_get_item",
+  "zotero_get_fulltext",
+  "zotero_cite",
+]);
+
+const TOOLS =
+  TOOL_SET === "core"
+    ? TOOLS_ALL.filter((t) => CORE_TOOLS.has(t.name))
+    : TOOL_SET === "readonly"
+      ? TOOLS_ALL.filter((t) => READONLY_TOOLS.has(t.name))
+      : TOOLS_ALL;
 // Serialize once: tools/list is sent on every client connect and must stay cheap.
 const TOOLS_RESULT_JSON = JSON.stringify({ tools: TOOLS });
 
@@ -585,42 +384,442 @@ function reqKey(obj, ...aliases) {
   return String(v);
 }
 
-async function callTool(name, args) {
-  args = args || {};
-  switch (name) {
-    case "zotero_ping":
+function reqNonEmpty(val, name) {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    throw new Error(`Missing required parameter '${name}'`);
+  }
+  return String(val);
+}
+
+function hasText(val) {
+  return val !== undefined && val !== null && String(val).trim() !== "";
+}
+
+async function handleInfo(args) {
+  const action = String(args.action || "ping").toLowerCase();
+  switch (action) {
+    case "ping":
       return api("/ping");
-    case "zotero_libraries":
+    case "libraries":
       return api("/libraries");
-    case "zotero_collections":
-      return api("/collections", { query: { library: args.library } });
-    case "zotero_search":
+    case "schema":
+      return api("/schema", { query: { itemType: pick(args, "item_type", "itemType") } });
+    case "versions":
+      return api("/versions", {
+        query: { type: args.type, since: args.since, limit: args.limit, offset: args.offset, library: args.library },
+      });
+    case "tags":
+      return api("/tags", {
+        query: { q: pick(args, "query", "q"), library: args.library, limit: args.limit, offset: args.offset },
+      });
+    case "searches":
+      return api("/searches", { query: { library: args.library } });
+    default:
+      throw new Error(`Invalid action '${args.action}'; expected ping|libraries|schema|versions|tags|searches`);
+  }
+}
+
+async function handleCollections(args) {
+  const q = pick(args, "query", "q");
+  if (hasText(q)) {
+    return api("/collections/search", {
+      query: { q: String(q).trim(), library: args.library, limit: args.limit, offset: args.offset },
+    });
+  }
+  return api("/collections", { query: { library: args.library } });
+}
+
+async function handleSearch(args) {
+  const q = pick(args, "query", "q");
+  const hasQ = hasText(q);
+  const itemType = pick(args, "item_type", "itemType");
+  const savedSearch = pick(args, "saved_search", "savedSearch", "search_key", "searchKey");
+  const collection = pick(args, "collection", "collection_key", "collectionKey");
+  let scope = args.scope !== undefined && args.scope !== null ? String(args.scope).toLowerCase() : "";
+
+  if (scope && !["search", "recent", "collection", "unfiled", "trash", "saved_search"].includes(scope)) {
+    throw new Error(`Invalid scope '${args.scope}'; expected search|recent|collection|unfiled|trash|saved_search`);
+  }
+  if (!scope) {
+    if (hasText(savedSearch)) scope = "saved_search";
+    else if (args.unfiled && !hasQ && !hasText(args.tag) && !hasText(itemType) && !hasText(collection)) scope = "unfiled";
+    else if (hasText(collection) && !hasQ && !hasText(args.tag) && !hasText(itemType) && !hasText(args.mode)) scope = "collection";
+    else scope = "search";
+  }
+
+  if ((scope === "recent" || scope === "trash" || scope === "saved_search" || scope === "unfiled") && hasQ) {
+    throw new Error(`Parameter 'query' only applies to scope='search' (got scope='${scope}')`);
+  }
+  if (scope === "collection" && (hasQ || hasText(args.tag) || hasText(itemType) || hasText(args.mode))) {
+    throw new Error("Use scope='search' when combining 'collection' with 'query', 'tag', 'item_type', or 'mode'");
+  }
+
+  switch (scope) {
+    case "saved_search": {
+      const sk = reqNonEmpty(savedSearch || args.key, "saved_search");
+      return api(`/search/${encodeURIComponent(sk)}/items`, {
+        query: { library: args.library, compact: args.compact, limit: args.limit, offset: args.offset },
+      });
+    }
+    case "trash":
+      return api("/items/trash", {
+        query: { library: args.library, limit: args.limit, offset: args.offset, compact: args.compact },
+      });
+    case "recent":
+      return api("/items/recent", {
+        query: { library: args.library, limit: args.limit, offset: args.offset, unfiled: args.unfiled, compact: args.compact },
+      });
+    case "unfiled":
+      return api("/collection/unfiled/items", {
+        query: { library: args.library, compact: args.compact, limit: args.limit, offset: args.offset },
+      });
+    case "collection": {
+      const col = reqNonEmpty(collection, "collection");
+      return api(`/collection/${encodeURIComponent(col)}/items`, {
+        query: { library: args.library, recursive: args.recursive, compact: args.compact, limit: args.limit, offset: args.offset },
+      });
+    }
+    case "search":
       return api("/search", {
         query: {
-          q: pick(args, "query", "q"),
+          q: hasQ ? String(q).trim() : undefined,
           library: args.library,
           mode: args.mode,
           tag: args.tag,
-          itemType: pick(args, "item_type", "itemType"),
-          collection: args.collection,
+          itemType,
+          collection,
           recursive: args.recursive,
           compact: args.compact,
           limit: args.limit,
           offset: args.offset,
         },
       });
-    case "zotero_recent":
-      return api("/items/recent", {
-        query: {
-          library: args.library,
-          limit: args.limit,
-          offset: args.offset,
-          unfiled: args.unfiled,
-          compact: args.compact,
-        },
+  }
+}
+
+async function handleGetItem(args) {
+  const key = reqKey(args, "item_key", "itemKey");
+  const encKey = encodeURIComponent(key);
+  let include = [];
+  if (args.include !== undefined) {
+    if (!Array.isArray(args.include)) {
+      throw new Error("Parameter 'include' must be an array of 'children', 'annotations', 'path'");
+    }
+    for (const raw of args.include) {
+      const v = String(raw).toLowerCase();
+      if (!["children", "annotations", "path"].includes(v)) {
+        throw new Error(`Invalid include '${raw}'; expected children|annotations|path`);
+      }
+      if (!include.includes(v)) include.push(v);
+    }
+  }
+
+  const query = { library: args.library };
+  const [item, annotationsRes, pathRes] = await Promise.all([
+    api(`/item/${encKey}`, { query }),
+    include.includes("annotations") ? api(`/item/${encKey}/annotations`, { query }) : null,
+    include.includes("path") ? api(`/item/${encKey}/path`, { query }) : null,
+  ]);
+
+  if (include.includes("children") && item.children === undefined) {
+    item.children = await api(`/item/${encKey}/children`, { query });
+  }
+  if (annotationsRes) {
+    item.annotations = annotationsRes.annotations ?? annotationsRes;
+  }
+  if (pathRes) {
+    item.attachmentPath = pathRes;
+  }
+  return item;
+}
+
+async function handleAddItem(args) {
+  const itemType = pick(args, "item_type", "itemType");
+  const created = await api("/item", {
+    method: "POST",
+    body: {
+      path: args.path,
+      title: args.title,
+      itemType,
+      fields: args.fields,
+      creators: args.creators,
+      collections: args.collections,
+      includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
+      tags: args.tags,
+      mode: args.mode,
+      parentKey: pick(args, "parent_key", "parentKey"),
+      attachmentTitle: pick(args, "attachment_title", "attachmentTitle"),
+      library: args.library,
+      recognize: args.recognize,
+    },
+  });
+  if (hasText(args.note) && String(itemType || "") !== "note" && created?.itemKey) {
+    created.note = await api("/note", {
+      method: "POST",
+      body: { itemKey: created.itemKey, html: String(args.note), library: args.library },
+    });
+  }
+  return created;
+}
+
+async function handleUpdateItem(args) {
+  const key = reqKey(args, "item_key", "itemKey");
+  const encKey = encodeURIComponent(key);
+
+  if (args.add_tags !== undefined && !Array.isArray(args.add_tags)) {
+    throw new Error("'add_tags' must be an array of strings");
+  }
+  if (args.remove_tags !== undefined && !Array.isArray(args.remove_tags)) {
+    throw new Error("'remove_tags' must be an array of strings");
+  }
+  const addTags = [...new Set((args.add_tags || []).map((t) => String(t).trim()).filter(Boolean))];
+  const removeTags = [...new Set((args.remove_tags || []).map((t) => String(t).trim()).filter(Boolean))];
+  if (args.tags !== undefined && (addTags.length > 0 || removeTags.length > 0)) {
+    throw new Error("Cannot combine full-replace 'tags' with incremental 'add_tags'/'remove_tags'");
+  }
+
+  const colsModeRaw = pick(args, "collections_mode", "collectionsMode");
+  let colsMode = "replace";
+  if (colsModeRaw !== undefined) {
+    if (args.collections === undefined) {
+      throw new Error("'collections_mode' requires 'collections'");
+    }
+    colsMode = String(colsModeRaw).toLowerCase();
+    if (!["replace", "add", "remove"].includes(colsMode)) {
+      throw new Error(`Invalid collections_mode '${colsModeRaw}'; expected replace|add|remove`);
+    }
+  }
+
+  if (args.attach_file !== undefined) {
+    if (!args.attach_file || typeof args.attach_file !== "object" || !hasText(args.attach_file.path)) {
+      throw new Error("'attach_file' must be an object with a non-empty 'path'");
+    }
+  }
+
+  const itemType = pick(args, "item_type", "itemType");
+  const includeAncestors = pick(args, "include_ancestors", "includeAncestors");
+  const hasCoreUpdate = [args.title, itemType, args.fields, args.creators, args.tags, args.note, args.deleted, args.version].some(
+    (v) => v !== undefined
+  );
+  const foldCollections = args.collections !== undefined && hasCoreUpdate && colsMode === "replace";
+
+  const results = {};
+  let callCount = 0;
+  let lastSingle = null;
+
+  if (hasCoreUpdate) {
+    const res = await api(`/item/${encKey}/update`, {
+      method: "POST",
+      body: {
+        title: args.title,
+        itemType,
+        fields: args.fields,
+        creators: args.creators,
+        tags: args.tags,
+        ...(foldCollections ? { collections: args.collections, includeAncestors } : {}),
+        note: args.note,
+        deleted: args.deleted,
+        version: args.version,
+        library: args.library,
+      },
+    });
+    results.updated = res;
+    lastSingle = res;
+    callCount++;
+  }
+
+  if (args.collections !== undefined && !foldCollections) {
+    const res = await api(`/item/${encKey}/collections`, {
+      method: "POST",
+      body: {
+        collections: args.collections,
+        mode: colsMode,
+        includeAncestors,
+        library: args.library,
+      },
+    });
+    results.collections = res;
+    lastSingle = res;
+    callCount++;
+  }
+
+  if (addTags.length > 0 || removeTags.length > 0) {
+    const tagResults = [];
+    for (const tag of addTags) {
+      const res = await api("/tag", {
+        method: "POST",
+        body: { itemKey: key, tag, action: "add", library: args.library },
       });
+      tagResults.push(res);
+      lastSingle = res;
+      callCount++;
+    }
+    for (const tag of removeTags) {
+      const res = await api("/tag", {
+        method: "POST",
+        body: { itemKey: key, tag, action: "remove", library: args.library },
+      });
+      tagResults.push(res);
+      lastSingle = res;
+      callCount++;
+    }
+    results.tags = tagResults;
+  }
+
+  if (args.add_note !== undefined) {
+    const res = await api("/note", {
+      method: "POST",
+      body: { itemKey: key, html: args.add_note, library: args.library },
+    });
+    results.note = res;
+    lastSingle = res;
+    callCount++;
+  }
+
+  if (args.attach_file !== undefined) {
+    const res = await api(`/item/${encKey}/attach`, {
+      method: "POST",
+      body: {
+        path: args.attach_file.path,
+        mode: args.attach_file.mode,
+        title: args.attach_file.title,
+        recognize: args.attach_file.recognize,
+        library: args.library,
+      },
+    });
+    results.attachment = res;
+    lastSingle = res;
+    callCount++;
+  }
+
+  if (args.fulltext !== undefined) {
+    const res = await api(`/item/${encKey}/fulltext/set`, {
+      method: "POST",
+      body: { content: args.fulltext, library: args.library },
+    });
+    results.fulltext = res;
+    lastSingle = res;
+    callCount++;
+  }
+
+  if (callCount === 0) {
+    throw new Error("No update fields provided");
+  }
+  return callCount === 1 ? lastSingle : { key, ...results };
+}
+
+async function handleManageCollection(args) {
+  const action = String(args.action || "").toLowerCase();
+  const parent = pick(args, "parent", "parent_key", "parentKey");
+  if (action === "create") {
+    return api("/collection", {
+      method: "POST",
+      body: { name: reqNonEmpty(args.name, "name"), parent, library: args.library },
+    });
+  }
+  if (action === "update") {
+    const key = reqKey(args, "collection_key", "collectionKey");
+    return api(`/collection/${encodeURIComponent(key)}/update`, {
+      method: "POST",
+      body: { name: args.name, parent, deleted: args.deleted, library: args.library },
+    });
+  }
+  throw new Error(`Invalid action '${args.action}'; expected create|update`);
+}
+
+async function handleSavedSearch(args) {
+  const action = String(args.action || "").toLowerCase();
+  if (action === "create") {
+    return api("/searches", {
+      method: "POST",
+      body: { name: reqNonEmpty(args.name, "name"), conditions: args.conditions, library: args.library },
+    });
+  }
+  if (action === "update") {
+    const key = reqKey(args, "search_key", "searchKey");
+    return api(`/search/${encodeURIComponent(key)}/update`, {
+      method: "POST",
+      body: { name: args.name, conditions: args.conditions, library: args.library },
+    });
+  }
+  throw new Error(`Invalid action '${args.action}'; expected create|update`);
+}
+
+async function handleDelete(args) {
+  const target = String(args.target || "").toLowerCase();
+  switch (target) {
+    case "item":
+      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/delete`, {
+        method: "POST",
+        body: { permanent: args.permanent, library: args.library },
+      });
+    case "collection":
+      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey"))}/delete`, {
+        method: "POST",
+        body: { permanent: args.permanent, library: args.library },
+      });
+    case "tags":
+      if (!Array.isArray(args.tags) || args.tags.length === 0) {
+        throw new Error("Missing required parameter 'tags' (non-empty array) for target='tags'");
+      }
+      return api("/tags/delete", { method: "POST", body: { tags: args.tags, library: args.library } });
+    case "saved_search":
+      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/delete`, {
+        method: "POST",
+        body: { library: args.library },
+      });
+    default:
+      throw new Error(`Invalid target '${args.target}'; expected item|collection|tags|saved_search`);
+  }
+}
+
+const LEGACY_TOOL_HINTS = {
+  zotero_ping: "zotero_info({ action: 'ping' })",
+  zotero_libraries: "zotero_info({ action: 'libraries' })",
+  zotero_get_schema: "zotero_info({ action: 'schema', item_type })",
+  zotero_versions: "zotero_info({ action: 'versions', type, since })",
+  zotero_get_tags: "zotero_info({ action: 'tags', query })",
+  zotero_get_searches: "zotero_info({ action: 'searches' })",
+  zotero_search_collections: "zotero_collections({ query })",
+  zotero_recent: "zotero_search({ scope: 'recent' })",
+  zotero_get_collection_items: "zotero_search({ scope: 'collection', collection })",
+  zotero_get_trash: "zotero_search({ scope: 'trash' })",
+  zotero_run_search: "zotero_search({ scope: 'saved_search', saved_search })",
+  zotero_get_children: "zotero_get_item({ key, include: ['children'] })",
+  zotero_get_annotations: "zotero_get_item({ key, include: ['annotations'] })",
+  zotero_get_attachment_path: "zotero_get_item({ key, include: ['path'] })",
+  zotero_set_item_collections: "zotero_update_item({ key, collections, collections_mode })",
+  zotero_add_tag: "zotero_update_item({ key, add_tags/remove_tags })",
+  zotero_add_note: "zotero_update_item({ key, add_note })",
+  zotero_attach_file: "zotero_update_item({ key, attach_file: { path } })",
+  zotero_set_fulltext: "zotero_update_item({ key, fulltext })",
+  zotero_create_collection: "zotero_manage_collection({ action: 'create', name, parent })",
+  zotero_update_collection: "zotero_manage_collection({ action: 'update', key, name, parent, deleted })",
+  zotero_create_search: "zotero_saved_search({ action: 'create', name, conditions })",
+  zotero_update_search: "zotero_saved_search({ action: 'update', key, name, conditions })",
+  zotero_delete_item: "zotero_delete({ target: 'item', key, permanent })",
+  zotero_delete_collection: "zotero_delete({ target: 'collection', key, permanent })",
+  zotero_delete_tags: "zotero_delete({ target: 'tags', tags })",
+  zotero_delete_search: "zotero_delete({ target: 'saved_search', key })",
+  zotero_search_items: "zotero_search({ query })",
+  zotero_manage_note: "zotero_update_item({ key, add_note })",
+  zotero_get_notes: "zotero_get_item({ key, include: ['children'] })",
+  zotero_get_item_metadata: "zotero_get_item({ key })",
+  zotero_get_item_fulltext: "zotero_get_fulltext({ key })",
+  zotero_export_bibliography: "zotero_cite({ key, format, style })",
+};
+
+async function callTool(name, args) {
+  args = args || {};
+  switch (name) {
+    case "zotero_info":
+      return handleInfo(args);
+    case "zotero_collections":
+      return handleCollections(args);
+    case "zotero_search":
+      return handleSearch(args);
     case "zotero_get_item":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}`, { query: { library: args.library } });
+      return handleGetItem(args);
     case "zotero_get_fulltext":
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext`, {
         query: {
@@ -630,142 +829,24 @@ async function callTool(name, args) {
           ocr: args.ocr,
         },
       });
-    case "zotero_get_annotations":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/annotations`, { query: { library: args.library } });
-    case "zotero_get_children":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/children`, { query: { library: args.library } });
     case "zotero_cite":
       return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/cite`, {
         query: { library: args.library, format: args.format, style: args.style },
       });
     case "zotero_add_item":
-      return api("/item", {
-        method: "POST",
-        body: {
-          path: args.path,
-          title: args.title,
-          itemType: pick(args, "item_type", "itemType"),
-          fields: args.fields,
-          creators: args.creators,
-          collections: args.collections,
-          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
-          tags: args.tags,
-          mode: args.mode,
-          parentKey: pick(args, "parent_key", "parentKey"),
-          attachmentTitle: pick(args, "attachment_title", "attachmentTitle"),
-          library: args.library,
-          recognize: args.recognize,
-        },
-      });
-    case "zotero_set_item_collections":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/collections`, {
-        method: "POST",
-        body: {
-          collections: args.collections,
-          mode: args.mode,
-          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
-          library: args.library,
-        },
-      });
+      return handleAddItem(args);
     case "zotero_update_item":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/update`, {
-        method: "POST",
-        body: {
-          title: args.title,
-          itemType: pick(args, "item_type", "itemType"),
-          fields: args.fields,
-          creators: args.creators,
-          tags: args.tags,
-          collections: args.collections,
-          includeAncestors: pick(args, "include_ancestors", "includeAncestors"),
-          note: args.note,
-          deleted: args.deleted,
-          version: args.version,
-          library: args.library,
-        },
-      });
-    case "zotero_delete_item":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/delete`, {
-        method: "POST",
-        body: { permanent: args.permanent, library: args.library },
-      });
-    case "zotero_get_trash":
-      return api("/items/trash", { query: { library: args.library, limit: args.limit, offset: args.offset, compact: args.compact } });
-    case "zotero_attach_file":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/attach`, {
-        method: "POST",
-        body: { path: args.path, mode: args.mode, title: args.title, recognize: args.recognize, library: args.library },
-      });
-    case "zotero_get_attachment_path":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/path`, { query: { library: args.library } });
-    case "zotero_create_collection":
-      return api("/collection", {
-        method: "POST",
-        body: { name: args.name, parent: pick(args, "parent", "parent_key", "parentKey"), library: args.library },
-      });
-    case "zotero_update_collection":
-      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey"))}/update`, {
-        method: "POST",
-        body: {
-          name: args.name,
-          parent: pick(args, "parent", "parent_key", "parentKey"),
-          deleted: args.deleted,
-          library: args.library,
-        },
-      });
-    case "zotero_delete_collection":
-      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey"))}/delete`, {
-        method: "POST",
-        body: { permanent: args.permanent, library: args.library },
-      });
-    case "zotero_search_collections":
-      return api("/collections/search", { query: { q: pick(args, "query", "q"), library: args.library, limit: args.limit, offset: args.offset } });
-    case "zotero_get_collection_items":
-      return api(`/collection/${encodeURIComponent(reqKey(args, "collection_key", "collectionKey", "collection"))}/items`, {
-        query: { library: args.library, recursive: args.recursive, compact: args.compact, limit: args.limit, offset: args.offset },
-      });
-    case "zotero_get_tags":
-      return api("/tags", { query: { q: pick(args, "query", "q"), library: args.library, limit: args.limit, offset: args.offset } });
-    case "zotero_delete_tags":
-      return api("/tags/delete", { method: "POST", body: { tags: args.tags, library: args.library } });
-    case "zotero_get_searches":
-      return api("/searches", { query: { library: args.library } });
-    case "zotero_create_search":
-      return api("/searches", { method: "POST", body: { name: args.name, conditions: args.conditions, library: args.library } });
-    case "zotero_update_search":
-      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/update`, {
-        method: "POST",
-        body: { name: args.name, conditions: args.conditions, library: args.library },
-      });
-    case "zotero_delete_search":
-      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/delete`, { method: "POST", body: { library: args.library } });
-    case "zotero_run_search":
-      return api(`/search/${encodeURIComponent(reqKey(args, "search_key", "searchKey"))}/items`, {
-        query: { library: args.library, compact: args.compact, limit: args.limit, offset: args.offset },
-      });
-    case "zotero_get_schema":
-      return api("/schema", { query: { itemType: pick(args, "item_type", "itemType") } });
-    case "zotero_versions":
-      return api("/versions", {
-        query: { type: args.type, since: args.since, limit: args.limit, offset: args.offset, library: args.library },
-      });
-    case "zotero_set_fulltext":
-      return api(`/item/${encodeURIComponent(reqKey(args, "item_key", "itemKey"))}/fulltext/set`, {
-        method: "POST",
-        body: { content: args.content, library: args.library },
-      });
-    case "zotero_add_note":
-      return api("/note", {
-        method: "POST",
-        body: { itemKey: reqKey(args, "item_key", "itemKey"), html: pick(args, "html", "note", "content", "text"), library: args.library },
-      });
-    case "zotero_add_tag":
-      return api("/tag", {
-        method: "POST",
-        body: { itemKey: reqKey(args, "item_key", "itemKey"), tag: args.tag, action: args.action, library: args.library },
-      });
-    default:
-      throw new Error(`Unknown tool: ${name}`);
+      return handleUpdateItem(args);
+    case "zotero_manage_collection":
+      return handleManageCollection(args);
+    case "zotero_saved_search":
+      return handleSavedSearch(args);
+    case "zotero_delete":
+      return handleDelete(args);
+    default: {
+      const hint = LEGACY_TOOL_HINTS[name];
+      throw new Error(hint ? `Unknown tool: ${name}. In v0.9.0 use ${hint}.` : `Unknown tool: ${name}`);
+    }
   }
 }
 
@@ -791,7 +872,7 @@ function respondError(id, code, message) {
 }
 
 // One-shot connectivity check used by the settings pane's "连接测试" button:
-// verifies node + bridge file + token + the plugin's HTTP surface in one process.
+// verifies node + bridge file + the plugin's HTTP surface in one process.
 if (process.argv.slice(2).includes("--selftest")) {
   const t0 = Date.now();
   const out = {
@@ -800,7 +881,6 @@ if (process.argv.slice(2).includes("--selftest")) {
     tools: TOOLS.length,
     toolSet: TOOL_SET,
     url: BASE_URL,
-    tokenPresent: !!TOKEN,
     httpMs: 0,
     totalMs: 0,
     error: null,
@@ -880,4 +960,4 @@ rl.on("line", async (line) => {
 });
 
 rl.on("close", () => process.exit(0));
-log(`bridge ready — ${BASE_URL} (token ${TOKEN ? TOKEN.slice(0, 4) + "…" : "MISSING"}, ${TOOLS.length} tools, set=${TOOL_SET})`);
+log(`bridge ready — ${BASE_URL} (${TOOLS.length} tools, set=${TOOL_SET})`);

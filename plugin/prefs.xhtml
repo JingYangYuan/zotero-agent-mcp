@@ -54,16 +54,6 @@
     <groupbox>
       <label><html:h2 data-i18n="service">服务</html:h2></label>
       <checkbox id="ab-enabled" data-i18n="enableService" label="启用服务" native="true"/>
-      <separator class="thin"/>
-      <hbox align="center">
-        <label value="令牌" data-i18n="token" control="ab-token"/>
-        <html:input id="ab-token" type="text" class="zam-mono" readonly="readonly"
-                    spellcheck="false" style="flex:1;min-width:150px"/>
-        <button id="ab-toggle-token" data-i18n="show" label="显示"/>
-        <button id="ab-copy-token" data-i18n="copy" label="复制"/>
-        <button id="ab-regen" data-i18n="reset" label="重置"/>
-      </hbox>
-      <description id="zam-token-hint" data-i18n="tokenHint">请求头 Authorization: Bearer &lt;令牌&gt;</description>
     </groupbox>
 
     <groupbox>

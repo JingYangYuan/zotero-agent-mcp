@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0 — 2026-12-23
+
+**Zotero 11 适配与 MCP 工具精简重构（34 → 11）**
+
+- **Zotero 11（Firefox 153 ESR）兼容适配**：
+  - `manifest.json` 的 `strict_max_version` 升级为 `11.*`。
+  - `bootstrap.js` 改用 `Services.scriptloader.loadSubScriptWithOptions(..., { target, allowUnsafeURL: true })`（保留旧版回退），适配 Firefox 153 对 `jar:` / `file:` 子脚本的安全策略（Bug 1974213），并在 `shutdown()` 完整卸载全部内嵌脚本模块。
+  - `prefs.js` 将 XUL `hidden` / `disabled` 切换统一改为 `toggleAttribute(...)` 布尔存在性操作，适配 Firefox 153 XUL 布尔属性变更。
+- **MCP 工具逻辑重构（34 → 11 工具，零功能缩水，不保留旧名别名）**：
+  - **只读（6）**：`zotero_info`（聚合 ping / libraries / schema / versions / tags / searches）、`zotero_collections`（树与按名检索合一）、`zotero_search`（聚合条件检索 / 最近修改 / 集合与根库未分类遍历 / 回收站 / 执行保存检索）、`zotero_get_item`（支持 `include: ["children","annotations","path"]` 并发聚合返回）、`zotero_get_fulltext`、`zotero_cite`。
+  - **非破坏性写入（4）**：`zotero_add_item`（支持附带 `note` 建初始子笔记）、`zotero_update_item`（统一改元数据/作者/类型/回收站恢复、全量或增量标签、集合归属、笔记、挂载附件、写全文索引）、`zotero_manage_collection`（创建/更新/恢复集合）、`zotero_saved_search`（创建/更新保存检索）。
+  - **破坏性删除（1）**：`zotero_delete`（统一 `item` / `collection` / `tags` / `saved_search` 删除入口，条目与集合默认进回收站）。
+  - `--tools` 档位更新：`full`（11 工具）/ `core`（7 工具）/ 新增 `readonly`（6 只读工具）；HTTP 层 34 个 `/zotero-agent-mcp/*` 路由保持不变。
+- **移除本地访问令牌**：去掉 Zotero-Agent 本地 Bearer 令牌生成、存储、401 校验与客户端令牌比对，直接依赖 Zotero `127.0.0.1` 本地回环与 Host 防护，保留各功能作用域开关、库白名单与外部 MinerU OCR API Token。
+- **向后兼容加固与 OCR 修复**：恢复 MinerU 临时目录所需的 `randomString` 辅助函数；为 `bootstrap.js` 的 `loadSubScriptWithOptions`、`Subprocess.jsm` 及 `attachmentHash`/`attachmentMD5` 添加 Zotero 7–11 兜底；桥接器静默透传可选 `--token`/`ZOTERO_AGENT_TOKEN` 以便兼容旧 `v0.8.x` 插件；调用已移除旧工具名时返回对应的 `v0.9.0` 迁移提示（不影响 `tools/list` 体积）。
+- **脚本修正与测试同步**：`tools/install.sh` 支持等待 Zotero 完全退出并清除 `prefs.js` 中的构建缓存键以触发 Zotero 10/11 重扫；`tools/test_api.sh` 调整保存检索测试顺序使其独立运行即可 88/88 通过；彻底重写 `plugin/skill/SKILL.md` 为 11 工具路由指南。
+
 ## 0.8.1 — 2026-12-06
 
 **DeepSeek Harness 安装说明、行高统一、已连接优先排序**

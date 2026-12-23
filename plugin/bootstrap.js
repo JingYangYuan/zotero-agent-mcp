@@ -1,9 +1,19 @@
 /* Zotero-Agent-MCP — bootstrap
- * Pattern follows the Zotero 7+ bootstrap convention used by Jasminum 1.1.x
- * (verified working on Zotero 10.0.2).
+ * Pattern follows the Zotero 7–11 bootstrap convention (compatible with
+ * Zotero 11 / Firefox 153 scriptloader allowUnsafeURL requirements).
  */
 
 var AgentMCP = null;
+
+function loadScript(url, target) {
+  if (typeof Services.scriptloader.loadSubScriptWithOptions === "function") {
+    try {
+      Services.scriptloader.loadSubScriptWithOptions(url, { target, allowUnsafeURL: true });
+      return;
+    } catch (e) {}
+  }
+  Services.scriptloader.loadSubScript(url, target);
+}
 
 async function startup({ id, version, resourceURI, rootURI }, reason) {
   await Zotero.initializationPromise;
@@ -22,12 +32,12 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   ctx._globalThis = ctx;
 
   // Core module (endpoints, auth, scopes, audit). Assigns ctx.AgentMCP.
-  Services.scriptloader.loadSubScript(rootURI + "zotero-agent-mcp.js", ctx);
+  loadScript(rootURI + "zotero-agent-mcp.js", ctx);
   // Bridge source, agent skill and client registry as JS string constants
   // (jar:-safe, no fetch needed, no I/O before the endpoints go live).
-  Services.scriptloader.loadSubScript(rootURI + "bridge-source.js", ctx);
-  Services.scriptloader.loadSubScript(rootURI + "skill-source.js", ctx);
-  Services.scriptloader.loadSubScript(rootURI + "clients-source.js", ctx);
+  loadScript(rootURI + "bridge-source.js", ctx);
+  loadScript(rootURI + "skill-source.js", ctx);
+  loadScript(rootURI + "clients-source.js", ctx);
 
   AgentMCP = ctx.AgentMCP;
   await AgentMCP.startup({
@@ -60,9 +70,11 @@ function shutdown({ id, version, resourceURI, rootURI }, reason) {
   }
   AgentMCP = null;
 
-  try {
-    Cu.unload(rootURI + "zotero-agent-mcp.js");
-  } catch (e) {}
+  for (const file of ["zotero-agent-mcp.js", "bridge-source.js", "skill-source.js", "clients-source.js"]) {
+    try {
+      Cu.unload(rootURI + file);
+    } catch (e) {}
+  }
 
   Components.classes["@mozilla.org/intl/stringbundle;1"]
     .getService(Components.interfaces.nsIStringBundleService)
