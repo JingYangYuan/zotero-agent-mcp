@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.99.0 — 2026-12-24
+
+**统一整合为单 XPI（`Zotero-Agent-Zotero`），版本号对齐 `0.99.0`，深度打通 `Zotero-Agent` 与 `Agent-Zotero`**
+
+- **单 XPI 合一与仓库整合**：
+  - 仓库迁至 `JingYangYuan/zotero-agent-zotero`（本地归档路径 `/Volumes/AI/_归档/zotero-agent-zotero`），npm 包名继续保持 `zotero-agent-mcp` 不变（`npx zotero-agent-mcp` 零中断）。
+  - 单一 `.xpi`（`build/zotero-agent-zotero.xpi`，插件 ID 保留 `zotero-agent-mcp@yjy.dev` 以无缝继承已有偏好设置）同时运行 `Zotero.AgentMCP` 与 `Zotero.AgentZotero`，并按固定顺序注册两个独立设置面板（`Zotero-Agent` → `Agent-Zotero`）。
+  - `bootstrap.js` 合并两套 Zotero 7–11 沙箱兼容逻辑（`loadSubScriptWithOptions`、`AbortController` 兜底、安全的 `Components`/`Cu` 访问与 `chrome://` 注册）。
+- **设置页风格、顺序与命名对齐**：
+  - `Zotero-Agent` 第二区块标题统一为「全文解析」，新增 MinerU「测试」按钮、`MinerU 模型`（VLM/Pipeline）、`文档语言`、`强制 OCR`（默认开 防 CNKI 字体层缺字）与校验提示行；连接测试失败时补充 `<pre>` 详情区；`input` 实时保存 Token。
+  - 两边置顶 11 个客户端统一使用简洁显示名（`Antigravity` / `Codex` / `Gemini`）。
+  - `clients.json` 为 `antigravity` 补齐 `skillDir`（`~/.gemini/config/skills/zotero-agent`）。
+- **P0 — MinerU 双向同步与全文缓存复用（消除重复计费）**：
+  - `Zotero-Agent` 与 `Agent-Zotero` 双向同步 MinerU Token 及解析参数（`model_version`、`language`、`is_ocr`、`mineruApiUrl`）。
+  - `Zotero-Agent` 调用 MinerU 时不再硬编码参数，补传 `is_ocr`（默认 `true`），并提供 `testMineruToken()`。
+  - `zotero_get_fulltext` 新增 `source` 参数（`auto` | `agent-zotero` | `bilingual` | `translation` | `zotero` | `mineru`）：`auto` 优先复用 `Agent-Zotero` 精校 `doc.json` 与 MinerU 缓存（保留 `[bXXXX]` 锚点）；`bilingual`/`translation` 直接读取双语对照或纯中文译文（缓存优先，回退条目下的双语附件/笔记）。
+  - `Agent-Zotero` 在云端提交前也会反向复用 `Zotero-Agent` 的 MinerU Markdown 缓存。
+- **P1 — 结构化伴读资产透传（零新增工具数）**：
+  - `childrenJSON` 为子附件与子笔记补齐 `tags`、`title` 与 `role`（`agent-zotero-fulltext` / `agent-zotero-bilingual` / `agent-zotero-note`）。
+  - 新增 `GET /zotero-agent-mcp/item/:key/companion`，并在 `zotero_get_item` 的 `include` 中新增 `"companion"`，一次返回解析引擎、块数、译文进度、章节 `toc`、核心术语表 `glossary` 与伴读会话摘要。
+  - `/ping` 新增 `companion: { installed, enabled, version }` 与 `mineruConfigured`。
+- **文档与测试**：
+  - 统一 `tools/build.sh`（打包 5 份内嵌源码并校验 Python/双 XHTML/全部 JS）与 `tools/install.sh`（安装统一 XPI 并清理旧独立 `agent-zotero@yjy.dev.xpi`）。
+  - 更新 `tools/test_mcp_pagination.mjs` 与 `tools/test_agent_zotero.mjs`，同步 `plugin/skill/SKILL.md` 与 `README.md`。
+
 ## 0.9.0 — 2026-12-23
 
 **Zotero 11 适配与 MCP 工具精简重构（34 → 11）**

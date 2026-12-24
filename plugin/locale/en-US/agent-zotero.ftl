@@ -1,0 +1,11 @@
+agent-zotero-pane-header =
+    .label = Agent-Zotero
+agent-zotero-pane-sidenav =
+    .tooltiptext = Agent-Zotero (Markdown bilingual reading & CLI explain)
+agent-zotero-open-md-reader = Open Markdown Bilingual Reader
+agent-zotero-menu-open-md = Agent-Zotero: Open MD Bilingual Reader
+agent-zotero-menu-translate-all = Agent-Zotero: Translate Full Text
+agent-zotero-menu-summarize = Agent-Zotero: Summarize Paper
+agent-zotero-menu-explain-selection = AZ Explain
+agent-zotero-menu-translate-selection = AZ Translate
+agent-zotero-prefs-label = Agent-Zotero

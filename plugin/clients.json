@@ -142,7 +142,7 @@
         "%APPDATA%/Antigravity",
         "/Applications/Antigravity.app"
       ],
-      "skillDir": "",
+      "skillDir": "~/.gemini/config/skills/zotero-agent",
       "prefer": "node",
       "note": "合并进 mcp_config.json 的 mcpServers"
     },

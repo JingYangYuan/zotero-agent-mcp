@@ -1,0 +1,166 @@
+/* Agent-Zotero — Native PDF Reader Toolbar & Selection Popup
+ * Minimal monochrome design: black on light pages, white on dark pages.
+ * Embedded inline by build.mjs (core/popup-css-source.js) so Gecko 153 reader
+ * iframes always apply styles even when file:// <link> tags are blocked.
+ */
+
+.az-btn-icon {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 15px !important;
+  height: 15px !important;
+  flex-shrink: 0 !important;
+  line-height: 1 !important;
+  color: inherit !important;
+}
+
+.az-inline-icon {
+  display: block !important;
+  width: 15px !important;
+  height: 15px !important;
+  color: inherit !important;
+}
+
+.az-toolbar-group {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  margin-inline: 2px 4px !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+  vertical-align: middle !important;
+}
+
+.cc-toolbar-btn,
+.cc-toolbar-chat-btn {
+  appearance: none !important;
+  -moz-appearance: none !important;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  width: auto !important;
+  min-width: max-content !important;
+  height: 26px !important;
+  padding: 0 8px !important;
+  margin: 0 !important;
+  border-radius: 5px !important;
+  border: 1px solid rgba(0, 0, 0, 0.16) !important;
+  background: transparent !important;
+  color: #111111 !important;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  cursor: pointer !important;
+  transition: background 0.12s ease, border-color 0.12s ease !important;
+}
+
+.cc-toolbar-btn > span {
+  display: inline-block !important;
+  white-space: nowrap !important;
+  color: inherit !important;
+}
+
+.cc-toolbar-btn:hover,
+.cc-toolbar-chat-btn:hover {
+  background: rgba(0, 0, 0, 0.08) !important;
+  border-color: rgba(0, 0, 0, 0.28) !important;
+  color: #000000 !important;
+}
+
+/* Text Selection Popup */
+.cc-popup-row {
+  display: flex !important;
+  flex-direction: row !important;
+  gap: 6px !important;
+  padding: 6px 8px 4px !important;
+  border-top: 1px solid rgba(127, 127, 127, 0.24) !important;
+  margin-top: 4px !important;
+}
+
+.cc-popup-btn,
+.cc-popup-btn-alt {
+  appearance: none !important;
+  -moz-appearance: none !important;
+  flex: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  border: 1px solid rgba(0, 0, 0, 0.18) !important;
+  background: transparent !important;
+  color: #111111 !important;
+  border-radius: 6px !important;
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+}
+
+.cc-popup-btn:hover,
+.cc-popup-btn-alt:hover {
+  background: #111111 !important;
+  border-color: #111111 !important;
+  color: #ffffff !important;
+}
+
+/* Dark / Black page mode: crisp white text & icons */
+:root[data-color-scheme="dark"] .cc-toolbar-btn,
+:root[data-color-scheme="dark"] .cc-toolbar-chat-btn,
+:root[data-color-scheme="dark"] .cc-popup-btn,
+:root[data-color-scheme="dark"] .cc-popup-btn-alt,
+.az-toolbar-group[data-az-dark="1"] .cc-toolbar-btn,
+.az-toolbar-group[data-az-dark="1"] .cc-toolbar-chat-btn,
+.cc-popup-row[data-az-dark="1"] .cc-popup-btn,
+.cc-popup-row[data-az-dark="1"] .cc-popup-btn-alt {
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+  background: transparent !important;
+}
+
+:root[data-color-scheme="dark"] .cc-toolbar-btn:hover,
+:root[data-color-scheme="dark"] .cc-toolbar-chat-btn:hover,
+:root[data-color-scheme="dark"] .cc-popup-btn:hover,
+:root[data-color-scheme="dark"] .cc-popup-btn-alt:hover,
+.az-toolbar-group[data-az-dark="1"] .cc-toolbar-btn:hover,
+.az-toolbar-group[data-az-dark="1"] .cc-toolbar-chat-btn:hover,
+.cc-popup-row[data-az-dark="1"] .cc-popup-btn:hover,
+.cc-popup-row[data-az-dark="1"] .cc-popup-btn-alt:hover {
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.42) !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Explicit light override ensures JS-detected light toolbar stays black even if OS is dark */
+.az-toolbar-group[data-az-dark="0"] .cc-toolbar-btn,
+.az-toolbar-group[data-az-dark="0"] .cc-toolbar-chat-btn,
+.cc-popup-row[data-az-dark="0"] .cc-popup-btn,
+.cc-popup-row[data-az-dark="0"] .cc-popup-btn-alt {
+  color: #111111 !important;
+  border-color: rgba(0, 0, 0, 0.16) !important;
+  background: transparent !important;
+}
+
+.az-toolbar-group[data-az-dark="0"] .cc-toolbar-btn:hover,
+.az-toolbar-group[data-az-dark="0"] .cc-toolbar-chat-btn:hover {
+  color: #000000 !important;
+  border-color: rgba(0, 0, 0, 0.28) !important;
+  background: rgba(0, 0, 0, 0.08) !important;
+}
+
+.cc-popup-row[data-az-dark="0"] .cc-popup-btn:hover,
+.cc-popup-row[data-az-dark="0"] .cc-popup-btn-alt:hover {
+  color: #ffffff !important;
+  border-color: #111111 !important;
+  background: #111111 !important;
+}

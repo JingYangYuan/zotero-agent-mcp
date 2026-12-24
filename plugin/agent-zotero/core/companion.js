@@ -1,0 +1,3112 @@
+/* CLI Companion Reader — Main Zotero 7–11 Controller
+ * Integrates:
+ *   1. ItemPaneManager right-sidebar companion reading & streaming CLI chat
+ *   2. Reader text-selection popup (Explain / Translate), toolbar button (MD View), context menu
+ *   3. Library item context menu submenu
+ *   4. Custom bilingual Markdown reader tab (stacked / side-by-side / source / target)
+ *   5. Preference pane registration
+ */
+
+(function (global) {
+  "use strict";
+
+  const Constants = global.CLICompanionConstants;
+  const Prefs = global.CLICompanionPrefs;
+  const MD = global.CLICompanionMarkdown;
+  const Cache = global.CLICompanionCache;
+  const Runner = global.CLICompanionRunner;
+  const PdfParser = global.CLICompanionPdfParser;
+  const Chunker = global.CLICompanionChunker;
+  const Exporter = global.CLICompanionExporter;
+
+  const PANE_ID = "agent-zotero-pane";
+  const PREFS_PANE_ID = "agent-zotero-prefs";
+  const MENU_ROOT_ID = "agent-zotero-itemmenu";
+
+  const state = {
+    id: "zotero-agent-mcp@yjy.dev",
+    version: "0.99.0",
+    rootURI: "",
+    chromeReady: false,
+    registeredPaneID: null,
+    tabNotifierID: null,
+    activeAgentItem: null,
+    activeAgentWin: null,
+    agentPanelReady: false,
+    agentPanelIframe: null,
+    agentPanelBridge: null,
+    agentPanelListener: null,
+    readerListeners: [],
+    injectedToolbarGroups: new Set(),
+    windowCleanup: new Map(), // window -> cleanup fns
+    openTabs: new Map(), // itemKey -> { tabID, iframe, bridge, parent, autoTranslate, pendingFocus }
+    tabToItemKey: new Map(),
+    tabListeners: new Map(), // itemKey -> emit fn
+    sidebarInstances: new Map(), // itemKey -> { doc, body, item, ... }
+    activeRuns: new Map(), // key -> AbortController
+    chatMemory: new Map(), // itemKey -> messages[] (legacy alias)
+    sessionsMemory: new Map(), // itemKey -> { activeId, sessions: [{ id, title, messages, createdAt, updatedAt }] }
+    docMemory: new Map(), // itemKey -> doc
+    citeIndexMemory: new Map(), // itemKey -> citeIndex
+    parseJobs: new Map(), // itemKey -> Promise<doc>
+    cleanJobs: new Map(), // itemKey -> Promise<doc>
+    translateJobs: new Map(), // itemKey -> Promise<{ translations, done, total }>
+    translateProgress: new Map(), // itemKey -> progress obj
+    pausedTranslateKeys: new Set(), // itemKey paused explicitly by user
+  };
+
+  const CITATION_CONTRACT = [
+    "【引用格式要求】",
+    "不要输出页码（不要写 [p.X] 或 p.X）。凡引用、概括或讨论当前论文正文具体内容处，直接在句末或分句末尾附上原文提供的段落编号标记（如 [b0003]，多段连写如 [b0003][b0012]），不要外加括号或解释；界面会自动渲染为可点击的上标编号 [1]、[2] 并跳转到本文「全文」对应段落。若引用同分类/全库其他文献，请在句末附上 [item:8位KEY]（取自 zotero-agent 返回的条目 key，例如 [item:ABCD1234]），点击可直接打开该文献 PDF。严禁编造不存在的编号或 key。",
+  ].join("\n");
+
+  function getBackendMap(prefKey) {
+    try {
+      const raw = Prefs.get(prefKey) || "{}";
+      const parsed = JSON.parse(String(raw));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function setBackendMapValue(prefKey, backend, value) {
+    const map = getBackendMap(prefKey);
+    const clean = String(value || "").trim();
+    if (clean) map[backend] = clean;
+    else delete map[backend];
+    Prefs.set(prefKey, JSON.stringify(map));
+    return clean;
+  }
+
+  function getEffectiveSummaryPrompt() {
+    const raw = String(Prefs.get("summaryPrompt") || "").trim();
+    return raw || Constants.SUMMARY_PROMPT;
+  }
+
+  function getEffectiveQuickPrompts() {
+    const raw = Prefs.get("quickPromptsJson");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(String(raw));
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((x) => x && x.id && x.label && String(x.prompt || "").trim());
+          if (valid.length) return valid;
+        }
+      } catch (e) {}
+    }
+    return Constants.QUICK_PROMPTS;
+  }
+
+  function getEffectiveQuickPromptById(id, fallbackLabel = "") {
+    const list = getEffectiveQuickPrompts();
+    const found = list.find((x) => x && x.id === id) || Constants.QUICK_PROMPTS.find((x) => x && x.id === id);
+    if (found) return { label: found.label || fallbackLabel, prompt: found.prompt };
+    return { label: fallbackLabel || id, prompt: "" };
+  }
+
+  function getEffectiveModel(prefs, backend) {
+    const b = backend || prefs.cliBackend || "claude";
+    const map = getBackendMap("backendModelsJson");
+    if (Object.prototype.hasOwnProperty.call(map, b)) return String(map[b] || "").trim();
+    if (b === prefs.cliBackend) return String(prefs.cliModel || "").trim();
+    return "";
+  }
+
+  function getEffectiveThinking(prefs, backend) {
+    const b = backend || prefs.cliBackend || "claude";
+    const map = getBackendMap("backendThinkingJson");
+    if (Object.prototype.hasOwnProperty.call(map, b)) return String(map[b] || "").trim();
+    return "";
+  }
+
+  function getPublicationTitle(item) {
+    try {
+      return String((item && item.getField && item.getField("publicationTitle")) || "").trim();
+    } catch (e) {
+      return "";
+    }
+  }
+
+  async function findCachedMineruMarkdown(itemKey) {
+    try {
+      if (!global.IOUtils?.getChildren || !global.IOUtils?.readUTF8) return "";
+      const mineruDir = global.PathUtils.join(Cache.getItemDir(itemKey), "mineru");
+      if (!(await global.IOUtils.exists(mineruDir))) return "";
+      const children = await global.IOUtils.getChildren(mineruDir);
+      const mdFile = (children || []).find((p) => /\.md$/i.test(String(p)));
+      if (!mdFile) return "";
+      return await global.IOUtils.readUTF8(mdFile);
+    } catch (e) {
+      return "";
+    }
+  }
+
+  const AUTO_CLEAN_VERSION = 2;
+
+  async function appendRepairHistory(itemKey, backend, ops) {
+    if (!Array.isArray(ops) || !ops.length || !global.IOUtils || !global.PathUtils) return;
+    try {
+      const root = Cache.getRootDir();
+      await Cache.ensureDir(root);
+      const logPath = global.PathUtils.join(root, "_repair-history.jsonl");
+      let existing = "";
+      try {
+        if (await global.IOUtils.exists(logPath)) {
+          existing = await global.IOUtils.readUTF8(logPath);
+        }
+      } catch (e) {}
+      const lines = ops.map((op) =>
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          version: state.version,
+          itemKey,
+          backend,
+          action: op.action || "",
+          id: op.id || "",
+          type: op.type || "",
+          reason: String(op.reason || "").slice(0, 160),
+        }),
+      );
+      const next = (existing ? existing.replace(/\n?$/, "\n") : "") + lines.join("\n") + "\n";
+      await global.IOUtils.writeUTF8(logPath, next);
+    } catch (e) {}
+  }
+
+  function batchBlocksForAiClean(blocks, maxChars = 32000) {
+    const batches = [];
+    let cur = [];
+    let curLen = 0;
+    for (const b of blocks || []) {
+      if (!b || b.type === "figure" || b.type === "code" || b.type === "table") continue;
+      // Never send structured HTML tables / display images to plain-text AI fix_text
+      const mdStr = String(b.md || "");
+      if (/<table[\s>]/i.test(mdStr) || /^!\[[^\]]*\]\(/m.test(mdStr)) continue;
+      // Preserve full text up to 4000 chars per block so glued references / margin strips are never truncated away
+      const body = String(b.text || "").slice(0, 4000);
+      const line = `[${b.id}] (p.${b.page || 1}, ${b.type || "paragraph"}) ${body}`;
+      if (cur.length && curLen + line.length > maxChars) {
+        batches.push(cur);
+        cur = [];
+        curLen = 0;
+      }
+      cur.push(line);
+      curLen += line.length + 2;
+    }
+    if (cur.length) batches.push(cur);
+    return batches;
+  }
+
+  async function runAiCleanInBackground(parent, itemKey, doc) {
+    if (!isServiceEnabled() || Prefs.get("autoCleanMarkdown") === false) return doc;
+    const MinerU = global.AgentZoteroMinerU;
+    if (!MinerU || typeof MinerU.applyCleanOps !== "function" || !doc || !Array.isArray(doc.blocks)) {
+      return doc;
+    }
+    if ((doc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION) return doc;
+    if (state.cleanJobs.has(itemKey)) return state.cleanJobs.get(itemKey);
+
+    const batches = batchBlocksForAiClean(doc.blocks, 32000);
+    if (!batches.length) {
+      const marked = Object.assign({}, doc, { autoCleanedVersion: AUTO_CLEAN_VERSION });
+      await Cache.writeJSON(itemKey, "doc.json", marked);
+      cacheDocAndIndex(itemKey, marked);
+      return marked;
+    }
+
+    const job = (async () => {
+      try {
+        if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
+          await Cache.writeJSON(itemKey, "doc.raw.json", doc);
+        }
+        const prefs = Prefs.getAll();
+        const activeBackend = prefs.cliBackend || "claude";
+        let workingDoc = doc;
+        let totalApplied = 0;
+
+        for (let bi = 0; bi < batches.length; bi++) {
+          emitToTab(itemKey, "status", {
+            text: batches.length > 1
+              ? `正在后台 AI 全篇精校（第 ${bi + 1}/${batches.length} 批）…`
+              : "正在后台 AI 全篇精校…",
+          });
+          pushBgStatusToPanel(parent, "后台 AI 精校原文…");
+          const payload = batches[bi].join("\n\n");
+          const res = await Runner.run({
+            prompt: `${Constants.CLEAN_DOC_PROMPT}\n\n【待检文档块】\n${payload}`,
+            systemPrompt: "你是严谨的学术 Markdown 全篇结构与格式精校器，只输出合法 JSON 数组。",
+            prefs,
+            modelOverride: getEffectiveModel(prefs, activeBackend),
+            thinkingOverride: getEffectiveThinking(prefs, activeBackend),
+          });
+          const raw = String(res.text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+          const sIdx = raw.indexOf("[");
+          const eIdx = raw.lastIndexOf("]");
+          if (sIdx !== -1 && eIdx > sIdx) {
+            try {
+              const ops = JSON.parse(raw.slice(sIdx, eIdx + 1));
+              const patched = MinerU.applyCleanOps(workingDoc, ops);
+              if (patched.applied > 0) {
+                workingDoc = patched.doc;
+                totalApplied += patched.applied;
+                await appendRepairHistory(itemKey, activeBackend, ops);
+              }
+            } catch (e) {}
+          }
+        }
+
+        const nextDoc = Object.assign({}, workingDoc, { autoCleanedVersion: AUTO_CLEAN_VERSION });
+        await Cache.writeJSON(itemKey, "doc.json", nextDoc);
+        const citeIndex = cacheDocAndIndex(itemKey, nextDoc);
+        if (totalApplied > 0) {
+          emitToTab(itemKey, "doc-ready", nextDoc);
+          emitToTab(itemKey, "status", { text: `AI 精校完成（修复 ${totalApplied} 处）` });
+          if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
+            pushAgentPanelUpdate(parent, null, { citeIndex });
+          }
+          syncFulltextNoteIfEnabled(parent, itemKey, nextDoc).catch(() => {});
+        } else {
+          emitToTab(itemKey, "status", { text: "" });
+        }
+        pushBgStatusToPanel(parent, "已就绪");
+        return nextDoc;
+      } catch (e) {
+        try { global.Zotero.logError(e); } catch (_) {}
+        emitToTab(itemKey, "status", { text: "" });
+        return doc;
+      } finally {
+        if (state.cleanJobs.get(itemKey) === job) state.cleanJobs.delete(itemKey);
+      }
+    })();
+
+    state.cleanJobs.set(itemKey, job);
+    return job;
+  }
+
+  async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null) {
+    if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
+    if (Prefs.get("autoSaveTranslationToItem") === false) return null;
+    if (!Exporter || typeof Exporter.upsertBilingualNote !== "function") return null;
+    try {
+      const tr = translations !== null ? translations : await Cache.readJSON(itemKey, "translations.json", {});
+      const gl = glossary !== null ? glossary : await Cache.readJSON(itemKey, "glossary.json", []);
+      return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
+    } catch (e) {
+      try { global.Zotero.logError(e); } catch (_) {}
+      return null;
+    }
+  }
+
+  async function maybeRepairCachedDoc(parent, itemKey, doc) {
+    if (Prefs.get("autoCleanMarkdown") === false) return doc;
+    const MinerU = global.AgentZoteroMinerU;
+    if (!MinerU || typeof MinerU.cleanParsedDoc !== "function" || !doc || !Array.isArray(doc.blocks)) {
+      return doc;
+    }
+    const fullMd = doc.markdown || (await findCachedMineruMarkdown(itemKey));
+    const rawDoc = await Cache.readJSON(itemKey, "doc.raw.json", null);
+    const pubTitle = getPublicationTitle(parent);
+    const cleaned = MinerU.cleanParsedDoc(doc, {
+      publicationTitle: pubTitle,
+      fullMd,
+      rawDoc,
+      reindex: false,
+    });
+    const st = cleaned && cleaned.cleanStats;
+    const changed = Boolean(
+      st &&
+        (st.removedHeaders > 0 ||
+          st.mergedSplits > 0 ||
+          st.recoveredRefs > 0 ||
+          st.upgradedRefs > 0 ||
+          st.recoveredMissing > 0 ||
+          st.restoredTables > 0 ||
+          st.splitRefs > 0 ||
+          st.removedWatermarks > 0),
+    );
+    if (changed) {
+      if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
+        await Cache.writeJSON(itemKey, "doc.raw.json", doc);
+      }
+      await Cache.writeJSON(itemKey, "doc.json", cleaned);
+      cacheDocAndIndex(itemKey, cleaned);
+    }
+    return changed ? cleaned : doc;
+  }
+
+  function cacheDocAndIndex(itemKey, doc) {
+    if (!itemKey || !doc || !Array.isArray(doc.blocks)) return null;
+    state.docMemory.set(itemKey, doc);
+    const idx = MD.buildCiteIndex(doc);
+    state.citeIndexMemory.set(itemKey, idx);
+    return idx;
+  }
+
+  async function getCiteIndex(itemKey) {
+    if (!itemKey) return null;
+    if (state.citeIndexMemory.has(itemKey)) return state.citeIndexMemory.get(itemKey);
+    const doc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+    if (doc && Array.isArray(doc.blocks)) return cacheDocAndIndex(itemKey, doc);
+    return null;
+  }
+
+  function emitToTab(itemKey, type, payload) {
+    try {
+      const fn = state.tabListeners.get(itemKey);
+      if (typeof fn === "function") {
+        fn(type, payload);
+        return;
+      }
+      const entry = state.openTabs.get(itemKey);
+      const cw = entry && entry.iframe && entry.iframe.contentWindow
+        ? entry.iframe.contentWindow.wrappedJSObject || entry.iframe.contentWindow
+        : null;
+      if (cw && typeof cw.onCLICompanionEvent === "function") {
+        cw.onCLICompanionEvent(type, payload);
+      }
+    } catch (e) {}
+  }
+
+  function isAnySessionRunning(itemKey) {
+    const prefix = `sb:${itemKey}:`;
+    for (const k of state.activeRuns.keys()) {
+      if (k === `sb:${itemKey}` || k.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  function pushBgStatusToPanel(parentItem, statusText) {
+    if (!parentItem || !state.activeAgentItem || state.activeAgentItem.key !== parentItem.key) return;
+    if (isAnySessionRunning(parentItem.key)) return;
+    pushAgentPanelUpdate(parentItem, null, { statusText });
+  }
+
+  async function ensureParseJob(parent, attachment, { force = false, extractImages = undefined } = {}) {
+    if (!parent || !attachment) return null;
+    const itemKey = parent.key;
+    if (!force && state.parseJobs.has(itemKey)) {
+      return state.parseJobs.get(itemKey);
+    }
+    const prefs = Object.assign({}, Prefs.getAll());
+    if (extractImages !== undefined) prefs.extractImages = Boolean(extractImages);
+    const mode = prefs.pdfParser || "mineru";
+    const hasMineruKey = Boolean(String(prefs.mineruApiToken || "").trim());
+
+    if (!force) {
+      const cached = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+      if (cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
+        const repaired = await maybeRepairCachedDoc(parent, itemKey, cached);
+        cacheDocAndIndex(itemKey, repaired);
+        if (repaired !== cached || (Exporter && typeof Exporter.hasFulltextNote === "function" && !Exporter.hasFulltextNote(parent))) {
+          syncFulltextNoteIfEnabled(parent, itemKey, repaired).catch(() => {});
+        }
+        if (Prefs.get("autoCleanMarkdown") !== false && !((repaired.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
+          runAiCleanInBackground(parent, itemKey, repaired).catch(() => {});
+        }
+        return repaired;
+      }
+      if (cached && mode === "mineru" && hasMineruKey) {
+        state.docMemory.delete(itemKey);
+      }
+    }
+
+    if (typeof attachment.getFilePathAsync !== "function") {
+      return null;
+    }
+
+    const job = (async () => {
+      emitToTab(itemKey, "status", { text: "正在后台解析 PDF 为 Markdown…" });
+      pushBgStatusToPanel(parent, "后台解析 PDF…");
+      try {
+        const parsed = await PdfParser.parseAttachment(attachment, itemKey, prefs, {
+          force,
+          publicationTitle: getPublicationTitle(parent),
+          onStatus: (text) => {
+            emitToTab(itemKey, "status", { text });
+            pushBgStatusToPanel(parent, text);
+          },
+        });
+        if (parsed && Array.isArray(parsed.blocks)) {
+          const finalDoc = await maybeRepairCachedDoc(parent, itemKey, parsed);
+          const citeIndex = cacheDocAndIndex(itemKey, finalDoc);
+          emitToTab(itemKey, "doc-ready", finalDoc);
+          syncFulltextNoteIfEnabled(parent, itemKey, finalDoc).catch(() => {});
+          if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
+            const patch = { citeIndex };
+            if (!isAnySessionRunning(itemKey)) {
+              patch.statusText = "已就绪";
+            }
+            pushAgentPanelUpdate(parent, null, patch);
+          }
+          if (Prefs.get("autoCleanMarkdown") !== false && !((finalDoc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
+            runAiCleanInBackground(parent, itemKey, finalDoc).catch(() => {});
+          }
+          return finalDoc;
+        }
+        return parsed;
+      } catch (e) {
+        pushBgStatusToPanel(parent, `解析失败：${e.message || e}`);
+        throw e;
+      } finally {
+        if (state.parseJobs.get(itemKey) === job) {
+          state.parseJobs.delete(itemKey);
+        }
+      }
+    })();
+
+    state.parseJobs.set(itemKey, job);
+    return job;
+  }
+
+  async function ensureTranslateJob(parent, doc, { force = false, background = false } = {}) {
+    if (!parent || !doc || !Array.isArray(doc.blocks)) return null;
+    const itemKey = parent.key;
+    if (!force && state.translateJobs.has(itemKey)) {
+      return state.translateJobs.get(itemKey);
+    }
+    if (background && state.pausedTranslateKeys.has(itemKey)) {
+      return null;
+    }
+    if (force) {
+      state.pausedTranslateKeys.delete(itemKey);
+      abortRun(`tr:${itemKey}`);
+    } else if (state.pausedTranslateKeys.has(itemKey) && !background) {
+      state.pausedTranslateKeys.delete(itemKey);
+    }
+
+    const prefs = Prefs.getAll();
+    if (
+      typeof Chunker.isChineseText === "function" &&
+      typeof Chunker.isTargetChinese === "function" &&
+      Chunker.isChineseText(doc.blocks) &&
+      Chunker.isTargetChinese(prefs.targetLang)
+    ) {
+      pushBgStatusToPanel(parent, "已就绪");
+      return { translations: {}, done: 0, total: 0, skippedChinese: true };
+    }
+    const existing = (await Cache.readJSON(itemKey, "translations.json", {})) || {};
+    const translatable = doc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
+    const missing = force
+      ? translatable.length
+      : translatable.filter((b) => !existing[b.id] || !String(existing[b.id]).trim()).length;
+
+    if (!force && missing === 0) {
+      return { translations: existing, done: translatable.length, total: translatable.length };
+    }
+
+    const runKey = `tr:${itemKey}`;
+    abortRun(runKey);
+    const ctrl = new global.AbortController();
+    state.activeRuns.set(runKey, ctrl);
+
+    const job = (async () => {
+      let cachedTranslations = Object.assign({}, existing);
+      let cachedGlossary = (await Cache.readJSON(itemKey, "glossary.json", [])) || [];
+      try {
+        if (prefs.translateGlossaryFirst && (!cachedGlossary || !cachedGlossary.length)) {
+          emitToTab(itemKey, "status", { text: "正在提取专业术语表以确保全篇译法统一…" });
+          pushBgStatusToPanel(parent, "后台提取术语表…");
+          try {
+            const g = await Chunker.extractGlossary({
+              blocks: doc.blocks,
+              runner: Runner,
+              prefs,
+              signal: ctrl.signal,
+            });
+            if (g.length) {
+              cachedGlossary = g;
+              await Cache.writeJSON(itemKey, "glossary.json", g);
+              emitToTab(itemKey, "glossary", g);
+            }
+          } catch (e) {
+            if (e && e.name === "AbortError") throw e;
+          }
+        }
+
+        const res = await Chunker.translateAll({
+          blocks: doc.blocks,
+          existingTranslations: cachedTranslations,
+          glossary: cachedGlossary,
+          runner: Runner,
+          prefs,
+          signal: ctrl.signal,
+          force,
+          onProgress: (info) => {
+            state.translateProgress.set(itemKey, info);
+            emitToTab(itemKey, "translate-progress", info);
+            if (info && info.total > 0) {
+              if (info.phase === "done") {
+                pushBgStatusToPanel(parent, "已就绪");
+              } else {
+                pushBgStatusToPanel(parent, `后台翻译 ${info.done}/${info.total} 段…`);
+              }
+            }
+          },
+          onUpdate: async (allTranslations, chunkDelta) => {
+            cachedTranslations = Object.assign({}, allTranslations);
+            await Cache.writeJSON(itemKey, "translations.json", cachedTranslations);
+            emitToTab(itemKey, "translate-update", chunkDelta);
+          },
+        });
+        cachedTranslations = res.translations;
+        if (prefs.autoSaveTranslationToItem !== false && res.done > 0) {
+          try {
+            const savedAtt = await Exporter.upsertBilingualMarkdown(
+              parent,
+              doc,
+              cachedTranslations,
+              cachedGlossary,
+            );
+            await syncFulltextNoteIfEnabled(parent, itemKey, doc, cachedTranslations, cachedGlossary);
+            if (savedAtt) {
+              if (!background) notify("Agent-Zotero", "译文已存至条目下，Zotero-Agent 可直接读取");
+            }
+          } catch (e) {
+            global.Zotero.logError(e);
+          }
+        }
+        emitToTab(itemKey, "translate-done", res);
+        pushBgStatusToPanel(parent, "已就绪");
+        return res;
+      } catch (e) {
+        if (e && e.name === "AbortError") {
+          emitToTab(itemKey, "translate-aborted", {});
+          pushBgStatusToPanel(parent, "已暂停翻译");
+          if (background) return null;
+          throw e;
+        }
+        emitToTab(itemKey, "translate-error", { message: e && e.message ? e.message : String(e) });
+        pushBgStatusToPanel(parent, "后台翻译失败");
+        try { global.Zotero.logError(e); } catch (_) {}
+        if (background) return null;
+        throw e;
+      } finally {
+        if (state.activeRuns.get(runKey) === ctrl) {
+          state.activeRuns.delete(runKey);
+        }
+        if (state.translateJobs.get(itemKey) === job) {
+          state.translateJobs.delete(itemKey);
+        }
+      }
+    })();
+
+    state.translateJobs.set(itemKey, job);
+    return job;
+  }
+
+  function ensurePreparedInBackground(parent, attachment) {
+    if (!isServiceEnabled() || !parent || !attachment) return;
+    if (typeof attachment.getFilePathAsync !== "function") return;
+    (async () => {
+      try {
+        const doc = await ensureParseJob(parent, attachment, { force: false });
+        if (doc && Array.isArray(doc.blocks) && doc.blocks.length) {
+          await ensureTranslateJob(parent, doc, { force: false, background: true });
+        }
+      } catch (e) {
+        try { global.Zotero.logError(e); } catch (_) {}
+      }
+    })();
+  }
+
+  function getZoteroDarkThemePref() {
+    try {
+      return String(global.Zotero.Prefs.get("extensions.zotero.reader.darkTheme", true) || "");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function resolveReadingTheme() {
+    const saved = String(Prefs.get("readerTheme") || "").trim();
+    if (["light", "sepia", "dark", "black"].includes(saved)) return saved;
+    if (getZoteroDarkThemePref() === "black") return "black";
+    return "light";
+  }
+
+  function getURI(kind, relPath) {
+    // Prefer direct rootURI (same pattern as Zotero-Agent); works even if chrome:// registration fails
+    if (state.rootURI) {
+      return `${state.rootURI}${kind}/${relPath}`;
+    }
+    if (kind === "content") return `chrome://agent-zotero/content/${relPath}`;
+    if (kind === "prefs") return `chrome://agent-zotero-prefs/content/${relPath}`;
+    if (kind === "icons") return `chrome://agent-zotero-icons/content/${relPath}`;
+    return `${kind}/${relPath}`;
+  }
+
+  function resolveRegularAndAttachment(item) {
+    if (!item) return { parent: null, attachment: null };
+    if (item.isAttachment && item.isAttachment()) {
+      let parent = null;
+      if (item.parentItemID) {
+        try {
+          parent = global.Zotero.Items.get(item.parentItemID);
+        } catch (e) {}
+      }
+      return { parent: parent || item, attachment: item };
+    }
+    if (item.isRegularItem && item.isRegularItem()) {
+      let best = null;
+      try {
+        const attIDs = item.getAttachments ? item.getAttachments() : [];
+        for (const id of attIDs) {
+          const att = global.Zotero.Items.get(id);
+          if (!att || !att.isAttachment()) continue;
+          const ct = att.attachmentContentType || "";
+          if (ct === "application/pdf" || /\.pdf$/i.test(att.attachmentFilename || "")) {
+            best = att;
+            break;
+          }
+          if (!best && att.isFileAttachment && att.isFileAttachment()) {
+            best = att;
+          }
+        }
+      } catch (e) {}
+      return { parent: item, attachment: best };
+    }
+    return { parent: item, attachment: null };
+  }
+
+  function getItemTitle(item) {
+    if (!item) return "未命名文献";
+    try {
+      return item.getField("title") || item.getDisplayTitle() || "未命名文献";
+    } catch (e) {
+      return "未命名文献";
+    }
+  }
+
+  function getItemMetaSummary(item) {
+    if (!item) return "";
+    const parts = [];
+    try {
+      const title = getItemTitle(item);
+      parts.push(`标题：${title}`);
+      const creators = item.getCreators ? item.getCreators() : [];
+      if (creators.length) {
+        const names = creators
+          .slice(0, 6)
+          .map((c) => [c.lastName, c.firstName].filter(Boolean).join(", ") || c.name || "")
+          .filter(Boolean);
+        if (names.length) parts.push(`作者：${names.join("; ")}`);
+      }
+      const date = item.getField ? item.getField("date") : "";
+      if (date) parts.push(`年份：${date}`);
+      const pub = item.getField ? item.getField("publicationTitle") : "";
+      if (pub) parts.push(`期刊/来源：${pub}`);
+      const abs = item.getField ? item.getField("abstractNote") : "";
+      if (abs) parts.push(`摘要：${abs.slice(0, 1200)}`);
+    } catch (e) {}
+    return parts.join("\n");
+  }
+
+  function buildPaperContext(item, doc, prefs, focusText = "", focusPage = null, focusBlockId = "") {
+    const sections = [];
+    const meta = getItemMetaSummary(item);
+    if (meta) sections.push(`【论文元信息】\n${meta}`);
+
+    if (focusText) {
+      const loc = focusBlockId ? ` [${focusBlockId}]` : "";
+      sections.push(`【当前关注段落/选中内容${loc}】\n${focusText.trim()}`);
+    }
+
+    if (prefs.includeFulltextContext !== false && doc && Array.isArray(doc.blocks) && doc.blocks.length) {
+      const rawMax = Number(prefs.maxContextChars);
+      // 0 (default) = unlimited full-text context
+      const unlimited = !Number.isFinite(rawMax) || rawMax <= 0;
+      let buf = "";
+      for (const b of doc.blocks) {
+        if (b.type === "figure") continue;
+        const line = `[${b.id}] ${b.text}\n`;
+        if (!unlimited && buf.length + line.length > rawMax) break;
+        buf += line;
+      }
+      if (buf.trim()) {
+        sections.push(`【论文正文${unlimited ? "全文" : "节选"}（含段落编号锚点）】\n${buf.trim()}`);
+      }
+    }
+    return sections.join("\n\n");
+  }
+
+  function extractQueryKeywords(text) {
+    const src = String(text || "").toLowerCase();
+    const tokens = new Set();
+    for (const m of src.matchAll(/[a-z][a-z0-9_-]{2,}/g)) {
+      if (!["the", "and", "for", "with", "that", "this", "from", "are", "was", "have", "what", "how", "why"].includes(m[0])) {
+        tokens.add(m[0]);
+      }
+    }
+    for (const m of src.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+      const seg = m[0];
+      if (seg.length <= 4) tokens.add(seg);
+      else {
+        for (let i = 0; i <= seg.length - 2; i += 2) {
+          tokens.add(seg.slice(i, i + 2));
+        }
+      }
+    }
+    return Array.from(tokens);
+  }
+
+  function getItemTagsSafe(item) {
+    try {
+      return (item.getTags ? item.getTags() : []).map((t) => t.tag || t).filter(Boolean);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function formatCompactItemLine(it) {
+    const title = getItemTitle(it);
+    let authors = "";
+    let year = "";
+    try {
+      const creators = it.getCreators ? it.getCreators() : [];
+      authors = creators
+        .slice(0, 2)
+        .map((c) => c.lastName || c.name || "")
+        .filter(Boolean)
+        .join(", ");
+      year = String(it.getField ? it.getField("date") : "").slice(0, 4);
+    } catch (e) {}
+    const tags = getItemTagsSafe(it).slice(0, 5).join(", ");
+    return `- ${title}${authors || year ? ` (${[authors, year].filter(Boolean).join(", ")})` : ""} [key:${it.key || ""}]${tags ? ` · 标签:${tags}` : ""}`;
+  }
+
+  async function resolveZoteroAgentMcpInfo() {
+    const status = getZoteroAgentStatus();
+    if (!status.installed || !status.enabled) return null;
+    try {
+      const mcp = global.Zotero.AgentMCP;
+      const baseUrl =
+        mcp && typeof mcp.baseUrl === "function"
+          ? mcp.baseUrl()
+          : "http://127.0.0.1:23119/zotero-agent-mcp";
+      let bridgePath = mcp && typeof mcp.bridgePath === "function" ? mcp.bridgePath() : "";
+      if (!bridgePath && global.Zotero.DataDirectory?.dir && global.PathUtils?.join) {
+        bridgePath = global.PathUtils.join(
+          global.Zotero.DataDirectory.dir,
+          "zotero-agent-mcp",
+          "zotero-agent-mcp.mjs",
+        );
+      }
+      if (!bridgePath || !global.IOUtils?.exists || !(await global.IOUtils.exists(bridgePath))) {
+        return null;
+      }
+      let nodePath = "";
+      if (mcp && typeof mcp.nodePath === "function") {
+        try { nodePath = await mcp.nodePath(); } catch (e) {}
+      }
+      if (!nodePath) {
+        nodePath = (await Runner.resolveExecutable("node")) || "node";
+      }
+      return { baseUrl, bridgePath, nodePath, version: status.version };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function ensureReadonlyMcpConfig() {
+    const info = await resolveZoteroAgentMcpInfo();
+    if (!info) return "";
+    try {
+      const tmpDir = global.PathUtils.join(Cache.getRootDir(), "_tmp");
+      await Cache.ensureDir(tmpDir);
+      const cfgPath = global.PathUtils.join(tmpDir, "zotero-agent-readonly.mcp.json");
+      const cfg = {
+        mcpServers: {
+          "zotero-agent": {
+            type: "stdio",
+            command: info.nodePath,
+            args: [info.bridgePath, "--tools=readonly"],
+            env: { ZOTERO_AGENT_URL: info.baseUrl },
+          },
+        },
+      };
+      await global.IOUtils.writeUTF8(cfgPath, JSON.stringify(cfg, null, 2));
+      return cfgPath;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function buildMcpLibraryDirective(parentItem, scope = "collection") {
+    const title = getItemTitle(parentItem);
+    const libID = parentItem.libraryID ?? 1;
+    const itemKey = parentItem.key || "";
+
+    if (scope === "collection") {
+      const colIDs = parentItem.getCollections ? parentItem.getCollections() : [];
+      const colLines = [];
+      for (const cid of colIDs) {
+        const col = global.Zotero.Collections?.get ? global.Zotero.Collections.get(cid) : null;
+        if (!col) continue;
+        let count = "";
+        try {
+          const ch = col.getChildItems ? col.getChildItems() : [];
+          count = `，约 ${ch.filter((it) => it && it.isRegularItem && it.isRegularItem()).length} 篇`;
+        } catch (e) {}
+        colLines.push(`- "${col.name || ""}" (collection: "${col.key || cid}"${count})`);
+      }
+      return [
+        "【跨文献检索范围：本分类（通过 zotero-agent MCP 只读按需回调）】",
+        `当前论文：《${title}》（itemKey: ${itemKey}，libraryID: ${libID}）`,
+        colLines.length
+          ? `所属分类：\n${colLines.join("\n")}`
+          : "所属分类：当前条目暂未归入具体分类，可先用 zotero_collections 确认。",
+        "不要假设你已看到本分类其他文献的内容；请直接调用 zotero-agent MCP 只读工具按需查询：",
+        "1. 列表/检索：zotero_search（优先传 scope=\"collection\", collection=\"<分类key>\", compact=true；也可按关键词 query 检索）；",
+        "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
+        "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
+        "4. 引用方式：引用当前论文段落附 [bXXXX]（跳转本文「全文」）；引用其他文献在句末直接附 [item:8位KEY]（例如 [item:ABCD1234]，点击直接打开该文献 PDF）。",
+        "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
+      ].join("\n");
+    }
+
+    return [
+      "【跨文献检索范围：全库（通过 zotero-agent MCP 只读按需回调）】",
+      `当前论文：《${title}》（itemKey: ${itemKey}，libraryID: ${libID}）`,
+      "不要假设你已看到全库其他文献的内容；请直接调用 zotero-agent MCP 只读工具按需查询：",
+      "1. 检索：zotero_search（传 scope=\"search\", query=\"<关键词>\", compact=true；可辅以 zotero_collections 浏览分类树）；",
+      "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
+      "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
+      "4. 引用方式：引用当前论文段落附 [bXXXX]（跳转本文「全文」）；引用其他文献在句末直接附 [item:8位KEY]（例如 [item:ABCD1234]，点击直接打开该文献 PDF）。",
+      "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
+    ].join("\n");
+  }
+
+  async function buildLibraryContext(parentItem, question = "", scope = "item") {
+    if (!parentItem || (scope !== "collection" && scope !== "library")) return "";
+    if (!global.Zotero?.Items) return "";
+
+    // Primary path: lightweight zotero-agent MCP callback directive (never blows up prompt length!)
+    const zamStatus = getZoteroAgentStatus();
+    if (zamStatus.installed && zamStatus.enabled) {
+      return buildMcpLibraryDirective(parentItem, scope);
+    }
+
+    // Fallback when Zotero-Agent MCP is not installed/enabled: strictly bounded metadata-only index
+    const MAX_FALLBACK_CHARS = 10000;
+    try {
+      const libID = parentItem.libraryID;
+      let candidates = [];
+      let scopeLabel = "";
+
+      if (scope === "collection") {
+        const colIDs = parentItem.getCollections ? parentItem.getCollections() : [];
+        if (!colIDs.length) return "";
+        const colNames = [];
+        const seen = new Set([parentItem.id]);
+        for (const cid of colIDs) {
+          const col = global.Zotero.Collections?.get ? global.Zotero.Collections.get(cid) : null;
+          if (!col) continue;
+          if (col.name) colNames.push(col.name);
+          const children = col.getChildItems ? col.getChildItems() : [];
+          for (const it of children) {
+            if (!it || seen.has(it.id) || (it.isRegularItem && !it.isRegularItem())) continue;
+            seen.add(it.id);
+            candidates.push(it);
+          }
+        }
+        scopeLabel = `同分类精简元数据（${colNames.join(" / ") || "当前分类"}，共 ${candidates.length} 篇）`;
+      } else {
+        const allItems = global.Zotero.Items.getAll
+          ? await global.Zotero.Items.getAll(libID, false, false)
+          : [];
+        candidates = (allItems || []).filter(
+          (it) => it && it.id !== parentItem.id && it.isRegularItem && it.isRegularItem() && !it.deleted,
+        );
+        scopeLabel = `全库相关精简元数据（库内共 ${candidates.length + 1} 篇）`;
+      }
+
+      if (!candidates.length) return "";
+
+      const keywords = extractQueryKeywords(`${question} ${getItemTitle(parentItem)} ${getItemTagsSafe(parentItem).join(" ")}`);
+      const myCols = new Set(parentItem.getCollections ? parentItem.getCollections() : []);
+
+      const scored = candidates.map((it) => {
+        let score = 0;
+        let hay = "";
+        try {
+          const creators = (it.getCreators ? it.getCreators() : [])
+            .map((c) => `${c.lastName || ""} ${c.firstName || ""} ${c.name || ""}`)
+            .join(" ");
+          hay = `${getItemTitle(it)} ${creators} ${it.getField("abstractNote") || ""} ${getItemTagsSafe(it).join(" ")}`.toLowerCase();
+        } catch (e) {}
+        for (const kw of keywords) {
+          if (hay.includes(kw)) score += kw.length >= 4 ? 3 : 1;
+        }
+        if (it.getCollections && myCols.size) {
+          for (const cid of it.getCollections()) {
+            if (myCols.has(cid)) {
+              score += 2;
+              break;
+            }
+          }
+        }
+        return { it, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+
+      const header = `【${scopeLabel} · zotero-agent MCP 未启用，仅附带受限题录（不含全文/长笔记）】`;
+      const lines = [header];
+      let used = header.length;
+      let included = 0;
+      for (const { it } of scored) {
+        const line = formatCompactItemLine(it);
+        if (used + line.length + 1 > MAX_FALLBACK_CHARS) break;
+        lines.push(line);
+        used += line.length + 1;
+        included++;
+      }
+      if (included < scored.length) {
+        lines.push(`…（已截断，其余 ${scored.length - included} 篇未列出；建议启用 Zotero-Agent 插件以通过 MCP 按需检索）`);
+      }
+      return lines.join("\n");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function getZoteroAgentStatus() {
+    try {
+      const mcp = global.Zotero && global.Zotero.AgentMCP;
+      if (!mcp) return { installed: false, enabled: false, version: "" };
+      const en = global.Zotero.Prefs.get("zotero-agent-mcp.enabled", true);
+      return {
+        installed: true,
+        enabled: en !== false,
+        version: String(mcp.version || ""),
+      };
+    } catch (e) {
+      return { installed: false, enabled: false, version: "" };
+    }
+  }
+
+  function isServiceEnabled() {
+    return Prefs.get("enabled") !== false;
+  }
+
+  function setServiceEnabled(flag) {
+    const enabled = Boolean(flag);
+    Prefs.set("enabled", enabled);
+    if (!enabled) {
+      for (const key of Array.from(state.activeRuns.keys())) abortRun(key);
+      for (const grp of state.injectedToolbarGroups) {
+        try { grp.remove(); } catch (e) {}
+      }
+      state.injectedToolbarGroups.clear();
+      try { closeAgentPanel(); } catch (e) {}
+    } else {
+      insertToolbarButtonsIntoExistingReaders();
+    }
+    return enabled;
+  }
+
+  function abortRun(key) {
+    const ctrl = state.activeRuns.get(key);
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch (e) {}
+      state.activeRuns.delete(key);
+    }
+  }
+
+  function makeSessionId() {
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function deriveSessionTitle(text, fallback = "新对话") {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!clean) return fallback;
+    return clean.length > 12 ? clean.slice(0, 12) + "…" : clean;
+  }
+
+  async function loadSessions(itemKey) {
+    if (state.sessionsMemory.has(itemKey)) return state.sessionsMemory.get(itemKey);
+    const saved = await Cache.readJSON(itemKey, "chat-sessions.json", null);
+    if (saved && Array.isArray(saved.sessions) && saved.sessions.length) {
+      if (!saved.activeId || !saved.sessions.some((s) => s.id === saved.activeId)) {
+        saved.activeId = saved.sessions[0].id;
+      }
+      state.sessionsMemory.set(itemKey, saved);
+      return saved;
+    }
+    const legacy = await Cache.readJSON(itemKey, "chat.json", []);
+    const legacyMsgs = Array.isArray(legacy) ? legacy : [];
+    const firstUser = legacyMsgs.find((m) => m && m.role === "user" && m.text);
+    const firstSession = {
+      id: "s1",
+      title: firstUser ? deriveSessionTitle(firstUser.text) : "对话 1",
+      messages: legacyMsgs,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const data = { activeId: firstSession.id, sessions: [firstSession] };
+    state.sessionsMemory.set(itemKey, data);
+    return data;
+  }
+
+  async function saveSessions(itemKey, data) {
+    const trimmed = {
+      activeId: data.activeId,
+      sessions: (data.sessions || []).slice(0, 12).map((s) => ({
+        id: s.id,
+        title: s.title || "新对话",
+        messages: (s.messages || []).slice(-60),
+        createdAt: s.createdAt || Date.now(),
+        updatedAt: s.updatedAt || Date.now(),
+      })),
+    };
+    state.sessionsMemory.set(itemKey, data);
+    try {
+      await Cache.writeJSON(itemKey, "chat-sessions.json", trimmed);
+    } catch (e) {}
+  }
+
+  function buildSessionSummaries(itemKey, data) {
+    return (data.sessions || []).map((s) => ({
+      id: s.id,
+      title: s.title || "新对话",
+      streaming: state.activeRuns.has(`sb:${itemKey}:${s.id}`),
+      msgCount: Array.isArray(s.messages) ? s.messages.length : 0,
+    }));
+  }
+
+  async function getActiveSessionObj(itemKey) {
+    const data = await loadSessions(itemKey);
+    let sess = data.sessions.find((s) => s.id === data.activeId);
+    if (!sess) {
+      sess = {
+        id: makeSessionId(),
+        title: "新对话",
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      data.sessions.push(sess);
+      data.activeId = sess.id;
+    }
+    return { data, session: sess };
+  }
+
+  async function loadChat(itemKey) {
+    const { session } = await getActiveSessionObj(itemKey);
+    return session.messages;
+  }
+
+  async function saveChat(itemKey, messages, sessionId = "") {
+    const data = await loadSessions(itemKey);
+    const target = sessionId
+      ? data.sessions.find((s) => s.id === sessionId)
+      : data.sessions.find((s) => s.id === data.activeId);
+    if (target) {
+      target.messages = messages;
+      target.updatedAt = Date.now();
+    }
+    await saveSessions(itemKey, data);
+  }
+
+  async function openItemPDF(itemKey) {
+    const key = String(itemKey || "").trim().toUpperCase();
+    if (!key || !global.Zotero?.Items) return false;
+    try {
+      let target = null;
+      const curLib = state.activeAgentItem && state.activeAgentItem.libraryID;
+      if (curLib && typeof global.Zotero.Items.getByLibraryAndKey === "function") {
+        target = global.Zotero.Items.getByLibraryAndKey(curLib, key);
+      }
+      if (!target && global.Zotero.Libraries?.getAll && typeof global.Zotero.Items.getByLibraryAndKey === "function") {
+        for (const lib of global.Zotero.Libraries.getAll()) {
+          target = global.Zotero.Items.getByLibraryAndKey(lib.libraryID, key);
+          if (target) break;
+        }
+      }
+      if (!target && typeof global.Zotero.Items.getByLibraryAndKeyAsync === "function" && curLib) {
+        target = await global.Zotero.Items.getByLibraryAndKeyAsync(curLib, key);
+      }
+      if (!target) {
+        notify("Agent-Zotero", `未在库中找到文献 ${key}`, true);
+        return false;
+      }
+      const { parent, attachment } = resolveRegularAndAttachment(target);
+      if (attachment && global.Zotero.Reader?.open) {
+        await global.Zotero.Reader.open(attachment.id);
+        return true;
+      }
+      const pane = global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane();
+      if (pane && typeof pane.selectItem === "function" && parent) {
+        pane.selectItem(parent.id);
+      }
+      notify("Agent-Zotero", `「${getItemTitle(parent || target)}」暂无 PDF 附件，已在主界面定位条目。`);
+      return false;
+    } catch (e) {
+      notify("Agent-Zotero", `无法打开文献 ${key}：${e.message || e}`, true);
+      return false;
+    }
+  }
+
+  function injectStylesheet(doc, id, href) {
+    if (!doc || !doc.documentElement) return;
+    if (doc.getElementById(id)) return;
+    const link = doc.createElementNS("http://www.w3.org/1999/xhtml", "link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.type = "text/css";
+    link.href = href;
+    const head = doc.head || doc.querySelector("head") || doc.documentElement;
+    head.appendChild(link);
+  }
+
+  function injectPopupStyles(doc) {
+    if (!doc || !doc.documentElement) return;
+    const id = "agent-zotero-popup-css";
+    const css = global.POPUP_CSS_SRC || "";
+    const existing = doc.getElementById(id);
+    if (css) {
+      if (existing && String(existing.tagName || "").toLowerCase() === "style") {
+        // Always refresh inline CSS on hot-reload so old plugin styles never stick around
+        existing.textContent = css;
+        return;
+      }
+      if (existing) existing.remove();
+      const style = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+      style.id = id;
+      style.textContent = css;
+      const head = doc.head || doc.querySelector("head") || doc.documentElement;
+      head.appendChild(style);
+      return;
+    }
+    if (existing) return;
+    const href = state.chromeReady
+      ? "chrome://agent-zotero/content/pdf-selection-popup.css"
+      : getURI("content", "pdf-selection-popup.css");
+    injectStylesheet(doc, id, href);
+  }
+
+  function isReaderDocDark(doc) {
+    try {
+      const root = doc && doc.documentElement;
+      const scheme = root ? root.getAttribute("data-color-scheme") : "";
+      if (scheme === "dark") return true;
+      if (scheme === "light") return false;
+      const win = doc && doc.defaultView;
+      // Measure actual toolbar / root computed background luminance first so OS dark mode
+      // never flips a white Zotero reader toolbar into white-on-white text.
+      if (win && typeof win.getComputedStyle === "function") {
+        const probe = doc.querySelector(".toolbar") || doc.body || root;
+        let node = probe;
+        while (node && node.nodeType === 1) {
+          const bg = win.getComputedStyle(node).backgroundColor || "";
+          const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/);
+          if (m && (m[4] === undefined || Number(m[4]) > 0.2)) {
+            const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+            return lum < 128;
+          }
+          node = node.parentElement;
+        }
+      }
+      if (win && typeof win.matchMedia === "function" && win.matchMedia("(prefers-color-scheme: dark)").matches) {
+        return true;
+      }
+      const prefTheme = getZoteroDarkThemePref();
+      if (prefTheme === "black" || prefTheme === "dark") return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function syncDarkAttr(doc, el) {
+    if (!doc || !el) return;
+    const apply = () => {
+      try {
+        el.setAttribute("data-az-dark", isReaderDocDark(doc) ? "1" : "0");
+      } catch (e) {}
+    };
+    apply();
+    try {
+      const root = doc.documentElement;
+      if (!root || el.dataset.azObs) return;
+      const win = doc.defaultView;
+      const MO = (win && win.MutationObserver) || global.MutationObserver;
+      if (!MO) return;
+      el.dataset.azObs = "1";
+      const obs = new MO(apply);
+      obs.observe(root, { attributes: true, attributeFilter: ["data-color-scheme", "class", "data-theme"] });
+    } catch (e) {}
+  }
+
+  function removeElementById(doc, id) {
+    try {
+      const el = doc && doc.getElementById(id);
+      if (el) el.remove();
+    } catch (e) {}
+  }
+
+  function notify(title, message, isError = false) {
+    try {
+      const win = global.Zotero.getMainWindow();
+      if (global.Zotero.ProgressWindow) {
+        const pw = new global.Zotero.ProgressWindow({ window: win });
+        pw.changeHeadline(title);
+        const icon = isError
+          ? "chrome://zotero/skin/cross.png"
+          : getURI("icons", "icon-16.svg");
+        pw.addDescription(message);
+        pw.show();
+        pw.startCloseTimer(isError ? 5000 : 2800);
+        return;
+      }
+    } catch (e) {}
+  }
+
+  /* ================= Sidebar (ItemPaneManager Section) ================= */
+
+  function createEl(doc, tag, className, text) {
+    const el = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function bindPageRefClicks(container, attachmentItem) {
+    if (!container || !attachmentItem) return;
+    container.querySelectorAll(".cc-page-ref").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const page = parseInt(btn.dataset.page, 10);
+        if (page > 0) jumpToPDF(attachmentItem, page);
+      });
+    });
+  }
+
+  async function jumpToPDF(attachmentItem, pageNum) {
+    if (!attachmentItem) return;
+    try {
+      await global.Zotero.Reader.open(attachmentItem.id, {
+        pageIndex: Math.max(0, Number(pageNum) - 1),
+      });
+    } catch (e) {
+      global.Zotero.logError(e);
+      notify("CLI 伴读", `无法跳转到第 ${pageNum} 页：${e.message || e}`, true);
+    }
+  }
+
+  function renderSidebarMessages(ui) {
+    const { doc, msgList, messages, attachment } = ui;
+    msgList.textContent = "";
+    if (!messages || !messages.length) {
+      const empty = createEl(
+        doc,
+        "div",
+        "cc-sb-empty",
+        "选中 PDF 文字点「AZ 解释 / 翻译」，或在下方直接提问。也可以一键打开「全文」进入上下 / 左右双语对照阅读。",
+      );
+      msgList.appendChild(empty);
+      return;
+    }
+
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      const card = createEl(doc, "div", `cc-sb-msg cc-sb-msg-${m.role}`);
+      const meta = createEl(doc, "div", "cc-sb-msg-meta");
+      const roleLabel =
+        m.role === "user"
+          ? "你"
+          : `CLI (${m.backend || Prefs.get("cliBackend")})`;
+      meta.appendChild(createEl(doc, "span", "cc-sb-role", roleLabel));
+      if (m.page) {
+        const pb = createEl(doc, "button", "cc-page-ref", `p.${m.page}`);
+        pb.type = "button";
+        pb.dataset.page = String(m.page);
+        meta.appendChild(pb);
+      }
+      if (m.role === "assistant" && m.text && !m.streaming) {
+        const saveBtn = createEl(doc, "button", "cc-sb-mini-btn", "存为笔记");
+        saveBtn.type = "button";
+        saveBtn.addEventListener("click", async () => {
+          try {
+            const title = `CLI 伴读 — ${m.page ? `p.${m.page} ` : ""}${m.titleHint || getItemTitle(ui.parent).slice(0, 24)}`;
+            const body = m.quote ? `> ${m.quote.replace(/\n/g, "\n> ")}\n\n${m.text}` : m.text;
+            await Exporter.saveChildNote(ui.parent, title, body);
+            saveBtn.textContent = "已保存";
+            saveBtn.disabled = true;
+            notify("CLI 伴读", "已保存为 Zotero 子笔记");
+          } catch (e) {
+            notify("CLI 伴读", `保存失败：${e.message || e}`, true);
+          }
+        });
+        meta.appendChild(saveBtn);
+      }
+      card.appendChild(meta);
+
+      if (m.quote) {
+        const q = createEl(doc, "div", "cc-sb-quote", m.quote.slice(0, 220) + (m.quote.length > 220 ? "…" : ""));
+        card.appendChild(q);
+      }
+
+      const content = createEl(doc, "div", "cc-sb-content");
+      if (m.role === "assistant") {
+        // Safe HTML produced by our escaping Markdown renderer
+        content.innerHTML = m.text
+          ? MD.renderMarkdown(m.text)
+          : `<span class="cc-sb-thinking">${MD.escapeHtml(m.statusText || "正在调用 CLI 思考中…")}</span>`;
+      } else if (m.displayLabel && m.isBuiltinPrompt) {
+        content.textContent = m.displayLabel;
+      } else {
+        content.textContent = m.text;
+      }
+      if (m.error) {
+        content.appendChild(createEl(doc, "div", "cc-sb-error", m.error));
+      }
+      card.appendChild(content);
+      msgList.appendChild(card);
+    }
+
+    bindPageRefClicks(msgList, attachment);
+    msgList.scrollTop = msgList.scrollHeight;
+  }
+
+  async function askInSidebar(item, { question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, isSummary = false, sessionId = "" }) {
+    if (!isServiceEnabled()) {
+      notify("Agent-Zotero", "服务已停用，请在设置中启用。", true);
+      return;
+    }
+    const { parent, attachment } = resolveRegularAndAttachment(item);
+    if (!parent) return;
+
+    const itemKey = parent.key;
+    const getUI = () => state.sidebarInstances.get(itemKey);
+
+    const { data: sessionData, session } = await (async () => {
+      const d = await loadSessions(itemKey);
+      let s = sessionId ? d.sessions.find((x) => x.id === sessionId) : d.sessions.find((x) => x.id === d.activeId);
+      if (!s) {
+        return await getActiveSessionObj(itemKey);
+      }
+      return { data: d, session: s };
+    })();
+
+    const messages = session.messages;
+    const runKey = `sb:${itemKey}:${session.id}`;
+
+    // Ignore accidental rapid double-clicks on the exact same selection + prompt while already streaming
+    const prev = messages[messages.length - 1];
+    if (
+      state.activeRuns.has(runKey) &&
+      prev &&
+      prev.streaming &&
+      prev.quote === quote &&
+      Date.now() - (prev.ts || 0) < 1200 &&
+      messages[messages.length - 2]?.text === question
+    ) {
+      return;
+    }
+
+    abortRun(runKey);
+
+    if (!messages.length || session.title === "新对话" || /^对话 \d+$/.test(session.title)) {
+      session.title = deriveSessionTitle(titleHint || question, session.title || "新对话");
+    }
+    session.updatedAt = Date.now();
+
+    const prefs = Prefs.getAll();
+    const activeBackend = prefs.cliBackend || "claude";
+    const activeModel = getEffectiveModel(prefs, activeBackend);
+    const activeThinking = getEffectiveThinking(prefs, activeBackend);
+    const userMsg = {
+      role: "user",
+      text: question,
+      displayLabel: displayLabel || (isSummary ? "全文导读" : ""),
+      isBuiltinPrompt: Boolean(isBuiltinPrompt || isSummary),
+      quote,
+      page,
+      blockId: blockId || "",
+      ts: Date.now(),
+    };
+    const asstMsg = {
+      role: "assistant",
+      text: "",
+      quote,
+      page,
+      blockId: blockId || "",
+      titleHint: titleHint || (isSummary ? "全文导读" : ""),
+      backend: activeBackend,
+      model: activeModel,
+      streaming: true,
+      statusText: `正在连接 ${activeBackend}…`,
+      error: "",
+      ts: Date.now(),
+    };
+    messages.push(userMsg, asstMsg);
+    state.activeAgentItem = parent;
+    const isActiveTab = () => sessionData.activeId === session.id;
+    const initialUI = getUI();
+    if (initialUI && isActiveTab()) {
+      initialUI.messages = messages;
+      initialUI.setStreaming(true);
+      initialUI.setStatus(asstMsg.statusText);
+      renderSidebarMessages(initialUI);
+    }
+    const initialCiteIndex = await getCiteIndex(itemKey);
+
+    const ctrl = new global.AbortController();
+    state.activeRuns.set(runKey, ctrl);
+    pushAgentPanelUpdate(parent, isActiveTab() ? messages : null, {
+      streaming: isActiveTab() ? true : undefined,
+      statusText: isActiveTab() ? asstMsg.statusText : undefined,
+      citeIndex: initialCiteIndex,
+      sessions: buildSessionSummaries(itemKey, sessionData),
+      activeSessionId: sessionData.activeId,
+    });
+
+    try {
+      let parsedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+      if (parsedDoc && Array.isArray(parsedDoc.blocks)) {
+        parsedDoc = await maybeRepairCachedDoc(parent, itemKey, parsedDoc);
+        cacheDocAndIndex(itemKey, parsedDoc);
+      }
+      if (!parsedDoc && attachment && (isSummary || prefs.includeFulltextContext !== false)) {
+        try {
+          parsedDoc = await ensureParseJob(parent, attachment, { force: false });
+        } catch (e) {
+          parsedDoc = null;
+        }
+      }
+      // Ensure background translation runs automatically alongside companion reading
+      if (parsedDoc && attachment) {
+        ensureTranslateJob(parent, parsedDoc, { force: false, background: true }).catch(() => {});
+      }
+      const citeIndex = parsedDoc ? cacheDocAndIndex(itemKey, parsedDoc) : initialCiteIndex;
+
+      let context = buildPaperContext(parent, parsedDoc, prefs, quote, page, blockId);
+      const libScope = prefs.libraryScope || "item";
+      let enableMcp = false;
+      let mcpConfigPath = "";
+      if (libScope === "collection" || libScope === "library") {
+        mcpConfigPath = await ensureReadonlyMcpConfig();
+        enableMcp = Boolean(mcpConfigPath);
+        const libCtx = await buildLibraryContext(parent, question, libScope);
+        if (libCtx) context += `\n\n${libCtx}`;
+      }
+      const historyLines = messages
+        .slice(0, -2)
+        .slice(-6)
+        .filter((m) => m.text && !m.error)
+        .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.text.slice(0, 800)}`);
+      const historyText = historyLines.length ? `【近期对话】\n${historyLines.join("\n")}\n\n` : "";
+      const fullPrompt = `${context}\n\n${historyText}${CITATION_CONTRACT}\n\n【当前问题】\n${question}`;
+
+      let lastPushTs = 0;
+      let pushTimer = null;
+      let hadFirstText = false;
+      const clearPushTimer = () => {
+        if (pushTimer) {
+          global.clearTimeout(pushTimer);
+          pushTimer = null;
+        }
+      };
+      const schedulePanelPush = (statusText, immediate = false) => {
+        if (!isActiveTab()) return;
+        const now = Date.now();
+        if (immediate || now - lastPushTs >= 48) {
+          clearPushTimer();
+          lastPushTs = now;
+          pushAgentPanelUpdate(parent, messages, {
+            streaming: true,
+            statusText,
+            citeIndex,
+            sessions: buildSessionSummaries(itemKey, sessionData),
+          });
+          return;
+        }
+        if (!pushTimer) {
+          pushTimer = global.setTimeout(() => {
+            pushTimer = null;
+            if (!isActiveTab()) return;
+            lastPushTs = Date.now();
+            pushAgentPanelUpdate(parent, messages, {
+              streaming: true,
+              statusText,
+              citeIndex,
+              sessions: buildSessionSummaries(itemKey, sessionData),
+            });
+          }, 48 - (now - lastPushTs));
+        }
+      };
+
+      const res = await Runner.run({
+        prompt: fullPrompt,
+        systemPrompt: prefs.explainSystemPrompt,
+        prefs,
+        modelOverride: activeModel,
+        thinkingOverride: activeThinking,
+        signal: ctrl.signal,
+        enableMcp,
+        mcpConfigPath,
+        onStatus: (status) => {
+          asstMsg.statusText = status;
+          const curUI = getUI();
+          if (curUI && isActiveTab()) {
+            curUI.setStatus(status);
+            if (!asstMsg.text) renderSidebarMessages(curUI);
+          }
+          schedulePanelPush(status, true);
+        },
+        onDelta: (_delta, full) => {
+          asstMsg.text = full;
+          const curUI = getUI();
+          if (curUI && isActiveTab()) {
+            curUI.setStatus("CLI 流式输出中…");
+            renderSidebarMessages(curUI);
+          }
+          const isFirst = !hadFirstText && Boolean(full);
+          if (isFirst) hadFirstText = true;
+          schedulePanelPush("输出中…", isFirst);
+        },
+      });
+      clearPushTimer();
+      asstMsg.text = res.text;
+      asstMsg.streaming = false;
+      asstMsg.statusText = "";
+      await saveChat(itemKey, messages, session.id);
+    } catch (err) {
+      asstMsg.streaming = false;
+      asstMsg.statusText = "";
+      if (err && err.name === "AbortError") {
+        asstMsg.error = "已停止生成。";
+      } else {
+        asstMsg.error = err && err.message ? err.message : String(err);
+      }
+      await saveChat(itemKey, messages, session.id);
+    } finally {
+      if (state.activeRuns.get(runKey) === ctrl) {
+        state.activeRuns.delete(runKey);
+      }
+      const curUI = getUI();
+      const stillRunning = state.activeRuns.has(runKey);
+      if (curUI && isActiveTab()) {
+        curUI.setStreaming(stillRunning);
+        renderSidebarMessages(curUI);
+      }
+      pushAgentPanelUpdate(parent, isActiveTab() ? messages : null, {
+        streaming: isActiveTab() ? stillRunning : undefined,
+        statusText: isActiveTab() ? (stillRunning ? "输出中…" : "已就绪") : undefined,
+        sessions: buildSessionSummaries(itemKey, sessionData),
+        activeSessionId: sessionData.activeId,
+      });
+    }
+  }
+
+  const AZ_ICON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="15" height="15" class="az-inline-icon" aria-hidden="true">' +
+    '<rect x="4" y="4" width="88" height="88" rx="19" fill="none" stroke="currentColor" stroke-width="8"/>' +
+    '<g fill="currentColor">' +
+    '<polygon points="22.5,70 43.2,23 52.8,23 33.8,70"/>' +
+    '<polygon points="43.2,23 52.8,23 73.5,70 62.2,70"/>' +
+    '<polygon points="32,49.5 64,49.5 66.5,58.5 29.5,58.5"/>' +
+    '</g></svg>';
+
+  const AZ_CHAT_ICON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" class="az-inline-icon" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H6.5L3.5 13.5V11H4A1.5 1.5 0 0 1 2.5 9.5Z"/>' +
+    '<path d="M5.5 6.2h5M5.5 8.5h3"/>' +
+    '</svg>';
+
+  function createIconSpan(doc, className = "az-btn-icon", svg = AZ_ICON_SVG) {
+    const span = doc.createElementNS("http://www.w3.org/1999/xhtml", "span");
+    span.className = className;
+    span.innerHTML = svg;
+    return span;
+  }
+
+  /* ================= Independent Full-Height Agent Sidebar ================= */
+
+  function pushAgentPanelUpdate(parentItem, messages, extra = {}) {
+    try {
+      if (state.activeAgentItem && parentItem && state.activeAgentItem.key !== parentItem.key) return;
+      const payload = Object.assign(
+        {
+          theme: resolveReadingTheme(),
+          backend: Prefs.get("cliBackend") || "claude",
+          customTemplate: Prefs.get("customTemplate") || "",
+          libraryScope: Prefs.get("libraryScope") || "item",
+          fontSize: Number(Prefs.get("defaultFontSize")) || 24,
+          lineHeight: Number(Prefs.get("readerLineHeight")) || 1.8,
+          font: Prefs.get("readerFont") || "serif",
+        },
+        extra,
+      );
+      if (parentItem) {
+        payload.itemKey = parentItem.key;
+        payload.title = getItemTitle(parentItem);
+      }
+      if (Array.isArray(messages)) {
+        payload.messages = messages;
+      }
+      if (typeof state.agentPanelListener === "function") {
+        state.agentPanelListener(payload);
+        return;
+      }
+      const iframe = state.agentPanelIframe;
+      if (!iframe || !iframe.contentWindow) return;
+      const cw = iframe.contentWindow.wrappedJSObject || iframe.contentWindow;
+      if (typeof cw.onAgentZoteroPanelUpdate === "function") {
+        cw.onAgentZoteroPanelUpdate(payload);
+      }
+    } catch (e) {}
+  }
+
+  function createAgentPanelBridge(win) {
+    return {
+      setEventListener(fn) {
+        state.agentPanelListener = typeof fn === "function" ? fn : null;
+      },
+      async ask(question, opts = {}) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) {
+          notify("Agent-Zotero", "请先打开或选中一篇文献。", true);
+          return;
+        }
+        state.activeAgentItem = item;
+        await askInSidebar(item, {
+          question,
+          quote: opts.quote || "",
+          page: opts.page || null,
+          blockId: opts.blockId || "",
+          titleHint: opts.titleHint || "",
+          displayLabel: opts.displayLabel || "",
+          isBuiltinPrompt: Boolean(opts.isBuiltinPrompt),
+        });
+      },
+      async summarize() {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        state.activeAgentItem = item;
+        await askInSidebar(item, {
+          question: getEffectiveSummaryPrompt(),
+          isSummary: true,
+          titleHint: "全文导读",
+          displayLabel: "全文导读",
+          isBuiltinPrompt: true,
+        });
+      },
+      async stop() {
+        if (!state.activeAgentItem) return;
+        const k = state.activeAgentItem.key;
+        const { session } = await getActiveSessionObj(k);
+        abortRun(`sb:${k}:${session.id}`);
+      },
+      async clearChat() {
+        if (!state.activeAgentItem) return;
+        const k = state.activeAgentItem.key;
+        const { data, session } = await getActiveSessionObj(k);
+        abortRun(`sb:${k}:${session.id}`);
+        session.messages = [];
+        session.title = "新对话";
+        session.updatedAt = Date.now();
+        await saveSessions(k, data);
+        pushAgentPanelUpdate(state.activeAgentItem, [], {
+          streaming: false,
+          statusText: "已清空",
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+      },
+      async createSession() {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        const k = item.key;
+        const data = await loadSessions(k);
+        const sess = {
+          id: makeSessionId(),
+          title: "新对话",
+          messages: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        data.sessions.push(sess);
+        data.activeId = sess.id;
+        await saveSessions(k, data);
+        pushAgentPanelUpdate(item, [], {
+          streaming: false,
+          statusText: "已就绪",
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+      },
+      async switchSession(sessionId) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        const k = item.key;
+        const data = await loadSessions(k);
+        const target = data.sessions.find((s) => s.id === sessionId);
+        if (!target) return;
+        data.activeId = target.id;
+        await saveSessions(k, data);
+        const running = state.activeRuns.has(`sb:${k}:${target.id}`);
+        pushAgentPanelUpdate(item, target.messages || [], {
+          streaming: running,
+          statusText: running ? "输出中…" : "已就绪",
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+      },
+      async closeSession(sessionId) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        const k = item.key;
+        const data = await loadSessions(k);
+        abortRun(`sb:${k}:${sessionId}`);
+        if (data.sessions.length <= 1) {
+          data.sessions[0].messages = [];
+          data.sessions[0].title = "新对话";
+          data.activeId = data.sessions[0].id;
+        } else {
+          const idx = data.sessions.findIndex((s) => s.id === sessionId);
+          if (idx !== -1) data.sessions.splice(idx, 1);
+          if (!data.sessions.some((s) => s.id === data.activeId)) {
+            data.activeId = data.sessions[Math.max(0, idx - 1)].id;
+          }
+        }
+        await saveSessions(k, data);
+        const active = data.sessions.find((s) => s.id === data.activeId);
+        const running = active ? state.activeRuns.has(`sb:${k}:${active.id}`) : false;
+        pushAgentPanelUpdate(item, active ? active.messages || [] : [], {
+          streaming: running,
+          statusText: running ? "输出中…" : "已就绪",
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+      },
+      async listModels(backend) {
+        const prefs = Prefs.getAll();
+        const b = backend || prefs.cliBackend || "claude";
+        const models = await Runner.listModels(b, prefs);
+        return {
+          models,
+          thinkingOptions: Runner.getThinkingOptions(b),
+          selectedModel: getEffectiveModel(prefs, b),
+          selectedThinking: getEffectiveThinking(prefs, b),
+        };
+      },
+      setModelForBackend(backend, model) {
+        const b = backend || Prefs.get("cliBackend") || "claude";
+        setBackendMapValue("backendModelsJson", b, model);
+        if (b === Prefs.get("cliBackend")) Prefs.set("cliModel", String(model || "").trim());
+      },
+      setThinkingForBackend(backend, thinking) {
+        const b = backend || Prefs.get("cliBackend") || "claude";
+        setBackendMapValue("backendThinkingJson", b, thinking);
+      },
+      setBackend(val) {
+        Prefs.set("cliBackend", val);
+        for (const k of state.openTabs.keys()) {
+          emitToTab(k, "backend-changed", { backend: val });
+        }
+      },
+      setLibraryScope(val) {
+        const valid = ["item", "collection", "library"].includes(val) ? val : "item";
+        Prefs.set("libraryScope", valid);
+      },
+      openMarkdownReader() {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (item) openMarkdownReader(item);
+      },
+      async jumpToPDF(pageNum) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        const { attachment } = resolveRegularAndAttachment(item);
+        if (attachment) await jumpToPDF(attachment, pageNum);
+      },
+      async jumpToBlock(blockId, pageNum = null) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return;
+        await openMarkdownReader(item, {
+          focusBlockId: blockId || "",
+          page: pageNum || null,
+        });
+      },
+      async jumpToItem(targetItemKey) {
+        await openItemPDF(targetItemKey);
+      },
+      async saveNote(msg) {
+        const item = state.activeAgentItem;
+        if (!item || !msg || !msg.text) return;
+        const { parent } = resolveRegularAndAttachment(item);
+        if (!parent) return;
+        const citeIndex = await getCiteIndex(parent.key);
+        const title = `Agent-Zotero — ${msg.titleHint || getItemTitle(parent).slice(0, 24)}`;
+        const body = msg.quote ? `> ${msg.quote.replace(/\n/g, "\n> ")}\n\n${msg.text}` : msg.text;
+        await Exporter.saveChildNote(parent, title, body, { citeIndex });
+        notify("Agent-Zotero", "已保存为 Zotero 子笔记");
+      },
+      closePanel() {
+        closeAgentPanel(win);
+      },
+    };
+  }
+
+  function getActiveReaderOrSelectedItem(win) {
+    try {
+      const Zotero_Tabs = win && win.Zotero_Tabs;
+      if (Zotero_Tabs && Zotero_Tabs.selectedID && global.Zotero.Reader) {
+        const reader = global.Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
+        if (reader && reader.itemID) {
+          const it = global.Zotero.Items.get(reader.itemID);
+          if (it) return resolveRegularAndAttachment(it).parent;
+        }
+        const mappedKey = state.tabToItemKey.get(Zotero_Tabs.selectedID);
+        if (mappedKey) {
+          const entry = state.openTabs.get(mappedKey);
+          if (entry && entry.parent) return entry.parent;
+          if (state.activeAgentItem && state.activeAgentItem.key === mappedKey) {
+            return state.activeAgentItem;
+          }
+        }
+      }
+      const pane = global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane();
+      const items = pane && pane.getSelectedItems ? pane.getSelectedItems() : [];
+      if (items && items[0]) return resolveRegularAndAttachment(items[0]).parent;
+    } catch (e) {}
+    return null;
+  }
+
+  function ensureAgentPanel(win) {
+    const doc = win && win.document;
+    if (!doc) return null;
+    let panel = doc.getElementById("az-agent-panel");
+    if (panel) return panel;
+
+    const ctxBox = doc.getElementById("zotero-context-pane");
+    const hostParent = ctxBox && ctxBox.parentNode;
+    if (!hostParent) return null;
+
+    const splitter = doc.createXULElement("splitter");
+    splitter.id = "az-agent-splitter";
+    splitter.setAttribute("orient", "horizontal");
+    splitter.setAttribute("collapse", "after");
+    splitter.setAttribute("resizebefore", "closest");
+    splitter.setAttribute("resizeafter", "closest");
+    splitter.setAttribute("collapsed", "true");
+    splitter.style.cssText = "width:5px;min-width:5px;background:transparent;cursor:col-resize;border:0;";
+
+    panel = doc.createXULElement("vbox");
+    panel.id = "az-agent-panel";
+    panel.setAttribute("collapsed", "true");
+    const width = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
+    panel.setAttribute("width", String(width));
+    panel.style.cssText = `min-width:280px;max-width:960px;width:${width}px;overflow:hidden;`;
+
+    splitter.addEventListener("mouseup", () => {
+      try {
+        const w = panel.getBoundingClientRect().width;
+        if (w >= 280) Prefs.set("agentPanelWidth", Math.round(Math.min(960, w)));
+      } catch (e) {}
+    });
+
+    const iframe = doc.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+    iframe.id = "az-agent-iframe";
+    iframe.setAttribute("flex", "1");
+    iframe.style.cssText = "width:100%;height:100%;border:0;display:block;flex:1;min-height:0;";
+
+    const bridge = createAgentPanelBridge(win);
+    state.agentPanelBridge = bridge;
+    state.agentPanelIframe = iframe;
+    state.activeAgentWin = win;
+
+    const panelURL =
+      (state.chromeReady
+        ? "chrome://agent-zotero/content/agent.html"
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}`;
+    iframe.setAttribute("src", panelURL);
+    panel.appendChild(iframe);
+
+    hostParent.appendChild(splitter);
+    hostParent.appendChild(panel);
+    return panel;
+  }
+
+  async function openAgentPanel(item, ownerWin) {
+    const win = ownerWin || global.Zotero.getMainWindow();
+    if (!win) return;
+    const panel = ensureAgentPanel(win);
+    if (!panel) return;
+    const splitter = win.document.getElementById("az-agent-splitter");
+    panel.collapsed = false;
+    panel.removeAttribute("collapsed");
+    if (splitter) {
+      splitter.collapsed = false;
+      splitter.removeAttribute("collapsed");
+    }
+    const resolved = item ? resolveRegularAndAttachment(item).parent : getActiveReaderOrSelectedItem(win);
+    if (resolved) {
+      state.activeAgentItem = resolved;
+      const { attachment } = resolveRegularAndAttachment(item || resolved);
+      const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
+      const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
+      const citeIndex = await getCiteIndex(resolved.key);
+      pushAgentPanelUpdate(resolved, session.messages || [], {
+        citeIndex,
+        sessions: buildSessionSummaries(resolved.key, sessionData),
+        activeSessionId: sessionData.activeId,
+        streaming: running,
+        statusText: running ? "思考中…" : "已就绪",
+      });
+      // Kick off background PDF -> MD conversion & translation whenever companion reading is opened
+      if (attachment) ensurePreparedInBackground(resolved, attachment);
+    } else {
+      pushAgentPanelUpdate(null, [], { sessions: [], activeSessionId: "", streaming: false, statusText: "已就绪" });
+    }
+  }
+
+  function setAgentPanelWidth(px, ownerWin) {
+    const next = Math.round(Math.max(280, Math.min(960, Number(px) || 380)));
+    Prefs.set("agentPanelWidth", next);
+    try {
+      const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
+      const panel = win && win.document && win.document.getElementById("az-agent-panel");
+      if (panel) {
+        panel.setAttribute("width", String(next));
+        panel.style.width = `${next}px`;
+      }
+    } catch (e) {}
+    return next;
+  }
+
+  function closeAgentPanel(ownerWin) {
+    const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
+    if (!win || !win.document) return;
+    const panel = win.document.getElementById("az-agent-panel");
+    const splitter = win.document.getElementById("az-agent-splitter");
+    if (panel) panel.collapsed = true;
+    if (splitter) splitter.collapsed = true;
+  }
+
+  function renderSidebarSection({ doc, body, item }) {
+    injectStylesheet(doc, "agent-zotero-sidebar-css", getURI("content", "sidebar.css"));
+    const { parent, attachment } = resolveRegularAndAttachment(item);
+    body.textContent = "";
+    if (!parent) return;
+
+    const root = createEl(doc, "div", "az-launcher");
+    const desc = createEl(
+      doc,
+      "div",
+      "az-launcher-sub",
+      "使用独立全高伴读侧栏或沉浸式双语对照阅读页。",
+    );
+    root.appendChild(desc);
+
+    const row = createEl(doc, "div", "az-launcher-btns");
+    const openAgentBtn = createEl(doc, "button", "az-lbtn az-lbtn-primary");
+    openAgentBtn.type = "button";
+    openAgentBtn.appendChild(createIconSpan(doc, "az-btn-icon"));
+    openAgentBtn.appendChild(doc.createTextNode("独立伴读侧栏"));
+    openAgentBtn.addEventListener("click", () => openAgentPanel(parent));
+    row.appendChild(openAgentBtn);
+
+    const openMdBtn = createEl(doc, "button", "az-lbtn az-lbtn-alt", "全文");
+    openMdBtn.type = "button";
+    openMdBtn.disabled = !attachment;
+    openMdBtn.addEventListener("click", () => openMarkdownReader(parent));
+    row.appendChild(openMdBtn);
+
+    root.appendChild(row);
+    body.appendChild(root);
+  }
+
+  function registerItemPaneSection() {
+    if (!global.Zotero.ItemPaneManager || typeof global.Zotero.ItemPaneManager.registerSection !== "function") {
+      return;
+    }
+    try {
+      state.registeredPaneID = global.Zotero.ItemPaneManager.registerSection({
+        paneID: PANE_ID,
+        pluginID: state.id,
+        header: {
+          l10nID: "agent-zotero-pane-header",
+          icon: getURI("icons", "icon-16.svg"),
+        },
+        sidenav: {
+          l10nID: "agent-zotero-pane-sidenav",
+          icon: getURI("icons", "icon-20.svg"),
+        },
+        onItemChange: ({ item, setEnabled }) => {
+          setEnabled(Boolean(item && (item.isRegularItem() || item.isAttachment())));
+        },
+        onRender: (args) => renderSidebarSection(args),
+        onDestroy: ({ item }) => {
+          const { parent } = resolveRegularAndAttachment(item);
+          if (parent) state.sidebarInstances.delete(parent.key);
+        },
+      });
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+  }
+
+  /* ================= Reader Hooks (Popup, Toolbar, ContextMenu) ================= */
+
+  function getReaderItem(reader) {
+    try {
+      if (reader && reader.itemID) return global.Zotero.Items.get(reader.itemID);
+    } catch (e) {}
+    return null;
+  }
+
+  async function openRightCompanionPane(reader) {
+    const win = (reader && reader._window) || global.Zotero.getMainWindow();
+    const item = reader ? getReaderItem(reader) : null;
+    await openAgentPanel(item, win);
+  }
+
+  function createToolbarGroup(doc, reader, item) {
+    const group = doc.createElement("div");
+    group.className = "az-toolbar-group";
+    group.dataset.agentZotero = "1";
+    group.style.cssText =
+      "display:inline-flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;";
+    syncDarkAttr(doc, group);
+
+    const mdBtn = doc.createElement("button");
+    mdBtn.type = "button";
+    mdBtn.className = "cc-toolbar-btn";
+    mdBtn.appendChild(createIconSpan(doc, "az-btn-icon", AZ_ICON_SVG));
+    const mdLbl = doc.createElement("span");
+    mdLbl.textContent = "全文";
+    mdBtn.appendChild(mdLbl);
+    mdBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openMarkdownReader(item);
+    });
+    group.appendChild(mdBtn);
+
+    const chatBtn = doc.createElement("button");
+    chatBtn.type = "button";
+    chatBtn.className = "cc-toolbar-btn cc-toolbar-chat-btn";
+    chatBtn.appendChild(createIconSpan(doc, "az-btn-icon", AZ_CHAT_ICON_SVG));
+    const chatLbl = doc.createElement("span");
+    chatLbl.textContent = "伴读";
+    chatBtn.appendChild(chatLbl);
+    chatBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openRightCompanionPane(reader);
+    });
+    group.appendChild(chatBtn);
+
+    return group;
+  }
+
+  function insertToolbarButtonsIntoExistingReaders() {
+    if (!isServiceEnabled()) return;
+    try {
+      const readers = global.Zotero.Reader && global.Zotero.Reader._readers;
+      if (!Array.isArray(readers)) return;
+      for (const reader of readers) {
+        const doc = reader && reader._iframeWindow && reader._iframeWindow.document;
+        if (!doc) continue;
+        injectPopupStyles(doc);
+        const existing = doc.querySelector(".az-toolbar-group");
+        if (existing) {
+          existing.querySelectorAll("button[title]").forEach((b) => b.removeAttribute("title"));
+          syncDarkAttr(doc, existing);
+          continue;
+        }
+        const toolbar = doc.querySelector(".toolbar .custom-sections, #toolbarViewerRight, .toolbar .end, .toolbar");
+        if (!toolbar) continue;
+        const item = getReaderItem(reader);
+        if (!item) continue;
+        const group = createToolbarGroup(doc, reader, item);
+        if (toolbar.matches && toolbar.matches(".toolbar .end")) {
+          toolbar.insertBefore(group, toolbar.firstChild);
+        } else {
+          toolbar.appendChild(group);
+        }
+        state.injectedToolbarGroups.add(group);
+      }
+    } catch (e) {}
+  }
+
+  function extractSelectionText(params) {
+    if (!params) return { text: "", page: null };
+    const ann = params.annotation || {};
+    const text = String(ann.text || params.text || "").trim();
+    let page = null;
+    if (typeof ann.pageLabel === "string" && /^\d+$/.test(ann.pageLabel)) {
+      page = parseInt(ann.pageLabel, 10);
+    } else if (ann.position && typeof ann.position.pageIndex === "number") {
+      page = ann.position.pageIndex + 1;
+    } else if (typeof params.pageIndex === "number") {
+      page = params.pageIndex + 1;
+    }
+    return { text, page };
+  }
+
+  function registerReaderListeners() {
+    if (!global.Zotero.Reader || typeof global.Zotero.Reader.registerEventListener !== "function") {
+      return;
+    }
+
+    const onSelectionPopup = (event) => {
+      if (!isServiceEnabled()) return;
+      const { reader, doc, params, append } = event;
+      injectPopupStyles(doc);
+      const { text, page } = extractSelectionText(params);
+      if (!text) return;
+
+      const item = getReaderItem(reader);
+      if (!item) return;
+
+      const wrap = doc.createElement("div");
+      wrap.className = "cc-popup-row";
+      syncDarkAttr(doc, wrap);
+
+      const makeBtn = (label, promptFn) => {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "cc-popup-btn";
+        btn.appendChild(createIconSpan(doc, "az-btn-icon"));
+        btn.appendChild(doc.createTextNode(label));
+        btn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openRightCompanionPane(reader);
+          askInSidebar(item, {
+            question: promptFn(),
+            quote: text,
+            page,
+            titleHint: label,
+            displayLabel: label,
+            isBuiltinPrompt: true,
+          });
+        });
+        return btn;
+      };
+
+      wrap.appendChild(
+        makeBtn("AZ 解释", () => getEffectiveQuickPromptById("explain", "解释").prompt),
+      );
+      wrap.appendChild(
+        makeBtn("AZ 翻译", () => getEffectiveQuickPromptById("translate", "精翻").prompt),
+      );
+      const quoteBtn = doc.createElement("button");
+      quoteBtn.type = "button";
+      quoteBtn.className = "cc-popup-btn";
+      quoteBtn.appendChild(createIconSpan(doc, "az-btn-icon"));
+      quoteBtn.appendChild(doc.createTextNode("AZ 引用"));
+      quoteBtn.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        await openRightCompanionPane(reader);
+        pushAgentPanelUpdate(item, null, {
+          pendingQuote: { text, page: page || null, blockId: "" },
+        });
+      });
+      wrap.appendChild(quoteBtn);
+      const mdBtn = doc.createElement("button");
+      mdBtn.type = "button";
+      mdBtn.className = "cc-popup-btn cc-popup-btn-alt";
+      mdBtn.textContent = "全文";
+      mdBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openMarkdownReader(item);
+      });
+      wrap.appendChild(mdBtn);
+      append(wrap);
+    };
+
+    const onToolbar = (event) => {
+      if (!isServiceEnabled()) return;
+      const { reader, doc, append } = event;
+      injectPopupStyles(doc);
+      const item = getReaderItem(reader);
+      if (!item) return;
+      if (doc.querySelector(".az-toolbar-group")) return;
+      const grp = createToolbarGroup(doc, reader, item);
+      state.injectedToolbarGroups.add(grp);
+      append(grp);
+    };
+
+    const onViewContextMenu = (event) => {
+      const { reader, append } = event;
+      const item = getReaderItem(reader);
+      if (!item) return;
+      append({
+        label: "Agent-Zotero：打开 MD 双语对照",
+        onCommand: () => openMarkdownReader(item),
+      });
+      append({
+        label: "Agent-Zotero：生成全文导读卡片",
+        onCommand: () => {
+          openRightCompanionPane(reader);
+          askInSidebar(item, {
+            question: getEffectiveSummaryPrompt(),
+            isSummary: true,
+            titleHint: "全文导读",
+            displayLabel: "全文导读",
+            isBuiltinPrompt: true,
+          });
+        },
+      });
+    };
+
+    const bindings = [
+      ["renderTextSelectionPopup", onSelectionPopup],
+      ["renderToolbar", onToolbar],
+      ["createViewContextMenu", onViewContextMenu],
+    ];
+    for (const [type, handler] of bindings) {
+      global.Zotero.Reader.registerEventListener(type, handler, state.id);
+      state.readerListeners.push([type, handler]);
+    }
+  }
+
+  /* ================= Library Item Context Menu ================= */
+
+  function attachItemContextMenu(win) {
+    const doc = win.document;
+    const itemMenu = doc.getElementById("zotero-itemmenu");
+    if (!itemMenu || doc.getElementById(MENU_ROOT_ID)) return;
+
+    const menu = doc.createXULElement("menu");
+    menu.id = MENU_ROOT_ID;
+    menu.setAttribute("label", "Agent-Zotero");
+    menu.classList.add("menu-iconic");
+    menu.setAttribute("image", getURI("icons", "icon-16.svg"));
+
+    const popup = doc.createXULElement("menupopup");
+    const addItem = (id, label, onCmd) => {
+      const mi = doc.createXULElement("menuitem");
+      mi.id = id;
+      mi.setAttribute("label", label);
+      mi.addEventListener("command", () => {
+        const items = global.Zotero.getActiveZoteroPane().getSelectedItems();
+        if (items && items[0]) onCmd(items[0]);
+      });
+      popup.appendChild(mi);
+    };
+
+    addItem("agent-zotero-mi-open", "打开 Markdown 双语对照阅读", (it) => openMarkdownReader(it));
+    addItem("agent-zotero-mi-translate", "打开并立即翻译全文", (it) =>
+      openMarkdownReader(it, { autoTranslate: true }),
+    );
+    addItem("agent-zotero-mi-summary", "生成全文导读并存入子笔记", async (it) => {
+      const { parent, attachment } = resolveRegularAndAttachment(it);
+      if (!parent) return;
+      notify("Agent-Zotero", "正在后台调用 CLI 生成导读…");
+      try {
+        const prefs = Prefs.getAll();
+        const docParsed = attachment ? await PdfParser.parseAttachment(attachment, parent.key, prefs) : null;
+        const ctx = buildPaperContext(parent, docParsed, prefs);
+        const res = await Runner.run({
+          prompt: `${ctx}\n\n${getEffectiveSummaryPrompt()}`,
+          systemPrompt: prefs.explainSystemPrompt,
+          prefs,
+        });
+        await Exporter.saveChildNote(parent, `全文导读：${getItemTitle(parent)}`, res.text);
+        notify("Agent-Zotero", "导读卡片已保存为子笔记");
+      } catch (e) {
+        notify("Agent-Zotero", `导读生成失败：${e.message || e}`, true);
+      }
+    });
+    addItem("agent-zotero-mi-prefs", "Agent-Zotero 设置…", () => openPreferences());
+
+    menu.appendChild(popup);
+    itemMenu.appendChild(menu);
+
+    const prev = state.windowCleanup.get(win) || [];
+    prev.push(() => removeElementById(doc, MENU_ROOT_ID));
+    state.windowCleanup.set(win, prev);
+  }
+
+  function openPreferences() {
+    try {
+      const win = global.Zotero.getMainWindow();
+      if (win && win.ZoteroPane && typeof win.ZoteroPane.openPreferences === "function") {
+        win.ZoteroPane.openPreferences(PREFS_PANE_ID);
+      } else if (global.Zotero.openPreferences) {
+        global.Zotero.openPreferences(PREFS_PANE_ID);
+      }
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+  }
+
+  /* ================= Custom Bilingual Markdown Reader Tab ================= */
+
+  function cleanupZombieTabs(win) {
+    try {
+      const Zotero_Tabs = win && win.Zotero_Tabs;
+      if (!Zotero_Tabs || !Array.isArray(Zotero_Tabs._tabs)) return;
+      for (let i = Zotero_Tabs._tabs.length - 1; i >= 0; i--) {
+        const t = Zotero_Tabs._tabs[i];
+        const isOurs = t && t.type === "agent-zotero-reader";
+        if (!isOurs) continue;
+        if (!t.data || typeof t.data !== "object") {
+          if (t.id && win.document) {
+            const el = win.document.getElementById(t.id);
+            if (el && typeof el.remove === "function") el.remove();
+          }
+          Zotero_Tabs._tabs.splice(i, 1);
+        }
+      }
+    } catch (e) {}
+  }
+
+  async function openMarkdownReader(item, options = {}) {
+    try {
+      const { parent, attachment } = resolveRegularAndAttachment(item);
+      if (!parent) return;
+      if (!attachment) {
+        notify("Agent-Zotero", "该文献条目下没有可解析的 PDF 附件。", true);
+        return;
+      }
+
+      const itemKey = parent.key;
+      const win = global.Zotero.getMainWindow();
+      const Zotero_Tabs = win.Zotero_Tabs;
+      cleanupZombieTabs(win);
+
+      // Reuse already open tab for same item
+      if (state.openTabs.has(itemKey)) {
+        const existing = state.openTabs.get(itemKey);
+        try {
+          Zotero_Tabs.select(existing.tabID);
+          if (options.focusBlockId || options.page) {
+            emitToTab(itemKey, "focus-block", {
+              blockId: options.focusBlockId || "",
+              page: options.page || null,
+            });
+          }
+          if (options.autoTranslate && existing.iframe && existing.iframe.contentWindow) {
+            existing.iframe.contentWindow.postMessage({ type: "cc-auto-translate" }, "*");
+          }
+          ensurePreparedInBackground(parent, attachment);
+          return;
+        } catch (e) {
+          state.openTabs.delete(itemKey);
+        }
+      }
+
+      const title = getItemTitle(parent);
+      const shortTitle = title.length > 26 ? title.slice(0, 26) + "…" : title;
+      const pendingFocus =
+        options.focusBlockId || options.page
+          ? { blockId: options.focusBlockId || "", page: options.page || null }
+          : null;
+
+      // Zotero 11 tabs.js _update() dereferences tab.data.icon — `data` MUST be an object!
+      const { id: tabID, container } = Zotero_Tabs.add({
+        type: "agent-zotero-reader",
+        title: `${shortTitle}`,
+        data: { itemID: parent.id },
+        select: true,
+        onClose: () => {
+          abortRun(`tab:${itemKey}`);
+          state.openTabs.delete(itemKey);
+          state.tabToItemKey.delete(tabID);
+          state.tabListeners.delete(itemKey);
+        },
+      });
+
+      const iframe = win.document.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+      iframe.setAttribute("flex", "1");
+      iframe.style.cssText = "width:100%;height:100%;border:0;display:block;flex:1;";
+
+      const bridge = createTabBridge({ parent, attachment, itemKey, iframe });
+      state.openTabs.set(itemKey, {
+        tabID,
+        iframe,
+        bridge,
+        parent,
+        autoTranslate: Boolean(options.autoTranslate),
+        pendingFocus,
+      });
+      state.tabToItemKey.set(tabID, itemKey);
+
+      const baseReaderURL = state.chromeReady
+        ? "chrome://agent-zotero/content/reader.html"
+        : getURI("content", "reader.html");
+      const readerURL = `${baseReaderURL}?itemKey=${encodeURIComponent(itemKey)}`;
+      iframe.setAttribute("src", readerURL);
+      container.setAttribute("flex", "1");
+      container.style.cssText =
+        "display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;flex:1;";
+      container.appendChild(iframe);
+
+      // Start background PDF -> MD conversion and translation immediately on opening 全文
+      ensurePreparedInBackground(parent, attachment);
+    } catch (e) {
+      global.Zotero.logError(e);
+      notify("Agent-Zotero", `无法打开双语对照页：${e.message || e}`, true);
+    }
+  }
+
+  function createTabBridge({ parent, attachment, itemKey, iframe }) {
+    let cachedDoc = null;
+    let cachedTranslations = {};
+    let cachedGlossary = [];
+    let eventListener = null;
+
+    const emit = (type, payload) => {
+      try {
+        if (typeof eventListener === "function") {
+          eventListener(type, payload);
+          return;
+        }
+        const cw = iframe && iframe.contentWindow ? (iframe.contentWindow.wrappedJSObject || iframe.contentWindow) : null;
+        if (cw && typeof cw.onCLICompanionEvent === "function") {
+          cw.onCLICompanionEvent(type, payload);
+        }
+      } catch (e) {}
+    };
+
+    return {
+      setEventListener(fn) {
+        eventListener = typeof fn === "function" ? fn : null;
+        if (eventListener) state.tabListeners.set(itemKey, eventListener);
+        else state.tabListeners.delete(itemKey);
+      },
+      async getInitialState() {
+        const prefs = Prefs.getAll();
+        cachedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+        if (cachedDoc && Array.isArray(cachedDoc.blocks)) {
+          cachedDoc = await maybeRepairCachedDoc(parent, itemKey, cachedDoc);
+          cacheDocAndIndex(itemKey, cachedDoc);
+        }
+        cachedTranslations = (await Cache.readJSON(itemKey, "translations.json", {})) || {};
+        cachedGlossary = (await Cache.readJSON(itemKey, "glossary.json", [])) || [];
+        const detected = await Runner.detectCLIs(prefs);
+        const tabEntry = state.openTabs.get(itemKey);
+        const pendingFocus = tabEntry ? tabEntry.pendingFocus : null;
+        if (tabEntry) tabEntry.pendingFocus = null;
+
+        return {
+          itemKey,
+          title: getItemTitle(parent),
+          logoURI: getURI("icons", "prefs-64.png"),
+          zoteroDarkTheme: getZoteroDarkThemePref(),
+          meta: getItemMetaSummary(parent),
+          doc: cachedDoc,
+          translations: cachedTranslations,
+          glossary: cachedGlossary,
+          prefs,
+          presets: Constants.CLI_PRESETS,
+          quickPrompts: getEffectiveQuickPrompts(),
+          detected,
+          parsing: state.parseJobs.has(itemKey),
+          translating: state.translateJobs.has(itemKey),
+          translatePaused: state.pausedTranslateKeys.has(itemKey),
+          translateProgress: state.translateProgress.get(itemKey) || null,
+          pendingFocus,
+        };
+      },
+
+      async parsePDF({ force = false, extractImages = undefined } = {}) {
+        cachedDoc = await ensureParseJob(parent, attachment, { force, extractImages });
+        return cachedDoc;
+      },
+
+      async cleanDocLocal() {
+        const MinerU = global.AgentZoteroMinerU;
+        if (!MinerU || typeof MinerU.cleanParsedDoc !== "function") {
+          throw new Error("净化模块未加载");
+        }
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        if (!cachedDoc) throw new Error("暂无已解析文档");
+        if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
+          await Cache.writeJSON(itemKey, "doc.raw.json", cachedDoc);
+        }
+        const fullMd = cachedDoc.markdown || (await findCachedMineruMarkdown(itemKey));
+        const rawDoc = await Cache.readJSON(itemKey, "doc.raw.json", null);
+        const cleaned = MinerU.cleanParsedDoc(cachedDoc, {
+          publicationTitle: getPublicationTitle(parent),
+          fullMd,
+          rawDoc,
+          reindex: false,
+        });
+        cachedDoc = cleaned;
+        await Cache.writeJSON(itemKey, "doc.json", cleaned);
+        cacheDocAndIndex(itemKey, cleaned);
+        emitToTab(itemKey, "doc-ready", cleaned);
+        syncFulltextNoteIfEnabled(parent, itemKey, cleaned, cachedTranslations, cachedGlossary).catch(() => {});
+        return { doc: cleaned, stats: cleaned.cleanStats || {} };
+      },
+
+      async cleanDocWithAgent() {
+        const MinerU = global.AgentZoteroMinerU;
+        if (!MinerU || typeof MinerU.findSuspiciousBlocks !== "function") {
+          throw new Error("精校模块未加载");
+        }
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        if (!cachedDoc) throw new Error("暂无已解析文档");
+        if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
+          await Cache.writeJSON(itemKey, "doc.raw.json", cachedDoc);
+        }
+        const suspects = MinerU.findSuspiciousBlocks(cachedDoc.blocks || []);
+        if (!suspects.length) {
+          return { doc: cachedDoc, applied: 0 };
+        }
+        const prefs = Prefs.getAll();
+        const activeBackend = prefs.cliBackend || "claude";
+        const payload = suspects
+          .map((b) => `[${b.id}] (p.${b.page}, ${b.type}) ${String(b.text || "").slice(0, 600)}`)
+          .join("\n\n");
+        const res = await Runner.run({
+          prompt: `${Constants.CLEAN_DOC_PROMPT}\n\n【疑似异常块】\n${payload}`,
+          systemPrompt: "你是严谨的学术 Markdown 结构校对工具，只输出合法 JSON 数组。",
+          prefs,
+          modelOverride: getEffectiveModel(prefs, activeBackend),
+          thinkingOverride: getEffectiveThinking(prefs, activeBackend),
+        });
+        const raw = String(res.text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+        const sIdx = raw.indexOf("[");
+        const eIdx = raw.lastIndexOf("]");
+        if (sIdx === -1 || eIdx <= sIdx) return { doc: cachedDoc, applied: 0 };
+        let ops = [];
+        try {
+          ops = JSON.parse(raw.slice(sIdx, eIdx + 1));
+        } catch (e) {
+          return { doc: cachedDoc, applied: 0 };
+        }
+        const { doc: updated, applied } = MinerU.applyCleanOps(cachedDoc, ops);
+        if (applied > 0) {
+          cachedDoc = updated;
+          await Cache.writeJSON(itemKey, "doc.json", updated);
+          cacheDocAndIndex(itemKey, updated);
+          emitToTab(itemKey, "doc-ready", updated);
+        }
+        return { doc: cachedDoc, applied };
+      },
+
+      async extractGlossary() {
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        const runKey = `tr:${itemKey}`;
+        abortRun(runKey);
+        const ctrl = new global.AbortController();
+        state.activeRuns.set(runKey, ctrl);
+        try {
+          const glossary = await Chunker.extractGlossary({
+            blocks: cachedDoc.blocks,
+            runner: Runner,
+            prefs: Prefs.getAll(),
+            signal: ctrl.signal,
+          });
+          cachedGlossary = glossary;
+          await Cache.writeJSON(itemKey, "glossary.json", glossary);
+          return glossary;
+        } finally {
+          state.activeRuns.delete(runKey);
+        }
+      },
+
+      async saveGlossary(glossary) {
+        cachedGlossary = Array.isArray(glossary) ? glossary : [];
+        await Cache.writeJSON(itemKey, "glossary.json", cachedGlossary);
+        return cachedGlossary;
+      },
+
+      async translateAll({ force = false } = {}) {
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        const res = await ensureTranslateJob(parent, cachedDoc, { force, background: false });
+        if (res && res.translations) cachedTranslations = res.translations;
+        return res;
+      },
+
+      async retranslateBlock(blockId) {
+        if (!cachedDoc) return "";
+        const block = (cachedDoc.blocks || []).find((b) => b.id === blockId);
+        if (!block) throw new Error("找不到对应段落");
+        const tr = await Chunker.translateBlock({
+          block,
+          glossary: cachedGlossary,
+          runner: Runner,
+          prefs: Prefs.getAll(),
+        });
+        cachedTranslations[blockId] = tr;
+        await Cache.writeJSON(itemKey, "translations.json", cachedTranslations);
+        return tr;
+      },
+
+      async askCLI({ question, block = null, selection = "", mode = "explain" }) {
+        const runKey = `tab:${itemKey}`;
+        abortRun(runKey);
+        const ctrl = new global.AbortController();
+        state.activeRuns.set(runKey, ctrl);
+        const prefs = Prefs.getAll();
+
+        try {
+          const focusParts = [];
+          if (block) {
+            focusParts.push(`原文段落：\n${block.text}`);
+            if (cachedTranslations[block.id]) {
+              focusParts.push(`当前译文：\n${cachedTranslations[block.id]}`);
+            }
+          }
+          if (selection) focusParts.push(`选中片段：\n${selection}`);
+          const focusText = focusParts.join("\n\n");
+
+          const ctx = buildPaperContext(
+            parent,
+            mode === "summary" || prefs.includeFulltextContext ? cachedDoc : null,
+            prefs,
+            focusText,
+            block ? block.page : null,
+            block ? block.id : "",
+          );
+          const q = mode === "summary" ? getEffectiveSummaryPrompt() : question;
+          const res = await Runner.run({
+            prompt: `${ctx}\n\n${CITATION_CONTRACT}\n\n【当前任务】\n${q}`,
+            systemPrompt: prefs.explainSystemPrompt,
+            prefs,
+            signal: ctrl.signal,
+            onDelta: (_delta, full) => emit("cli-delta", { full }),
+          });
+          return res;
+        } finally {
+          state.activeRuns.delete(runKey);
+        }
+      },
+
+      cancelTask(kind = "all") {
+        if (kind === "translate" || kind === "all") {
+          state.pausedTranslateKeys.add(itemKey);
+          abortRun(`tr:${itemKey}`);
+        }
+        if (kind === "cli" || kind === "all") abortRun(`tab:${itemKey}`);
+      },
+
+      async jumpToPDF(pageNum) {
+        await jumpToPDF(attachment, pageNum);
+      },
+
+      async exportHTML() {
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        const att = await Exporter.exportBilingualHTML(parent, cachedDoc, cachedTranslations, cachedGlossary);
+        notify("CLI 伴读", `已挂入双语 HTML 附件：${att.getField("title")}`);
+        return { id: att.id, title: att.getField("title") };
+      },
+
+      async exportMD() {
+        if (!cachedDoc) cachedDoc = await this.parsePDF();
+        const att = await Exporter.exportBilingualMarkdown(parent, cachedDoc, cachedTranslations, cachedGlossary);
+        notify("CLI 伴读", `已挂入双语 Markdown 附件：${att.getField("title")}`);
+        return { id: att.id, title: att.getField("title") };
+      },
+
+      async saveNote({ title, markdown }) {
+        const note = await Exporter.saveChildNote(parent, title, markdown);
+        notify("CLI 伴读", "已保存为 Zotero 子笔记");
+        return { id: note.id };
+      },
+
+      setPref(key, value) {
+        Prefs.set(key, value);
+        if (key === "cliBackend") {
+          for (const k of state.openTabs.keys()) {
+            emitToTab(k, "backend-changed", { backend: value });
+          }
+        }
+        if (
+          key === "readerTheme" ||
+          key === "readerFont" ||
+          key === "cliBackend" ||
+          key === "defaultFontSize" ||
+          key === "readerLineHeight" ||
+          key === "libraryScope"
+        ) {
+          pushAgentPanelUpdate(state.activeAgentItem, null, {});
+        }
+      },
+
+      openPrefs() {
+        openPreferences();
+      },
+
+      async openAgentPanel({ toggle = false, quote = "", page = null, blockId = "" } = {}) {
+        const win = global.Zotero.getMainWindow();
+        const panel = win && win.document && win.document.getElementById("az-agent-panel");
+        const isOpen = panel && !panel.collapsed && panel.getAttribute("collapsed") !== "true";
+        if (toggle && !quote && isOpen && state.activeAgentItem && state.activeAgentItem.key === itemKey) {
+          closeAgentPanel(win);
+          return false;
+        }
+        await openAgentPanel(parent, win);
+        if (quote) {
+          pushAgentPanelUpdate(parent, win, {
+            pendingQuote: { text: String(quote), page: page || null, blockId: blockId || "" },
+          });
+        }
+        return true;
+      },
+
+      async askInAgent({ question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false } = {}) {
+        const win = global.Zotero.getMainWindow();
+        await openAgentPanel(parent, win);
+        if (question) {
+          await askInSidebar(parent, { question, quote, page, blockId, titleHint, displayLabel, isBuiltinPrompt });
+        }
+      },
+
+      setAgentPanelWidth(px) {
+        return setAgentPanelWidth(px);
+      },
+    };
+  }
+
+  /* ================= Preferences Pane ================= */
+
+  async function registerPrefsPane() {
+    if (!global.Zotero.PreferencePanes || typeof global.Zotero.PreferencePanes.register !== "function") {
+      return;
+    }
+    try {
+      await global.Zotero.PreferencePanes.register({
+        pluginID: state.id,
+        id: PREFS_PANE_ID,
+        label: "Agent-Zotero",
+        src: state.rootURI + "prefs/preferences.xhtml",
+        image: state.rootURI + "icons/prefs-64.png",
+        scripts: [state.rootURI + "prefs/preferences.js"],
+      });
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+  }
+
+  /* ================= Lifecycle ================= */
+
+  function onMainWindowLoad(win) {
+    if (!win || !win.document) return;
+    try {
+      if (win.MozXULElement && typeof win.MozXULElement.insertFTLIfNeeded === "function") {
+        win.MozXULElement.insertFTLIfNeeded("agent-zotero.ftl");
+      }
+    } catch (e) {}
+    try {
+      attachItemContextMenu(win);
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+  }
+
+  function onMainWindowUnload(win) {
+    const fns = state.windowCleanup.get(win) || [];
+    for (const fn of fns) {
+      try {
+        fn();
+      } catch (e) {}
+    }
+    state.windowCleanup.delete(win);
+  }
+
+  async function startup({ id, version, rootURI, chromeReady }) {
+    state.id = id;
+    state.version = version;
+    state.rootURI = rootURI;
+    state.chromeReady = chromeReady;
+
+    try {
+      Prefs.ensureDefaults();
+      if (global.AgentZoteroMinerU && typeof global.AgentZoteroMinerU.restoreToken === "function") {
+        await global.AgentZoteroMinerU.restoreToken(Prefs);
+      }
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+
+    if (global.Zotero.uiReadyPromise) {
+      try {
+        await global.Zotero.uiReadyPromise;
+      } catch (e) {}
+    }
+
+    await registerPrefsPane();
+    registerItemPaneSection();
+    try {
+      registerReaderListeners();
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+
+    const wins = global.Zotero.getMainWindows ? global.Zotero.getMainWindows() : [];
+    for (const win of wins) {
+      cleanupZombieTabs(win);
+      onMainWindowLoad(win);
+    }
+
+    // Retroactively inject toolbar buttons into PDF tabs already open at startup/install
+    global.setTimeout(insertToolbarButtonsIntoExistingReaders, 250);
+    global.setTimeout(insertToolbarButtonsIntoExistingReaders, 1200);
+
+    // Keep open independent Agent panel synced when switching tabs
+    if (global.Zotero.Notifier && typeof global.Zotero.Notifier.registerObserver === "function") {
+      try {
+        state.tabNotifierID = global.Zotero.Notifier.registerObserver(
+          {
+            notify(event, type) {
+              if (type !== "tab" || event !== "select") return;
+              const win = global.Zotero.getMainWindow();
+              const panel = win && win.document && win.document.getElementById("az-agent-panel");
+              if (!panel || panel.collapsed) return;
+              const item = getActiveReaderOrSelectedItem(win);
+              if (item) openAgentPanel(item, win);
+            },
+          },
+          ["tab"],
+          "agent-zotero-panel",
+        );
+      } catch (e) {}
+    }
+  }
+
+  function shutdown() {
+    for (const key of Array.from(state.activeRuns.keys())) {
+      abortRun(key);
+    }
+
+    if (state.tabNotifierID && global.Zotero.Notifier && typeof global.Zotero.Notifier.unregisterObserver === "function") {
+      try {
+        global.Zotero.Notifier.unregisterObserver(state.tabNotifierID);
+      } catch (e) {}
+      state.tabNotifierID = null;
+    }
+
+    try {
+      const mainWin = global.Zotero.getMainWindow();
+      if (mainWin && mainWin.document) {
+        removeElementById(mainWin.document, "az-agent-panel");
+        removeElementById(mainWin.document, "az-agent-splitter");
+      }
+    } catch (e) {}
+    state.agentPanelIframe = null;
+    state.agentPanelReady = false;
+
+    for (const grp of state.injectedToolbarGroups) {
+      try {
+        grp.remove();
+      } catch (e) {}
+    }
+    state.injectedToolbarGroups.clear();
+
+    try {
+      const readers = global.Zotero.Reader && global.Zotero.Reader._readers;
+      if (Array.isArray(readers)) {
+        for (const r of readers) {
+          const doc = r && r._iframeWindow && r._iframeWindow.document;
+          if (doc) removeElementById(doc, "agent-zotero-popup-css");
+        }
+      }
+    } catch (e) {}
+
+    if (global.Zotero.Reader && typeof global.Zotero.Reader.unregisterEventListener === "function") {
+      for (const [type, handler] of state.readerListeners) {
+        try {
+          global.Zotero.Reader.unregisterEventListener(type, handler);
+        } catch (e) {}
+      }
+    }
+    state.readerListeners = [];
+
+    if (state.registeredPaneID && global.Zotero.ItemPaneManager) {
+      try {
+        global.Zotero.ItemPaneManager.unregisterSection(state.registeredPaneID);
+      } catch (e) {}
+      state.registeredPaneID = null;
+    }
+
+    for (const [win, fns] of state.windowCleanup.entries()) {
+      for (const fn of fns) {
+        try {
+          fn();
+        } catch (e) {}
+      }
+      state.windowCleanup.delete(win);
+    }
+
+    try {
+      const mainWin = global.Zotero.getMainWindow();
+      const Zotero_Tabs = mainWin && mainWin.Zotero_Tabs;
+      if (Zotero_Tabs) {
+        for (const { tabID } of state.openTabs.values()) {
+          try {
+            Zotero_Tabs.close(tabID);
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    state.openTabs.clear();
+    state.tabToItemKey.clear();
+    state.sidebarInstances.clear();
+  }
+
+  const exported = {
+    startup,
+    shutdown,
+    onMainWindowLoad,
+    onMainWindowUnload,
+    openMarkdownReader,
+    openPreferences,
+    askInSidebar,
+    // Helpers exposed for preferences.js
+    getPrefs: () => Prefs.getAll(),
+    setPref: (k, v) => Prefs.set(k, v),
+    setEnabled: (flag) => setServiceEnabled(flag),
+    isEnabled: () => isServiceEnabled(),
+    getZoteroAgentStatus: () => getZoteroAgentStatus(),
+    buildLibraryContext: (parent, question, scope) => buildLibraryContext(parent, question, scope),
+    resetPrefs: () => Prefs.resetAll(),
+    getDefaultPrompts: () => ({
+      summaryPrompt: Constants.SUMMARY_PROMPT,
+      quickPrompts: Constants.QUICK_PROMPTS.map((q) => Object.assign({}, q)),
+    }),
+    notifyPromptsChanged: () => {
+      const qps = getEffectiveQuickPrompts();
+      pushAgentPanelUpdate(state.activeAgentItem, null, {
+        quickPrompts: qps,
+      });
+      for (const k of state.openTabs.keys()) {
+        emitToTab(k, "prompts-updated", { quickPrompts: qps });
+      }
+    },
+    detectCLIs: () => Runner.detectCLIs(Prefs.getAll()),
+    testCLI: (prompt, backendOverride) =>
+      Runner.run({
+        prompt: prompt || "请只回复：CLI 连接成功",
+        systemPrompt: "用一句简短中文回复。",
+        prefs: Prefs.getAll(),
+        backendOverride,
+      }),
+    getCacheStats: () => Cache.getStats(),
+    clearCache: () => Cache.clearAll(),
+    openCacheDir: async () => {
+      try {
+        const dir = await Cache.ensureDir(Cache.getRootDir());
+        if (global.Zotero.File && typeof global.Zotero.File.reveal === "function") {
+          global.Zotero.File.reveal(dir);
+        }
+      } catch (e) {
+        global.Zotero.logError(e);
+      }
+    },
+    get rootURI() {
+      return state.rootURI;
+    },
+    setMineruToken: async (val) => {
+      if (global.AgentZoteroMinerU && typeof global.AgentZoteroMinerU.saveToken === "function") {
+        return await global.AgentZoteroMinerU.saveToken(val, Prefs);
+      }
+      Prefs.set("mineruApiToken", String(val || "").trim());
+      return String(val || "").trim();
+    },
+    testMineruToken: async (val) => {
+      if (!global.AgentZoteroMinerU || typeof global.AgentZoteroMinerU.testToken !== "function") {
+        throw new Error("MinerU 模块未加载");
+      }
+      const tok = val !== undefined ? val : Prefs.get("mineruApiToken");
+      return await global.AgentZoteroMinerU.testToken(tok, Prefs.get("mineruApiUrl"));
+    },
+    getIconURI: (name) => state.rootURI + "icons/" + (name || "prefs-64.png"),
+    getVersion: () => state.version,
+    getPresets: () => Constants.CLI_PRESETS,
+    getReadingTheme: () => resolveReadingTheme(),
+    markdown: MD,
+    getReaderBootstrap(itemKey) {
+      const entry = state.openTabs.get(itemKey);
+      if (!entry) return null;
+      return {
+        bridge: entry.bridge,
+        md: MD,
+        theme: resolveReadingTheme(),
+        autoTranslate: Boolean(entry.autoTranslate),
+      };
+    },
+    async getAgentBootstrap() {
+      const win = state.activeAgentWin || global.Zotero.getMainWindow();
+      const bridge = state.agentPanelBridge || createAgentPanelBridge(win);
+      state.agentPanelBridge = bridge;
+      const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+      let msgs = [];
+      if (item) {
+        state.activeAgentItem = item;
+        msgs = await loadChat(item.key);
+      }
+      const prefs = Prefs.getAll();
+      const theme = resolveReadingTheme();
+      const backend = prefs.cliBackend || "claude";
+      const customTemplate = prefs.customTemplate || "";
+      const libraryScope = prefs.libraryScope || "item";
+      const fontSize = Number(prefs.defaultFontSize) || 24;
+      const lineHeight = Number(prefs.readerLineHeight) || 1.8;
+      const font = prefs.readerFont || "serif";
+      const model = getEffectiveModel(prefs, backend);
+      const thinking = getEffectiveThinking(prefs, backend);
+      const thinkingOptions = Runner.getThinkingOptions(backend);
+      let sessions = [];
+      let activeSessionId = "";
+      let running = false;
+      if (item) {
+        const sObj = await getActiveSessionObj(item.key);
+        sessions = buildSessionSummaries(item.key, sObj.data);
+        activeSessionId = sObj.data.activeId;
+        msgs = sObj.session.messages || [];
+        running = state.activeRuns.has(`sb:${item.key}:${sObj.session.id}`);
+      }
+      const citeIndex = item ? await getCiteIndex(item.key) : null;
+      const detected = await Runner.detectCLIs(prefs);
+      return {
+        bridge,
+        md: MD,
+        theme,
+        backend,
+        model,
+        thinking,
+        thinkingOptions,
+        modelChoices: [],
+        customTemplate,
+        libraryScope,
+        fontSize,
+        lineHeight,
+        font,
+        citeIndex,
+        sessions,
+        activeSessionId,
+        detected,
+        presets: Constants.CLI_PRESETS,
+        quickPrompts: getEffectiveQuickPrompts(),
+        snapshot: {
+          theme,
+          itemKey: item ? item.key : "",
+          title: item ? getItemTitle(item) : "",
+          backend,
+          model,
+          thinking,
+          thinkingOptions,
+          modelChoices: [],
+          customTemplate,
+          libraryScope,
+          fontSize,
+          lineHeight,
+          font,
+          citeIndex,
+          sessions,
+          activeSessionId,
+          messages: msgs,
+          streaming: running,
+          statusText: running ? "思考中…" : "已就绪",
+        },
+      };
+    },
+  };
+
+  global.AgentZotero = exported;
+  global.CLICompanion = exported;
+})(typeof _globalThis !== "undefined" ? _globalThis : globalThis);

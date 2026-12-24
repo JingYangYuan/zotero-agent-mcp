@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-font="serif">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent-Zotero</title>
+  <link rel="stylesheet" href="agent.css?v=0.99.0" />
+</head>
+<body>
+  <header class="az-hdr">
+    <div class="az-hdr-left">
+      <span id="az-cli-icon" class="az-cli-icon" style="width:18px;height:18px;" aria-hidden="true"></span>
+      <span id="az-cli-name" class="az-title">Agent-Zotero</span>
+    </div>
+    <div class="az-hdr-right">
+      <button id="btn-new-tab" class="az-icon-btn" title="新建伴读对话页">+</button>
+      <button id="btn-clear" class="az-icon-btn" title="清空当前对话">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+          <path d="M2.5 4.2h11M6 4.2V2.8h4v1.4M4.5 4.2l.6 9.1h5.8l.6-9.1"/>
+        </svg>
+      </button>
+      <button id="btn-close" class="az-icon-btn" title="收起侧栏">✕</button>
+    </div>
+  </header>
+
+  <div id="az-tabs-bar" class="az-tabs-bar">
+    <div id="az-tabs" class="az-tabs"></div>
+  </div>
+
+  <div id="az-paper-bar" class="az-paper-bar" hidden>
+    <span id="az-paper-title" class="az-paper-title"></span>
+  </div>
+
+  <main id="az-stream" class="az-stream">
+    <div id="az-center-empty" class="az-center-empty">
+      <span id="az-center-icon" class="az-center-icon" style="width:48px;height:48px;" aria-hidden="true"></span>
+      <div id="az-center-presets" class="az-center-presets"></div>
+    </div>
+    <div id="az-msgs" class="az-msgs"></div>
+  </main>
+
+  <footer class="az-foot">
+    <div id="az-chips" class="az-chips" hidden></div>
+    <div class="az-composer">
+      <div id="az-pending-quote" class="az-pending-quote" hidden>
+        <div class="az-pq-body">
+          <span id="az-pq-meta" class="az-pq-meta"></span>
+          <span id="az-pq-text" class="az-pq-text"></span>
+        </div>
+        <button id="az-pq-clear" type="button" class="az-pq-clear" title="移除引用">×</button>
+      </div>
+      <textarea id="az-input" rows="2" placeholder="Enter 发送，Shift+Enter 换行"></textarea>
+      <div id="az-status" class="az-status-inline" hidden>已就绪</div>
+      <div class="az-composer-bar">
+        <div class="az-cb-left">
+          <select id="az-backend" class="az-select" title="切换 CLI 后端"></select>
+          <select id="az-scope" class="az-select" title="文献检索范围">
+            <option value="item">本篇</option>
+            <option value="collection">本分类</option>
+            <option value="library">全库</option>
+          </select>
+        </div>
+        <div class="az-cb-right">
+          <select id="az-model" class="az-select az-select-model" title="切换模型"></select>
+          <select id="az-thinking" class="az-select az-select-think" title="切换思考深度"></select>
+          <button id="btn-stop" class="az-stop-btn" hidden title="停止生成">■</button>
+          <button id="btn-send" class="az-send-btn" title="发送">↑</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <div id="az-model-modal" class="az-modal-bg" hidden>
+    <div class="az-modal">
+      <div class="az-modal-title">自定义模型名称</div>
+      <input id="az-custom-model-input" type="text" class="az-modal-input" placeholder="例如 sonnet / antigravity/gemini-4-helium" />
+      <div class="az-modal-btns">
+        <button id="az-model-cancel" type="button" class="az-btn-sm">取消</button>
+        <button id="az-model-save" type="button" class="az-btn-sm az-btn-primary">应用</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="az-toast" class="az-toast" hidden></div>
+  <script src="agent.js?v=0.99.0"></script>
+</body>
+</html>

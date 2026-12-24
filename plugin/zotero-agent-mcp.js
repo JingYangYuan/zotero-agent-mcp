@@ -43,6 +43,10 @@ var AgentMCP = new function () {
     audit: true,
     autoSync: true,
     mineruToken: "",
+    mineruModelVersion: "vlm",
+    mineruLanguage: "ch",
+    mineruIsOcr: true,
+    mineruApiUrl: "https://mineru.net/api/v4",
   };
 
   let registeredEndpoints = [];
@@ -123,28 +127,106 @@ var AgentMCP = new function () {
   }
 
   // Upgrade-proof storage for the MinerU token: the plugin prefs branch is
-  // wiped on reinstall, but the data-directory copy survives.
+  // wiped on reinstall, but the data-directory copy survives. Also mirrors
+  // bidirectionally with Agent-Zotero's token file & prefs.
+  const AZ_PREF_PREFIX = "extensions.agent-zotero.";
+  const MINERU_OPTION_KEYS = new Set([
+    "mineruModelVersion",
+    "mineruLanguage",
+    "mineruIsOcr",
+    "mineruApiUrl",
+  ]);
+
+  function agentZoteroCacheRoot() {
+    try {
+      if (Zotero.Profile && Zotero.Profile.dir) {
+        return PathUtils.join(Zotero.Profile.dir, "agent-zotero-cache");
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function agentZoteroTokenFilePath() {
+    let root = agentZoteroCacheRoot();
+    return root ? PathUtils.join(root, "mineru-token") : "";
+  }
+
   function mineruTokenFilePath() {
     return PathUtils.join(bridgeDir(), "mineru-token");
   }
 
-  async function restoreMineruToken() {
-    let file = mineruTokenFilePath();
-    let saved = null;
+  function mineruApiUrl() {
+    let raw = String(getPref("mineruApiUrl") || "").trim();
+    if (!raw) {
+      try {
+        raw = String(Zotero.Prefs.get(AZ_PREF_PREFIX + "mineruApiUrl", true) || "").trim();
+      } catch (e) {}
+    }
+    return (raw || MINERU_BASE).replace(/\/+$/, "");
+  }
+
+  function getAzPref(key) {
     try {
-      if (await IOUtils.exists(file)) {
-        saved = (await IOUtils.readUTF8(file)).trim();
+      return Zotero.Prefs.get(AZ_PREF_PREFIX + key, true);
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  function setAzPref(key, value) {
+    try {
+      Zotero.Prefs.set(AZ_PREF_PREFIX + key, value, true);
+    } catch (e) {}
+  }
+
+  async function restoreMineruToken() {
+    let ownFile = mineruTokenFilePath();
+    let azFile = agentZoteroTokenFilePath();
+    let ownSaved = "";
+    let azSaved = "";
+    try {
+      if (await IOUtils.exists(ownFile)) {
+        ownSaved = (await IOUtils.readUTF8(ownFile)).trim();
       }
     } catch (e) {}
-    let cur = String(getPref("mineruToken") || "").trim();
-    if (saved && cur !== saved) {
-      setPref("mineruToken", saved);
-    } else if (cur && cur !== saved) {
-      try {
-        await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true });
-        await IOUtils.writeUTF8(file, cur);
-      } catch (e) {
-        Zotero.debug("AgentMCP: mineru token file write failed: " + e);
+    try {
+      if (azFile && (await IOUtils.exists(azFile))) {
+        azSaved = (await IOUtils.readUTF8(azFile)).trim();
+      }
+    } catch (e) {}
+    let ownCur = String(getPref("mineruToken") || "").trim();
+    let azCur = String(getAzPref("mineruApiToken") || "").trim();
+    let resolved = ownSaved || ownCur || azSaved || azCur;
+
+    if (resolved) {
+      if (ownCur !== resolved) setPref("mineruToken", resolved);
+      if (azCur !== resolved) setAzPref("mineruApiToken", resolved);
+      if (ownSaved !== resolved) {
+        try {
+          await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true });
+          await IOUtils.writeUTF8(ownFile, resolved);
+        } catch (e) {
+          Zotero.debug("AgentMCP: mineru token file write failed: " + e);
+        }
+      }
+      if (azFile && azSaved !== resolved) {
+        try {
+          await IOUtils.makeDirectory(agentZoteroCacheRoot(), { ignoreExisting: true, createAncestors: true });
+          await IOUtils.writeUTF8(azFile, resolved);
+        } catch (e) {}
+      }
+    }
+
+    // Mirror MinerU parsing options from Agent-Zotero if ours are still defaults
+    for (let k of MINERU_OPTION_KEYS) {
+      let ownVal = getPref(k);
+      let azVal = getAzPref(k);
+      if (azVal !== undefined && azVal !== null && String(azVal) !== "") {
+        if (ownVal === undefined || ownVal === DEFAULTS[k]) {
+          setPref(k, azVal);
+        }
+      } else if (ownVal !== undefined) {
+        setAzPref(k, ownVal);
       }
     }
   }
@@ -152,6 +234,7 @@ var AgentMCP = new function () {
   this.setMineruToken = async function (value) {
     let tok = String(value || "").trim();
     setPref("mineruToken", tok);
+    setAzPref("mineruApiToken", tok);
     try {
       await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true });
       if (tok) {
@@ -162,7 +245,48 @@ var AgentMCP = new function () {
     } catch (e) {
       Zotero.debug("AgentMCP: mineru token file write failed: " + e);
     }
+    let azFile = agentZoteroTokenFilePath();
+    if (azFile) {
+      try {
+        await IOUtils.makeDirectory(agentZoteroCacheRoot(), { ignoreExisting: true, createAncestors: true });
+        if (tok) {
+          await IOUtils.writeUTF8(azFile, tok);
+        } else {
+          await IOUtils.remove(azFile, { ignoreAbsent: true });
+        }
+      } catch (e) {}
+    }
     return tok;
+  };
+
+  this.syncMineruOption = function (key, value) {
+    if (!MINERU_OPTION_KEYS.has(key)) return false;
+    setPref(key, value);
+    setAzPref(key, value);
+    return true;
+  };
+
+  this.testMineruToken = async function (token) {
+    let tok = String(token !== undefined ? token : mineruToken()).trim();
+    if (!tok) throw new Error("请先输入 MinerU API Key");
+    let base = mineruApiUrl();
+    let res = await Zotero.HTTP.request("GET", `${base}/extract-results/batch/zam-connectivity-check`, {
+      headers: { Authorization: `Bearer ${tok}` },
+      timeout: 15000,
+      successCodes: false,
+      errorDelayMax: 0,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`MinerU API Key 无效或无权限（HTTP ${res.status}）`);
+    }
+    let data = null;
+    try {
+      data = JSON.parse(res.responseText);
+    } catch (e) {}
+    if (res.status === 200 && data && (data.code === 0 || data.code === -60012)) {
+      return { ok: true, status: res.status, message: "MinerU API Key 有效，网络连通正常" };
+    }
+    throw new Error(`MinerU 校验异常（HTTP ${res.status}${data && data.msg ? "：" + data.msg : ""}）`);
   };
 
   function scopeEnabled(scope) {
@@ -516,7 +640,9 @@ var AgentMCP = new function () {
   const mineruRunners = new Map();
 
   function mineruToken() {
-    return String(getPref("mineruToken") || "").trim();
+    let tok = String(getPref("mineruToken") || "").trim();
+    if (!tok) tok = String(getAzPref("mineruApiToken") || "").trim();
+    return tok;
   }
 
   function mineruJobsPath() {
@@ -608,7 +734,7 @@ var AgentMCP = new function () {
   }
 
   async function mineruPost(path, payload, token) {
-    let res = await Zotero.HTTP.request("POST", MINERU_BASE + path, {
+    let res = await Zotero.HTTP.request("POST", mineruApiUrl() + path, {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       timeout: 30000,
@@ -624,7 +750,7 @@ var AgentMCP = new function () {
   }
 
   async function mineruGet(path, token) {
-    let res = await Zotero.HTTP.request("GET", MINERU_BASE + path, {
+    let res = await Zotero.HTTP.request("GET", mineruApiUrl() + path, {
       headers: { Authorization: `Bearer ${token}` },
       timeout: 30000,
       successCodes: false,
@@ -731,14 +857,24 @@ var AgentMCP = new function () {
     if (!/\.pdf$/i.test(fileName)) fileName = `${att.key}.pdf`;
     let dataId = `${att.key}_${fp}`.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128);
     let bytes = await IOUtils.read(path);
+    let modelVersion = getPref("mineruModelVersion") === "pipeline" ? "pipeline" : "vlm";
+    let rawLang = String(getPref("mineruLanguage") || "ch").trim();
+    let language = !rawLang || rawLang === "auto" ? "ch" : rawLang;
+    let isOcr = getPref("mineruIsOcr") !== false;
     let info = await mineruPost(
       "/file-urls/batch",
       {
-        files: [{ name: fileName, data_id: dataId }],
-        model_version: "vlm",
-        language: "ch",
-        enable_table: true,
-        enable_formula: true,
+        files: [
+          {
+            name: fileName,
+            data_id: dataId,
+            is_ocr: isOcr,
+            language,
+            enable_table: true,
+            enable_formula: true,
+          },
+        ],
+        model_version: modelVersion,
       },
       token
     );
@@ -1007,18 +1143,379 @@ var AgentMCP = new function () {
     }
   }
 
+  // ---------- Agent-Zotero cache & companion helpers ----------
+  const AZ_FULLTEXT_NOTE_TAG = "Agent-Zotero-Fulltext";
+  const AZ_FULLTEXT_NOTE_RE = /^<h2>\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i;
+  const AZ_FULLTEXT_TITLE_RE = /^\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i;
+  const AZ_BILINGUAL_MD_RE = /双语对照\.md$/i;
+
+  function sanitizeCacheKey(key) {
+    return String(key || "unknown").replace(/[^a-zA-Z0-9_-]/g, "_");
+  }
+
+  function agentZoteroItemDir(itemKey) {
+    let root = agentZoteroCacheRoot();
+    return root ? PathUtils.join(root, sanitizeCacheKey(itemKey)) : "";
+  }
+
+  async function readAgentZoteroJSON(itemKey, filename) {
+    let dir = agentZoteroItemDir(itemKey);
+    if (!dir) return null;
+    try {
+      let fp = PathUtils.join(dir, filename);
+      if (!(await IOUtils.exists(fp))) return null;
+      return JSON.parse(await IOUtils.readUTF8(fp));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function readAgentZoteroMineruMd(itemKey, fp) {
+    let dir = agentZoteroItemDir(itemKey);
+    if (!dir) return "";
+    try {
+      let mineruDir = PathUtils.join(dir, "mineru");
+      if (!(await IOUtils.exists(mineruDir))) return "";
+      if (fp) {
+        let exact = PathUtils.join(mineruDir, `${fp}.md`);
+        if (await IOUtils.exists(exact)) {
+          let txt = await IOUtils.readUTF8(exact);
+          if (txt && txt.trim()) return txt;
+        }
+      }
+      let children = await IOUtils.getChildren(mineruDir).catch(() => []);
+      let mdFile = (children || []).find((p) => /\.md$/i.test(String(p)));
+      if (mdFile) {
+        let txt = await IOUtils.readUTF8(mdFile);
+        if (txt && txt.trim()) return txt;
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  async function resolveParentRegularItem(item) {
+    if (!item) return null;
+    try {
+      if (item.isAttachment && item.isAttachment() && item.parentItemID) {
+        let loaded = await Zotero.Items.getAsync([item.parentItemID]);
+        if (loaded && loaded[0]) return loaded[0];
+      }
+    } catch (e) {}
+    return item;
+  }
+
+  function findAgentZoteroFulltextNote(parentItem) {
+    try {
+      if (!parentItem || typeof parentItem.getNotes !== "function") return null;
+      let ids = parentItem.getNotes() || [];
+      let notes = Zotero.Items.get(ids);
+      for (let n of notes) {
+        if (!n || n.deleted) continue;
+        if (typeof n.hasTag === "function" && n.hasTag(AZ_FULLTEXT_NOTE_TAG)) return n;
+        let html = typeof n.getNote === "function" ? String(n.getNote() || "").trim() : "";
+        if (AZ_FULLTEXT_NOTE_RE.test(html)) return n;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function findAgentZoteroBilingualAttachment(parentItem) {
+    try {
+      if (!parentItem || typeof parentItem.getAttachments !== "function") return null;
+      let ids = parentItem.getAttachments() || [];
+      let atts = Zotero.Items.get(ids);
+      for (let a of atts) {
+        if (!a || a.deleted) continue;
+        let ct = a.attachmentContentType || "";
+        let title = String((a.getField && a.getField("title")) || "");
+        let hasTag = typeof a.hasTag === "function" && a.hasTag("Agent-Zotero");
+        if (ct === "text/markdown" && (hasTag || AZ_BILINGUAL_MD_RE.test(title))) {
+          return a;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function formatGlossaryMarkdown(glossary) {
+    if (!Array.isArray(glossary) || !glossary.length) return "";
+    let lines = ["## 核心术语表", "", "| 原词 | 中文译法 | 释义 |", "| --- | --- | --- |"];
+    for (let g of glossary) {
+      if (!g || !g.term) continue;
+      lines.push(`| ${g.term} | ${g.translation || ""} | ${g.note || ""} |`);
+    }
+    return lines.join("\n");
+  }
+
+  function formatAgentZoteroBlocks(doc, translations, glossary, mode = "source") {
+    let blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
+    let trMap = translations && typeof translations === "object" ? translations : {};
+    let totalBlocks = blocks.length;
+    let translatedBlocks = 0;
+    let parts = [];
+
+    if ((mode === "bilingual" || mode === "translation") && Array.isArray(glossary) && glossary.length) {
+      parts.push(formatGlossaryMarkdown(glossary));
+    }
+
+    for (let b of blocks) {
+      if (!b) continue;
+      let src = String(b.md || b.text || "").trim();
+      let tr = trMap[b.id] ? String(trMap[b.id]).trim() : "";
+      if (tr) translatedBlocks++;
+
+      if (mode === "translation") {
+        if (tr) parts.push(`[${b.id}] ${tr}`);
+      } else if (mode === "bilingual") {
+        if (!src && !tr) continue;
+        let entry = src ? `[${b.id}] ${src}` : `[${b.id}]`;
+        if (tr) {
+          let quotedTr = tr.split("\n").map((l) => `> ${l}`).join("\n");
+          entry += `\n${quotedTr}`;
+        }
+        parts.push(entry);
+      } else {
+        if (src) parts.push(`[${b.id}] ${src}`);
+      }
+    }
+    return {
+      text: parts.join("\n\n"),
+      translatedBlocks,
+      totalBlocks,
+    };
+  }
+
   async function getFulltext(item, offset, maxChars, opts = {}) {
     let ocr = opts.ocr === "force" || opts.ocr === "never" ? opts.ocr : "auto";
+    let source = String(opts.source || "auto").toLowerCase();
     // Notes: return note text directly
     if (item.isNote()) {
       let html = item.getNote();
       let text = htmlToText(html);
       return sliceFulltext({ content: text, contentType: "text/plain", sourceType: "note" }, offset, maxChars);
     }
+
+    let parentItem = await resolveParentRegularItem(item);
+    let cacheKey = parentItem ? parentItem.key : item.key;
+
+    // 1. Explicit bilingual / translation mode
+    if (source === "bilingual" || source === "translation") {
+      let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
+      let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
+      let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+      if (doc && Array.isArray(doc.blocks) && doc.blocks.length && translations) {
+        let fmt = formatAgentZoteroBlocks(doc, translations, glossary, source);
+        if (fmt.translatedBlocks > 0) {
+          return sliceFulltext(
+            {
+              content: fmt.text,
+              contentType: "text/markdown",
+              sourceType: source === "bilingual" ? "agent-zotero-bilingual" : "agent-zotero-translation",
+              attachmentKey: doc.attachmentKey || undefined,
+              extra: {
+                engine: doc.engine || "mineru",
+                totalBlocks: fmt.totalBlocks,
+                translatedBlocks: fmt.translatedBlocks,
+                hasGlossary: Array.isArray(glossary) && glossary.length > 0,
+              },
+            },
+            offset,
+            maxChars
+          );
+        }
+      }
+      let attBi = findAgentZoteroBilingualAttachment(parentItem);
+      if (attBi) {
+        try {
+          let attPath = await attBi.getFilePathAsync();
+          if (attPath) {
+            let content = await IOUtils.readUTF8(attPath);
+            if (content && content.trim()) {
+              return sliceFulltext(
+                { content, contentType: "text/markdown", sourceType: "agent-zotero-attachment", attachmentKey: attBi.key },
+                offset,
+                maxChars
+              );
+            }
+          }
+        } catch (e) {}
+      }
+      let ftNote = findAgentZoteroFulltextNote(parentItem);
+      if (ftNote) {
+        let content = htmlToText(ftNote.getNote());
+        if (content && content.trim()) {
+          return sliceFulltext(
+            { content, contentType: "text/plain", sourceType: "agent-zotero-note", attachmentKey: ftNote.key },
+            offset,
+            maxChars
+          );
+        }
+      }
+      throw new ABError(404, "translation_unavailable", "No Agent-Zotero translation found for this item");
+    }
+
     let att = await resolveAttachment(item);
+
+    // 2. Explicit agent-zotero cleaned source mode
+    if (source === "agent-zotero") {
+      let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
+      if (doc && Array.isArray(doc.blocks) && doc.blocks.length) {
+        let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
+        let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+        let fmt = formatAgentZoteroBlocks(doc, translations, null, "source");
+        return sliceFulltext(
+          {
+            content: fmt.text,
+            contentType: "text/markdown",
+            sourceType: "agent-zotero-doc",
+            attachmentKey: doc.attachmentKey || (att ? att.key : undefined),
+            extra: {
+              engine: doc.engine || "mineru",
+              totalPages: doc.totalPages || doc.pages || undefined,
+              totalBlocks: fmt.totalBlocks,
+              translatedBlocks: fmt.translatedBlocks,
+              hasGlossary: Array.isArray(glossary) && glossary.length > 0,
+              cleaned: !!(doc.autoCleanedVersion || doc.aiCleanedAt),
+            },
+          },
+          offset,
+          maxChars
+        );
+      }
+      let fp = "";
+      if (att) {
+        try {
+          let p = await att.getFilePathAsync();
+          if (p) fp = await attachmentFingerprint(p);
+        } catch (e) {}
+      }
+      let azMd = await readAgentZoteroMineruMd(cacheKey, fp);
+      if (azMd) {
+        return sliceFulltext(
+          { content: azMd, contentType: "text/markdown", sourceType: "agent-zotero-mineru-cache", attachmentKey: att ? att.key : undefined },
+          offset,
+          maxChars
+        );
+      }
+      let ftNote = findAgentZoteroFulltextNote(parentItem);
+      if (ftNote) {
+        let content = htmlToText(ftNote.getNote());
+        if (content && content.trim()) {
+          return sliceFulltext(
+            { content, contentType: "text/plain", sourceType: "agent-zotero-note", attachmentKey: ftNote.key },
+            offset,
+            maxChars
+          );
+        }
+      }
+      throw new ABError(404, "companion_cache_missing", "No Agent-Zotero parsed cache found for this item");
+    }
+
+    // 3. Auto mode: prefer Agent-Zotero cleaned doc.json and MinerU cache before Zotero/MinerU cloud
+    if (source === "auto" && ocr !== "force") {
+      let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
+      let docMatches =
+        doc &&
+        Array.isArray(doc.blocks) &&
+        doc.blocks.length > 0 &&
+        (!att || !doc.attachmentKey || doc.attachmentKey === att.key);
+      if (docMatches) {
+        let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
+        let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+        let fmt = formatAgentZoteroBlocks(doc, translations, null, "source");
+        if (fmt.text && fmt.text.trim()) {
+          return sliceFulltext(
+            {
+              content: fmt.text,
+              contentType: "text/markdown",
+              sourceType: "agent-zotero-doc",
+              attachmentKey: doc.attachmentKey || (att ? att.key : undefined),
+              extra: {
+                engine: doc.engine || "mineru",
+                totalPages: doc.totalPages || doc.pages || undefined,
+                totalBlocks: fmt.totalBlocks,
+                translatedBlocks: fmt.translatedBlocks,
+                hasGlossary: Array.isArray(glossary) && glossary.length > 0,
+                cleaned: !!(doc.autoCleanedVersion || doc.aiCleanedAt),
+              },
+            },
+            offset,
+            maxChars
+          );
+        }
+      }
+      if (att) {
+        try {
+          let attPath = await att.getFilePathAsync();
+          if (attPath) {
+            let fp = await attachmentFingerprint(attPath);
+            let azMd = await readAgentZoteroMineruMd(cacheKey, fp);
+            if (azMd) {
+              return sliceFulltext(
+                { content: azMd, contentType: "text/markdown", sourceType: "agent-zotero-mineru-cache", attachmentKey: att.key },
+                offset,
+                maxChars
+              );
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
     if (!att) {
       throw new ABError(404, "no_attachment", "Item has no readable attachment (need a PDF/EPUB/text file attachment)");
     }
+
+    // 4. Explicit mineru mode: reuse Agent-Zotero MinerU cache when not forcing re-OCR
+    if (source === "mineru") {
+      let path = await ensureAttachmentFile(att);
+      if (ocr !== "force") {
+        let fp = await attachmentFingerprint(path);
+        let azMd = await readAgentZoteroMineruMd(cacheKey, fp);
+        if (azMd) {
+          return sliceFulltext(
+            { content: azMd, contentType: "text/markdown", sourceType: "agent-zotero-mineru-cache", attachmentKey: att.key },
+            offset,
+            maxChars
+          );
+        }
+      }
+      if (att.attachmentContentType !== "application/pdf") {
+        throw new ABError(415, "unsupported_type", "Only PDFs can be OCR'd with MinerU");
+      }
+      if (!scopeEnabled("files")) {
+        throw new ABError(415, "extraction_unavailable", "OCR is disabled because the files scope is off (PDFs would be uploaded to MinerU)");
+      }
+      if (!mineruToken()) {
+        throw new ABError(415, "extraction_unavailable", "Set a MinerU token in Zotero → Settings → Zotero-Agent to OCR scanned PDFs automatically");
+      }
+      let result = await mineruText(att, path, ocr === "force");
+      if (result.pending) {
+        return {
+          status: "pending",
+          attachmentKey: att.key,
+          jobId: result.jobId,
+          mineruState: result.state,
+          ...(result.progress ? { progress: result.progress } : {}),
+          deadlineMs: MINERU_DEADLINE_MS,
+          hint:
+            "OCR runs in the background in Zotero — keep working and call zotero_get_fulltext again later for this key. " +
+            "The result is cached and indexed when it completes; the job fails with ocr_timeout after 600 seconds.",
+        };
+      }
+      return sliceFulltext(
+        {
+          content: result.content,
+          contentType: "text/markdown",
+          sourceType: result.cached ? "mineru-cache" : "mineru",
+          attachmentKey: att.key,
+          extra: { indexed: result.indexed === true, ...(result.indexError ? { indexError: result.indexError } : {}) },
+        },
+        offset,
+        maxChars
+      );
+    }
+
     let contentType = att.attachmentContentType;
     if (Zotero.Fulltext.isCachedMIMEType(contentType)) {
       // Resolve the file first: a missing file used to surface as an
@@ -1254,28 +1751,56 @@ var AgentMCP = new function () {
         try {
           md5 = (await a.attachmentHash) || (await a.attachmentMD5) || null;
         } catch (e) {}
-        out.attachments.push({
+        let title = a.getField("title") || null;
+        let contentType = a.attachmentContentType || null;
+        let tags = [];
+        try {
+          tags = (a.getTags ? a.getTags() : []).map((t) => t.tag || t).filter(Boolean);
+        } catch (e) {}
+        let entry = {
           key: a.key,
-          title: a.getField("title") || null,
+          title,
           filename: a.attachmentFilename || null,
-          contentType: a.attachmentContentType || null,
+          contentType,
           linkMode: a.attachmentLinkMode,
           md5,
-        });
+        };
+        if (tags.length) entry.tags = tags;
+        if (
+          contentType === "text/markdown" &&
+          (tags.includes("Agent-Zotero") || (title && AZ_BILINGUAL_MD_RE.test(title)))
+        ) {
+          entry.role = "agent-zotero-bilingual";
+        }
+        out.attachments.push(entry);
       }
     } catch (e) {}
     try {
       let notes = Zotero.Items.get(item.getNotes());
       for (let n of notes) {
         if (n.deleted) continue;
-        let fullText = htmlToText(n.getNote());
-        out.notes.push({
+        let rawHtml = n.getNote();
+        let fullText = htmlToText(rawHtml);
+        let firstLine = (fullText.split(/\r?\n/).find((l) => l.trim()) || "").trim().slice(0, 120);
+        let tags = [];
+        try {
+          tags = (n.getTags ? n.getTags() : []).map((t) => t.tag || t).filter(Boolean);
+        } catch (e) {}
+        let entry = {
           key: n.key,
+          title: firstLine || null,
           text: fullText.slice(0, 2000),
           totalChars: fullText.length,
           truncated: fullText.length > 2000,
           dateModified: n.dateModified,
-        });
+        };
+        if (tags.length) entry.tags = tags;
+        if (tags.includes(AZ_FULLTEXT_NOTE_TAG) || AZ_FULLTEXT_NOTE_RE.test(String(rawHtml || "").trim()) || AZ_FULLTEXT_TITLE_RE.test(firstLine)) {
+          entry.role = "agent-zotero-fulltext";
+        } else if (tags.includes("Agent-Zotero")) {
+          entry.role = "agent-zotero-note";
+        }
+        out.notes.push(entry);
       }
     } catch (e) {}
     return out;
@@ -2591,6 +3116,17 @@ var AgentMCP = new function () {
       let v = ctx && ctx.params ? ctx.params.get("verbose") : "";
       verbose = v === "1" || v === "true";
     } catch (e) {}
+    let companion = {
+      installed: Boolean(Zotero.AgentZotero),
+      enabled: Boolean(
+        Zotero.AgentZotero &&
+          (typeof Zotero.AgentZotero.isEnabled === "function" ? Zotero.AgentZotero.isEnabled() : true)
+      ),
+      version:
+        Zotero.AgentZotero && typeof Zotero.AgentZotero.getVersion === "function"
+          ? String(Zotero.AgentZotero.getVersion() || "") || null
+          : null,
+    };
     let out = {
       plugin: "zotero-agent-mcp",
       version: String(AgentMCP.version),
@@ -2599,6 +3135,8 @@ var AgentMCP = new function () {
       enabled: !!getPref("enabled"),
       scopes: enabledScopes(),
       libraries: await allLibrariesJSON(),
+      companion,
+      mineruConfigured: Boolean(mineruToken()),
       endpointCount: ROUTES.length,
       startupMs: AgentMCP.startupMs ?? null,
       time: new Date().toISOString(),
@@ -2800,10 +3338,75 @@ var AgentMCP = new function () {
     let maxChars = clampInt(ctx.params.get("maxChars") ?? ctx.params.get("max_chars"), 100, MAX_FULLTEXT_CHARS_HARD, MAX_FULLTEXT_CHARS_DEFAULT);
     let ocr = String(ctx.params.get("ocr") || "auto").toLowerCase();
     if (ocr !== "auto" && ocr !== "force" && ocr !== "never") ocr = "auto";
-    let out = await getFulltext(item, offset, maxChars, { ocr });
+    let source = String(ctx.params.get("source") || "auto").toLowerCase();
+    if (!["auto", "agent-zotero", "bilingual", "translation", "zotero", "mineru"].includes(source)) {
+      source = "auto";
+    }
+    let out = await getFulltext(item, offset, maxChars, { ocr, source });
     out.key = item.key;
     out.libraryID = libraryID;
     return out;
+  };
+
+  const hCompanion = async (ctx) => {
+    let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
+    let item = await findItem(libraryID, ctx.pathParams.key);
+    let parentItem = await resolveParentRegularItem(item);
+    let cacheKey = parentItem.key;
+
+    let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
+    let translations = (await readAgentZoteroJSON(cacheKey, "translations.json")) || {};
+    let glossaryRaw = await readAgentZoteroJSON(cacheKey, "glossary.json");
+    let glossary = Array.isArray(glossaryRaw) ? glossaryRaw : [];
+    let sessionsRaw = await readAgentZoteroJSON(cacheKey, "chat-sessions.json");
+    let chatSessions =
+      sessionsRaw && Array.isArray(sessionsRaw.sessions)
+        ? sessionsRaw.sessions.map((s) => ({
+            id: s.id || "",
+            title: s.title || "",
+            msgCount: Array.isArray(s.messages) ? s.messages.length : 0,
+            updatedAt: s.updatedAt || null,
+          }))
+        : [];
+
+    let blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : [];
+    let translatedBlocks = 0;
+    let toc = [];
+    for (let b of blocks) {
+      if (!b) continue;
+      let tr = translations[b.id] ? String(translations[b.id]).trim() : "";
+      if (tr) translatedBlocks++;
+      if (b.type === "heading" && toc.length < 60 && String(b.text || "").trim()) {
+        let entry = {
+          id: b.id,
+          page: b.page || 1,
+          level: b.level || 2,
+          text: String(b.text).replace(/\s+/g, " ").trim().slice(0, 120),
+        };
+        if (tr) entry.translation = tr.replace(/^#+\s+/, "").replace(/\s+/g, " ").trim().slice(0, 120);
+        toc.push(entry);
+      }
+    }
+
+    let ftNote = findAgentZoteroFulltextNote(parentItem);
+    let biAtt = findAgentZoteroBilingualAttachment(parentItem);
+
+    return {
+      key: cacheKey,
+      libraryID,
+      parsed: blocks.length > 0,
+      engine: doc ? doc.engine || null : null,
+      pages: doc ? doc.totalPages || doc.pages || null : null,
+      totalBlocks: blocks.length,
+      cleaned: doc ? !!(doc.autoCleanedVersion || doc.aiCleanedAt) : false,
+      translatedBlocks,
+      translationComplete: blocks.length > 0 && translatedBlocks >= blocks.filter((b) => b && b.type !== "figure" && b.type !== "code").length && translatedBlocks > 0,
+      toc,
+      glossary,
+      chatSessions,
+      fulltextNoteKey: ftNote ? ftNote.key : null,
+      bilingualAttachmentKey: biAtt ? biAtt.key : null,
+    };
   };
 
   const hAnnotations = async (ctx) => {
@@ -3866,6 +4469,7 @@ var AgentMCP = new function () {
     { path: "/zotero-agent-mcp/item/:key/fulltext/set", scope: "fulltext", handler: hSetFulltext, methods: ["POST"] },
     { path: "/zotero-agent-mcp/item/:key/annotations", scope: "annotations", handler: hAnnotations },
     { path: "/zotero-agent-mcp/item/:key/children", scope: "read", handler: hChildren },
+    { path: "/zotero-agent-mcp/item/:key/companion", scope: "read", handler: hCompanion },
     { path: "/zotero-agent-mcp/item/:key/cite", scope: "export", handler: hCite },
     { path: "/zotero-agent-mcp/item/:key/file", scope: "files", handler: hFile },
     { path: "/zotero-agent-mcp/item/:key/path", scope: "files", handler: hAttachmentPath },
@@ -3914,14 +4518,19 @@ var AgentMCP = new function () {
     let registeredMs = Date.now() - t0;
 
     // Register the settings pane (auto-unregistered on plugin shutdown)
-    Zotero.PreferencePanes.register({
-      pluginID: id,
-      src: rootURI + "prefs.xhtml",
-      scripts: [rootURI + "prefs.js"],
-      image: rootURI + "icons/prefs-64.png",
-      id: "zotero-agent-mcp-prefs",
-      label: "Zotero-Agent",
-    }).catch((e) => Zotero.logError(e));
+    // Await so Zotero-Agent always appears before Agent-Zotero in the sidebar.
+    try {
+      await Zotero.PreferencePanes.register({
+        pluginID: id,
+        src: rootURI + "prefs.xhtml",
+        scripts: [rootURI + "prefs.js"],
+        image: rootURI + "icons/prefs-64.png",
+        id: "zotero-agent-mcp-prefs",
+        label: "Zotero-Agent",
+      });
+    } catch (e) {
+      Zotero.logError(e);
+    }
 
     // Deferred maintenance: optional legacy migration, file
     // release, client config sync, daily audit rotation. Nothing here is needed to answer a request.

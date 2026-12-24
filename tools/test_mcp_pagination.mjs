@@ -433,6 +433,18 @@ try {
   await rpc("tools/call", { name: "zotero_delete", arguments: { target: "tags", tags: ["old-tag"] } });
   await rpc("tools/call", { name: "zotero_delete", arguments: { target: "saved_search", key: "SRC00001" } });
 
+  // v0.99.0: zotero_get_item include=["companion"] and zotero_get_fulltext source param
+  await rpc("tools/call", {
+    name: "zotero_get_item",
+    arguments: { key: "ITM00001", include: ["children", "companion"] },
+  });
+  await rpc("tools/call", {
+    name: "zotero_get_fulltext",
+    arguments: { key: "ITM00001", source: "bilingual" },
+  });
+  const ftBiReq = recorded.find((r) => r.path === "/zotero-agent-mcp/item/ITM00001/fulltext" && r.query.source === "bilingual");
+  assert.ok(ftBiReq, "expected zotero_get_fulltext to pass source=bilingual");
+
   // Spot-check recorded endpoints & params
   const paths = recorded.map((r) => `${r.method} ${r.path}`);
   for (const expected of [
@@ -453,6 +465,7 @@ try {
     "GET /zotero-agent-mcp/item/ITM00001",
     "GET /zotero-agent-mcp/item/ITM00001/annotations",
     "GET /zotero-agent-mcp/item/ITM00001/path",
+    "GET /zotero-agent-mcp/item/ITM00001/companion",
     "GET /zotero-agent-mcp/item/ATT00001/fulltext",
     "GET /zotero-agent-mcp/item/ITM00001/cite",
     "POST /zotero-agent-mcp/item",

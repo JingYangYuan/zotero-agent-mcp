@@ -33,8 +33,9 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
             const man = JSON.parse(fs.readFileSync("plugin/manifest.json", "utf8")).version;
             const bridge = fs.readFileSync("bridge/zotero-agent-mcp.mjs", "utf8").match(/const VERSION = "([^"]+)"/)?.[1];
-            if (!pkg || pkg !== man || pkg !== bridge) {
-              throw new Error(`Version mismatch: package=${pkg} manifest=${man} bridge=${bridge}`);
+            const az = fs.readFileSync("plugin/agent-zotero/core/companion.js", "utf8").match(/version:\s*"([^"]+)"/)?.[1];
+            if (!pkg || pkg !== man || pkg !== bridge || pkg !== az) {
+              throw new Error(`Version mismatch: package=${pkg} manifest=${man} bridge=${bridge} companion=${az}`);
             }
             process.stdout.write(pkg);
           ')
@@ -45,21 +46,20 @@ jobs:
             exit 1
           fi
 
-      - name: Run syntax, Windows path, config merge, and benchmark tests
+      - name: Run unit, path, config merge, pagination, and benchmark tests
         run: |
-          node --check plugin/zotero-agent-mcp.js
-          node --check plugin/bootstrap.js
-          node --check plugin/prefs.js
-          node --check bridge/zotero-agent-mcp.mjs
           node tools/test_windows_paths.mjs
           node tools/test_config_merge.mjs
           node tools/test_mcp_pagination.mjs
           node tools/bench.mjs --runs=3
 
-      - name: Build XPI and verify embedded sources
+      - name: Build unified XPI and verify embedded sources
         run: |
           bash tools/build.sh
-          git diff --exit-code plugin/bridge-source.js plugin/skill-source.js plugin/clients-source.js
+          git diff --exit-code plugin/bridge-source.js plugin/skill-source.js plugin/clients-source.js plugin/agent-zotero/core/python-extractor-source.js plugin/agent-zotero/core/popup-css-source.js
+
+      - name: Run Agent-Zotero smoke tests against built XPI
+        run: node tools/test_agent_zotero.mjs
 
       - name: Generate update.json and release notes
         run: |
@@ -74,7 +74,7 @@ jobs:
                 updates: [
                   {
                     version: man.version,
-                    update_link: `https://github.com/${repo}/releases/download/release/zotero-agent-mcp.xpi`,
+                    update_link: `https://github.com/${repo}/releases/download/release/zotero-agent-zotero.xpi`,
                     applications: {
                       zotero: {
                         strict_min_version: z.strict_min_version,
@@ -91,7 +91,7 @@ jobs:
           const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
           const lines = changelog.split(/\r?\n/);
           const startIdx = lines.findIndex((l) => l === `## ${man.version}` || l.startsWith(`## ${man.version} `));
-          let notes = `Zotero-Agent-MCP v${man.version}`;
+          let notes = `Zotero-Agent-Zotero v${man.version}`;
           if (startIdx >= 0) {
             let endIdx = lines.findIndex((l, i) => i > startIdx && /^## /.test(l));
             if (endIdx < 0) endIdx = lines.length;
@@ -112,11 +112,11 @@ jobs:
           git push -f origin release
 
           if gh release view release >/dev/null 2>&1; then
-            gh release edit release --title "Zotero-Agent-MCP v${VERSION}" --notes-file build/release-notes.md
-            gh release upload release build/zotero-agent-mcp.xpi build/update.json --clobber
+            gh release edit release --title "Zotero-Agent-Zotero v${VERSION}" --notes-file build/release-notes.md
+            gh release upload release build/zotero-agent-zotero.xpi build/update.json --clobber
           else
-            gh release create release build/zotero-agent-mcp.xpi build/update.json \
-              --title "Zotero-Agent-MCP v${VERSION}" --notes-file build/release-notes.md
+            gh release create release build/zotero-agent-zotero.xpi build/update.json \
+              --title "Zotero-Agent-Zotero v${VERSION}" --notes-file build/release-notes.md
           fi
 
           if ! git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
@@ -125,19 +125,19 @@ jobs:
           fi
 
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            gh release edit "v${VERSION}" --title "Zotero-Agent-MCP v${VERSION}" --notes-file build/release-notes.md
-            gh release upload "v${VERSION}" build/zotero-agent-mcp.xpi build/update.json --clobber
+            gh release edit "v${VERSION}" --title "Zotero-Agent-Zotero v${VERSION}" --notes-file build/release-notes.md
+            gh release upload "v${VERSION}" build/zotero-agent-zotero.xpi build/update.json --clobber
           else
-            gh release create "v${VERSION}" build/zotero-agent-mcp.xpi build/update.json \
-              --title "Zotero-Agent-MCP v${VERSION}" --notes-file build/release-notes.md
+            gh release create "v${VERSION}" build/zotero-agent-zotero.xpi build/update.json \
+              --title "Zotero-Agent-Zotero v${VERSION}" --notes-file build/release-notes.md
           fi
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zotero-agent-mcp-v${{ env.VERSION }}
+          name: zotero-agent-zotero-v${{ env.VERSION }}
           path: |
-            build/zotero-agent-mcp.xpi
+            build/zotero-agent-zotero.xpi
             build/update.json
 
   publish-npm:

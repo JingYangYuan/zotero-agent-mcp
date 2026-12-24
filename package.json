@@ -1,7 +1,7 @@
 {
   "name": "zotero-agent-mcp",
-  "version": "0.9.0",
-  "description": "Zero-dependency MCP bridge for Zotero-Agent-MCP (Claude, Cursor, Codex, Gemini, ZCode, VS Code)",
+  "version": "0.99.0",
+  "description": "Zero-dependency MCP bridge for Zotero-Agent-Zotero (Claude, Cursor, Codex, Gemini, ZCode, VS Code)",
   "type": "module",
   "bin": {
     "zotero-agent-mcp": "bridge/zotero-agent-mcp.mjs"
@@ -15,7 +15,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JingYangYuan/zotero-agent-mcp.git"
+    "url": "git+https://github.com/JingYangYuan/zotero-agent-zotero.git"
   },
   "keywords": [
     "zotero",

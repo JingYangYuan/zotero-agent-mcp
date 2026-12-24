@@ -28,7 +28,10 @@
     "zh-CN": {
       service: "服务", enableService: "启用服务",
       show: "显示", hide: "隐藏", copy: "复制",
-      fulltextSection: "全文与附件", mineruPlaceholder: "留空 = 不启用扫描件 OCR",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 不启用扫描件 OCR",
+      testMineru: "测试", mineruModel: "MinerU 模型", mineruLang: "文档语言",
+      mineruOcr: "强制 OCR（防知网/华光字体层缺字）",
+      mineruTesting: "正在校验 MinerU API Key…", mineruOk: "MinerU API Key 有效", mineruFail: "MinerU 校验失败",
       agentsSection: "接入 agent", detecting: "检测中…", applyAll: "全部接入",
       test: "连接测试", autosync: "启动时自动同步已安装的客户端",
       installSkill: "安装 skill", undoSkill: "撤销 skill",
@@ -73,7 +76,10 @@
     "zh-TW": {
       service: "服務", enableService: "啟用服務",
       show: "顯示", hide: "隱藏", copy: "複製",
-      fulltextSection: "全文與附件", mineruPlaceholder: "留空 = 不啟用掃描件 OCR",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 不啟用掃描件 OCR",
+      testMineru: "測試", mineruModel: "MinerU 模型", mineruLang: "文件語言",
+      mineruOcr: "強制 OCR（防字型層缺字）",
+      mineruTesting: "正在驗證 MinerU API Key…", mineruOk: "MinerU API Key 有效", mineruFail: "MinerU 驗證失敗",
       agentsSection: "接入 agent", detecting: "偵測中…", applyAll: "全部接入",
       test: "連線測試", autosync: "啟動時自動同步已安裝的用戶端",
       installSkill: "安裝 skill", undoSkill: "撤銷 skill",
@@ -118,7 +124,10 @@
     en: {
       service: "Service", enableService: "Enable service",
       show: "Show", hide: "Hide", copy: "Copy",
-      fulltextSection: "Full text & files", mineruPlaceholder: "Empty = OCR disabled",
+      fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = OCR disabled",
+      testMineru: "Test", mineruModel: "MinerU model", mineruLang: "Document language",
+      mineruOcr: "Force OCR (prevent missing glyphs in CJK PDFs)",
+      mineruTesting: "Checking MinerU API Key…", mineruOk: "MinerU API Key is valid", mineruFail: "MinerU check failed",
       agentsSection: "Connect agents", detecting: "Detecting…", applyAll: "Connect all",
       test: "Test connection", autosync: "Auto-sync installed clients at startup",
       installSkill: "Install skill", undoSkill: "Remove skill",
@@ -163,7 +172,10 @@
     ja: {
       service: "サービス", enableService: "サービスを有効化",
       show: "表示", hide: "隠す", copy: "コピー",
-      fulltextSection: "全文と添付ファイル", mineruPlaceholder: "空欄 = スキャン PDF の OCR 無効",
+      fulltextSection: "全文解析", mineruPlaceholder: "空欄 = スキャン PDF の OCR 無効",
+      testMineru: "テスト", mineruModel: "MinerU モデル", mineruLang: "文書言語",
+      mineruOcr: "強制 OCR（文字欠落防止）",
+      mineruTesting: "MinerU API Key を確認中…", mineruOk: "MinerU API Key は有効です", mineruFail: "MinerU 確認に失敗",
       agentsSection: "エージェント接続", detecting: "検出中…", applyAll: "すべて接続",
       test: "接続テスト", autosync: "起動時にインストール済みクライアントを自動同期",
       installSkill: "スキルをインストール", undoSkill: "スキルを削除",
@@ -587,10 +599,27 @@
       deep = { error: String((e && e.message) || e) };
     }
     let msg;
-    if (deep && deep.mcpOk) msg = t("testOk", { ms: deep.ms, tools: deep.tools });
-    else if (deep && deep.nodeOk) msg = t("testFail", { err: deep.error || t("unknownError") });
-    else msg = t("testIncomplete", { err: (deep && deep.error) || t("cannotStartNode") });
+    let detail = "";
+    if (deep && deep.mcpOk) {
+      msg = t("testOk", { ms: deep.ms, tools: deep.tools });
+    } else if (deep && deep.nodeOk) {
+      msg = t("testFail", { err: deep.error || t("unknownError") });
+      detail = deep.error || "";
+    } else {
+      msg = t("testIncomplete", { err: (deep && deep.error) || t("cannotStartNode") });
+      detail = (deep && deep.error) || "";
+    }
     if (out) out.textContent = msg;
+    let pre = $("zam-test-detail");
+    if (pre) {
+      if (detail && detail.length > 40) {
+        pre.removeAttribute("hidden");
+        pre.textContent = detail;
+      } else {
+        pre.setAttribute("hidden", "hidden");
+        pre.textContent = "";
+      }
+    }
     state.busy = false;
     setBusy(btn, false);
   }
@@ -717,17 +746,21 @@
     $("ab-test")?.addEventListener("command", runTest);
     bindCheck("ab-autosync", "autoSync");
 
-    // MinerU OCR settings
+    // MinerU OCR settings (mirrored bidirectionally with Agent-Zotero)
     let mineruInput = $("ab-mineru-token");
     if (mineruInput) {
       mineruInput.value = String(P("mineruToken") || "");
-      mineruInput.addEventListener("change", () => {
+      let saveKey = () => {
         let v = mineruInput.value.trim();
         S("mineruToken", v);
         try {
           api().setMineruToken(v).catch(() => {});
         } catch (e) {}
-        toast(v ? t("mineruSaved") : t("mineruCleared"));
+      };
+      mineruInput.addEventListener("input", saveKey);
+      mineruInput.addEventListener("change", () => {
+        saveKey();
+        toast(mineruInput.value.trim() ? t("mineruSaved") : t("mineruCleared"));
       });
     }
     $("ab-mineru-toggle")?.addEventListener("command", () => {
@@ -736,6 +769,48 @@
       mineruInput.setAttribute("type", show ? "text" : "password");
       $("ab-mineru-toggle").setAttribute("label", show ? t("hide") : t("show"));
     });
+    $("ab-mineru-test")?.addEventListener("command", async () => {
+      let btn = $("ab-mineru-test");
+      let out = $("zam-mineru-result");
+      if (typeof api().testMineruToken !== "function") return;
+      setBusy(btn, true);
+      if (out) out.textContent = t("mineruTesting");
+      try {
+        let tok = mineruInput ? mineruInput.value.trim() : "";
+        let res = await api().testMineruToken(tok);
+        if (out) out.textContent = `✓ ${res.message}`;
+        toast(t("mineruOk"));
+      } catch (e) {
+        if (out) out.textContent = `✗ ${(e && e.message) || e}`;
+        toast(t("mineruFail"));
+      } finally {
+        setBusy(btn, false);
+      }
+    });
+    let mineruModel = $("ab-mineru-model");
+    if (mineruModel) {
+      mineruModel.value = String(P("mineruModelVersion") || "vlm");
+      mineruModel.addEventListener("command", () => {
+        if (typeof api().syncMineruOption === "function") api().syncMineruOption("mineruModelVersion", mineruModel.value);
+        else S("mineruModelVersion", mineruModel.value);
+      });
+    }
+    let mineruLang = $("ab-mineru-lang");
+    if (mineruLang) {
+      mineruLang.value = String(P("mineruLanguage") || "ch");
+      mineruLang.addEventListener("command", () => {
+        if (typeof api().syncMineruOption === "function") api().syncMineruOption("mineruLanguage", mineruLang.value);
+        else S("mineruLanguage", mineruLang.value);
+      });
+    }
+    let mineruOcr = $("ab-mineru-ocr");
+    if (mineruOcr) {
+      mineruOcr.checked = P("mineruIsOcr") !== false;
+      mineruOcr.addEventListener("command", () => {
+        if (typeof api().syncMineruOption === "function") api().syncMineruOption("mineruIsOcr", !!mineruOcr.checked);
+        else S("mineruIsOcr", !!mineruOcr.checked);
+      });
+    }
     $("ab-mineru-link")?.addEventListener("click", () => {
       try {
         Zotero.launchURL("https://mineru.net/apiManage");

@@ -57,15 +57,37 @@
     </groupbox>
 
     <groupbox>
-      <label><html:h2 data-i18n="fulltextSection">全文与附件</html:h2></label>
+      <label><html:h2 data-i18n="fulltextSection">全文解析</html:h2></label>
       <hbox align="center">
         <label value="MinerU Token" control="ab-mineru-token"/>
         <html:input id="ab-mineru-token" type="password" class="zam-mono"
                     spellcheck="false" style="flex:1;min-width:150px"
                     data-i18n-ph="mineruPlaceholder" placeholder="留空 = 不启用扫描件 OCR"/>
         <button id="ab-mineru-toggle" data-i18n="show" label="显示"/>
+        <button id="ab-mineru-test" data-i18n="testMineru" label="测试"/>
       </hbox>
       <description id="ab-mineru-link" class="zam-link">https://mineru.net/apiManage</description>
+      <hbox align="center" style="margin-top:6px">
+        <label value="MinerU 模型" data-i18n="mineruModel" control="ab-mineru-model"/>
+        <menulist id="ab-mineru-model" style="min-width:130px">
+          <menupopup>
+            <menuitem value="vlm" label="VLM（推荐）"/>
+            <menuitem value="pipeline" label="Pipeline"/>
+          </menupopup>
+        </menulist>
+        <spacer flex="1"/>
+        <label value="文档语言" data-i18n="mineruLang" control="ab-mineru-lang"/>
+        <menulist id="ab-mineru-lang" style="min-width:130px">
+          <menupopup>
+            <menuitem value="ch" label="中英混合（默认）"/>
+            <menuitem value="en" label="English"/>
+            <menuitem value="japan" label="日本語"/>
+            <menuitem value="korean" label="한국어"/>
+          </menupopup>
+        </menulist>
+      </hbox>
+      <checkbox id="ab-mineru-ocr" data-i18n="mineruOcr" label="强制 OCR（防知网/华光字体层缺字）" native="true" style="margin-top:6px"/>
+      <description id="zam-mineru-result" class="zam-hint"/>
     </groupbox>
 
     <groupbox>
@@ -93,6 +115,7 @@
         <html:pre id="zam-manual-preview" class="zam-code" hidden="hidden"/>
       </vbox>
       <description id="zam-test-result"/>
+      <html:pre id="zam-test-detail" class="zam-code" hidden="hidden"/>
     </groupbox>
 
     <groupbox>

@@ -1,9 +1,16 @@
 #!/bin/bash
-# Install the built xpi into the local Zotero profile (Zotero must be closed).
+# Install the unified zotero-agent-zotero.xpi into the local Zotero profile.
+# Installs as zotero-agent-mcp@yjy.dev.xpi (preserving existing prefs/upgrade identity)
+# and removes the legacy standalone agent-zotero@yjy.dev.xpi if present.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="$HOME/Library/Application Support/Zotero/Profiles/9x3rvg9b.default"
-XPI="$ROOT/build/zotero-agent-mcp.xpi"
+XPI="$ROOT/build/zotero-agent-zotero.xpi"
+
+if [ ! -f "$XPI" ]; then
+  echo "ERROR: $XPI not found — run 'bash tools/build.sh' first" >&2
+  exit 1
+fi
 
 if pgrep -f "Zotero.app/Contents/MacOS" >/dev/null 2>&1; then
   echo "Zotero is running — quitting it first..."
@@ -19,6 +26,10 @@ if pgrep -f "Zotero.app/Contents/MacOS" >/dev/null 2>&1; then
 fi
 
 cp "$XPI" "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
+if [ -f "$PROFILE/extensions/agent-zotero@yjy.dev.xpi" ]; then
+  rm -f "$PROFILE/extensions/agent-zotero@yjy.dev.xpi"
+  echo "Removed legacy standalone $PROFILE/extensions/agent-zotero@yjy.dev.xpi"
+fi
 
 # Zotero 10/11 set extensions.startupScanScopes=0 by default; clear the cached
 # app build/version lines so Zotero rescans extensions/ on next startup.
@@ -36,4 +47,4 @@ PYEOF
   fi
 fi
 
-echo "Installed to $PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
+echo "Installed unified plugin to $PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"

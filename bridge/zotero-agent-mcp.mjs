@@ -15,7 +15,7 @@
 
 import readline from "node:readline";
 
-const VERSION = "0.9.0";
+const VERSION = "0.99.0";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };
@@ -194,7 +194,7 @@ const TOOLS_ALL = [
       type: "object",
       properties: {
         key: KEY,
-        include: { type: "array", items: { type: "string", enum: ["children", "annotations", "path"] } },
+        include: { type: "array", items: { type: "string", enum: ["children", "annotations", "path", "companion"] } },
         library: LIB,
       },
       required: ["key"],
@@ -212,6 +212,7 @@ const TOOLS_ALL = [
         offset: N,
         max_chars: { type: "number", description: "def 200000" },
         ocr: { type: "string", enum: ["auto", "force", "never"], description: "def auto" },
+        source: { type: "string", enum: ["auto", "agent-zotero", "bilingual", "translation", "zotero", "mineru"], description: "def auto" },
       },
       required: ["key"],
     },
@@ -503,22 +504,23 @@ async function handleGetItem(args) {
   let include = [];
   if (args.include !== undefined) {
     if (!Array.isArray(args.include)) {
-      throw new Error("Parameter 'include' must be an array of 'children', 'annotations', 'path'");
+      throw new Error("Parameter 'include' must be an array of 'children', 'annotations', 'path', 'companion'");
     }
     for (const raw of args.include) {
       const v = String(raw).toLowerCase();
-      if (!["children", "annotations", "path"].includes(v)) {
-        throw new Error(`Invalid include '${raw}'; expected children|annotations|path`);
+      if (!["children", "annotations", "path", "companion"].includes(v)) {
+        throw new Error(`Invalid include '${raw}'; expected children|annotations|path|companion`);
       }
       if (!include.includes(v)) include.push(v);
     }
   }
 
   const query = { library: args.library };
-  const [item, annotationsRes, pathRes] = await Promise.all([
+  const [item, annotationsRes, pathRes, companionRes] = await Promise.all([
     api(`/item/${encKey}`, { query }),
     include.includes("annotations") ? api(`/item/${encKey}/annotations`, { query }) : null,
     include.includes("path") ? api(`/item/${encKey}/path`, { query }) : null,
+    include.includes("companion") ? api(`/item/${encKey}/companion`, { query }) : null,
   ]);
 
   if (include.includes("children") && item.children === undefined) {
@@ -529,6 +531,9 @@ async function handleGetItem(args) {
   }
   if (pathRes) {
     item.attachmentPath = pathRes;
+  }
+  if (companionRes) {
+    item.companion = companionRes;
   }
   return item;
 }
@@ -827,6 +832,7 @@ async function callTool(name, args) {
           offset: args.offset,
           maxChars: pick(args, "max_chars", "maxChars"),
           ocr: args.ocr,
+          source: args.source,
         },
       });
     case "zotero_cite":
@@ -845,7 +851,7 @@ async function callTool(name, args) {
       return handleDelete(args);
     default: {
       const hint = LEGACY_TOOL_HINTS[name];
-      throw new Error(hint ? `Unknown tool: ${name}. In v0.9.0 use ${hint}.` : `Unknown tool: ${name}`);
+      throw new Error(hint ? `Unknown tool: ${name}. In v0.99.0 use ${hint}.` : `Unknown tool: ${name}`);
     }
   }
 }

@@ -1,10 +1,10 @@
 {
   "manifest_version": 2,
-  "name": "Zotero-Agent",
-  "version": "0.9.0",
-  "description": "Let local AI agents read and file into your Zotero library: local HTTP API + zero-dependency MCP bridge (metadata, fulltext, annotations, citations, notes/tags, item creation), with one-click per-client setup detection.",
+  "name": "Zotero-Agent-Zotero",
+  "version": "0.99.0",
+  "description": "Zotero-Agent-Zotero: Unified Zotero 7–11 plugin combining Zotero-Agent (local HTTP API + zero-dependency MCP bridge for AI agents) and Agent-Zotero (PDF→Markdown bilingual reader + native local CLI streaming companion).",
   "author": "yjy",
-  "homepage_url": "https://github.com/JingYangYuan/zotero-agent-mcp",
+  "homepage_url": "https://github.com/JingYangYuan/zotero-agent-zotero",
   "icons": {
     "48": "icons/icon-48.png",
     "96": "icons/icon-96.png"
@@ -12,7 +12,7 @@
   "applications": {
     "zotero": {
       "id": "zotero-agent-mcp@yjy.dev",
-      "update_url": "https://github.com/JingYangYuan/zotero-agent-mcp/releases/download/release/update.json",
+      "update_url": "https://github.com/JingYangYuan/zotero-agent-zotero/releases/download/release/update.json",
       "strict_min_version": "7.0.0",
       "strict_max_version": "11.*"
     }

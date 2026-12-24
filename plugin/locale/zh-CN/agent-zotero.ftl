@@ -1,0 +1,11 @@
+agent-zotero-pane-header =
+    .label = Agent-Zotero
+agent-zotero-pane-sidenav =
+    .tooltiptext = Agent-Zotero（Markdown 对照与命令行伴读）
+agent-zotero-open-md-reader = 打开 Markdown 双语对照阅读
+agent-zotero-menu-open-md = Agent-Zotero：打开 MD 双语对照
+agent-zotero-menu-translate-all = Agent-Zotero：全文翻译（上下/并排）
+agent-zotero-menu-summarize = Agent-Zotero：生成全文导读
+agent-zotero-menu-explain-selection = AZ 解释
+agent-zotero-menu-translate-selection = AZ 翻译
+agent-zotero-prefs-label = Agent-Zotero

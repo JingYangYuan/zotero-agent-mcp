@@ -1,0 +1,246 @@
+<vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+      xmlns:html="http://www.w3.org/1999/xhtml"
+      id="agent-zotero-prefs">
+
+  <html:style>
+    #agent-zotero-prefs { max-width: 760px; }
+    .az-chip { padding: 0 7px; border-radius: 999px; font-size: 10.5px;
+      font-weight: 600; background: rgba(204,41,54,.14); color: #cc2936; }
+    .az-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px;
+      font-weight: 600; color: #2da44e; white-space: nowrap; }
+    .az-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .az-pill.off { color: rgba(127,127,127,.9); }
+    .az-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px;
+      color: rgba(127,127,127,.95); user-select: text; }
+    .az-name { font-size: 12.5px; font-weight: 600; min-width: 132px; }
+    .az-badge { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 999px;
+      border: 1px solid rgba(127,127,127,.35); color: rgba(127,127,127,.95); white-space: nowrap; }
+    .az-badge.ok { color: #2da44e; border-color: rgba(45,164,78,.5); background: rgba(45,164,78,.10); }
+    .az-badge.warn { color: #bf8700; border-color: rgba(191,135,0,.5); background: rgba(191,135,0,.10); }
+    .az-badge.bad { color: #cf222e; border-color: rgba(207,34,46,.45); background: rgba(207,34,46,.08); }
+    .az-client { padding: 4px 0; min-height: 28px; border-bottom: 1px solid rgba(127,127,127,.16); }
+    .az-client:last-of-type { border-bottom: 0; }
+    .az-client button { font-size: 11px; min-height: 22px; }
+    .az-more-row { padding: 6px 0 2px; }
+    .az-more-row button { font-size: 11px; min-height: 22px; }
+    .az-hint { font-size: 10px; color: rgba(127,127,127,.9); }
+    .az-link { color: #0a84ff; text-decoration: underline; cursor: pointer; font-size: 11px; }
+    .az-manual { margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+      border: 1px dashed rgba(127,127,127,.38); background: rgba(127,127,127,.06); }
+    .az-manual-title { font-size: 12px; font-weight: 600; }
+    .az-code { margin: 6px 0 0; padding: 7px 9px; border-radius: 5px; max-height: 180px;
+      overflow: auto; background: rgba(127,127,127,.10);
+      font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px;
+      line-height: 1.45; white-space: pre-wrap; word-break: break-all; user-select: text; }
+    .az-textarea { width: 100%; box-sizing: border-box; margin: 4px 0 6px; padding: 7px 9px;
+      border-radius: 5px; border: 1px solid rgba(127,127,127,.30); background: rgba(127,127,127,.06);
+      color: inherit; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px;
+      line-height: 1.45; resize: vertical; }
+    #az-toast { position: fixed; right: 14px; bottom: 12px; padding: 5px 11px; border-radius: 7px;
+      background: rgba(0,0,0,.8); color: #fff; font-size: 11.5px; opacity: 0;
+      transition: opacity .18s ease; pointer-events: none; z-index: 99; }
+    #az-toast.show { opacity: 1; }
+  </html:style>
+
+  <vbox class="main-section">
+
+    <hbox align="center" style="margin-bottom: 4px;">
+      <html:img id="az-logo" width="28" height="28" style="border-radius:7px;margin-right:10px" alt=""/>
+      <vbox flex="1">
+        <hbox align="center" style="gap: 8px;">
+          <html:span class="az-chip" id="az-version">v—</html:span>
+          <html:span class="az-pill" id="az-status">运行中</html:span>
+        </hbox>
+        <html:span class="az-mono" id="az-path">—</html:span>
+      </vbox>
+    </hbox>
+
+    <groupbox>
+      <label><html:h2>服务</html:h2></label>
+      <checkbox id="az-enabled" label="启用服务" native="true"/>
+      <checkbox id="az-autosave-item" label="原文与译文自动同步为条目笔记（兼容 Zotero-Agent）" native="true"/>
+    </groupbox>
+
+    <groupbox>
+      <label><html:h2>全文解析</html:h2></label>
+      <hbox align="center">
+        <label value="MinerU Token" control="az-mineru-token"/>
+        <html:input id="az-mineru-token" type="password" class="az-mono"
+                    spellcheck="false" style="flex:1;min-width:150px"
+                    placeholder="留空 = 自动回退本地 PyMuPDF"/>
+        <button id="az-mineru-toggle" label="显示"/>
+        <button id="az-mineru-test" label="测试"/>
+      </hbox>
+      <description id="az-mineru-link" class="az-link">https://mineru.net/apiManage</description>
+      <hbox align="center" style="margin-top:6px">
+        <label value="解析引擎" control="az-parser"/>
+        <menulist id="az-parser" style="min-width:130px">
+          <menupopup>
+            <menuitem value="mineru" label="MinerU（默认）"/>
+            <menuitem value="pymupdf" label="PyMuPDF"/>
+            <menuitem value="auto" label="自动回退"/>
+            <menuitem value="pdftotext" label="pdftotext"/>
+            <menuitem value="zotero" label="Zotero 索引"/>
+          </menupopup>
+        </menulist>
+        <checkbox id="az-extract-img" label="提取图片" native="true"/>
+        <checkbox id="az-mineru-ocr" label="强制 OCR" native="true"/>
+      </hbox>
+      <hbox align="center" style="margin-top:6px">
+        <label value="MinerU 模型" control="az-mineru-model"/>
+        <menulist id="az-mineru-model" style="min-width:130px">
+          <menupopup>
+            <menuitem value="vlm" label="VLM（推荐）"/>
+            <menuitem value="pipeline" label="Pipeline"/>
+          </menupopup>
+        </menulist>
+        <spacer flex="1"/>
+        <label value="文档语言" control="az-mineru-lang"/>
+        <menulist id="az-mineru-lang" style="min-width:130px">
+          <menupopup>
+            <menuitem value="ch" label="中英混合（默认）"/>
+            <menuitem value="en" label="English"/>
+            <menuitem value="japan" label="日本語"/>
+            <menuitem value="korean" label="한국어"/>
+          </menupopup>
+        </menulist>
+      </hbox>
+      <checkbox id="az-auto-clean" label="自动净化与 AI 精校原文（去页眉/接断句/补参考文献）" native="true" style="margin-top:6px"/>
+      <description id="az-mineru-result" class="az-hint"/>
+    </groupbox>
+
+    <groupbox>
+      <label><html:h2>Agent 伴读</html:h2></label>
+      <hbox align="center">
+        <description id="az-cli-summary" flex="1">检测中…</description>
+        <button id="az-btn-detect" label="检测"/>
+        <button id="az-btn-test" label="连接测试"/>
+      </hbox>
+      <vbox id="az-cli-list"/>
+      <vbox class="az-manual">
+        <html:div class="az-manual-title">未在列表中的客户端？自定义命令</html:div>
+        <description class="az-hint">填写任意本地 CLI 命令模板（支持 {{prompt}} / {{model}} 占位符，留空占位符时通过 stdin 传入）。</description>
+        <hbox align="center" style="margin-top:4px">
+          <html:input id="az-custom-tpl" type="text" class="az-mono"
+                      spellcheck="false" style="flex:1;min-width:150px"
+                      placeholder="ollama run qwen2.5:14b"/>
+          <button id="az-btn-use-custom" label="设为默认"/>
+        </hbox>
+      </vbox>
+      <description id="az-test-result"/>
+      <html:pre id="az-test-detail" class="az-code" hidden="hidden"/>
+    </groupbox>
+
+    <groupbox>
+      <label><html:h2>阅读与联动</html:h2></label>
+      <hbox align="center">
+        <label value="默认视图" control="az-view-mode"/>
+        <menulist id="az-view-mode" style="min-width:130px">
+          <menupopup>
+            <menuitem value="stacked" label="上下对照"/>
+            <menuitem value="side-by-side" label="左右并排"/>
+            <menuitem value="source" label="仅原文"/>
+            <menuitem value="target" label="仅译文"/>
+          </menupopup>
+        </menulist>
+        <spacer flex="1"/>
+        <label value="检索范围" control="az-lib-scope"/>
+        <menulist id="az-lib-scope" style="min-width:130px">
+          <menupopup>
+            <menuitem value="item" label="本篇"/>
+            <menuitem value="collection" label="本分类"/>
+            <menuitem value="library" label="全库"/>
+          </menupopup>
+        </menulist>
+      </hbox>
+      <hbox align="center" style="margin-top:6px">
+        <label value="目标语言" control="az-target-lang"/>
+        <html:input id="az-target-lang" type="text" style="flex:1;min-width:180px"
+                    placeholder="简体中文"/>
+      </hbox>
+      <hbox style="margin-top:6px">
+        <vbox flex="1">
+          <checkbox id="az-glossary-first" label="翻译前自动提取术语表" native="true"/>
+        </vbox>
+        <vbox flex="1">
+          <checkbox id="az-include-ctx" label="伴读自动附带正文上下文" native="true"/>
+        </vbox>
+      </hbox>
+    </groupbox>
+
+    <groupbox>
+      <label><html:h2>高级</html:h2></label>
+      <hbox align="center">
+        <description flex="1">路径 · 超时 · 代理 · 提示词 · 缓存</description>
+        <button id="az-adv-toggle" label="展开"/>
+      </hbox>
+
+      <vbox id="az-advanced" hidden="true">
+        <separator class="thin"/>
+        <hbox align="center">
+          <label value="CLI 路径" control="az-cli-path"/>
+          <html:input id="az-cli-path" type="text" class="az-mono" style="flex:1;min-width:180px"
+                      placeholder="留空 = 自动检测"/>
+        </hbox>
+        <hbox align="center" style="margin-top:4px">
+          <label value="指定模型" control="az-cli-model"/>
+          <html:input id="az-cli-model" type="text" class="az-mono" style="flex:1;min-width:180px"
+                      placeholder="留空 = 使用 CLI 默认模型"/>
+        </hbox>
+        <hbox align="center" style="margin-top:4px">
+          <label value="超时（秒）" control="az-timeout"/>
+          <html:input id="az-timeout" type="number" min="0" max="7200" style="width:90px" title="0 = 不限"/>
+          <spacer flex="1"/>
+          <label value="上下文上限" control="az-max-ctx"/>
+          <html:input id="az-max-ctx" type="number" min="0" max="500000" style="width:100px" title="0 = 全文"/>
+        </hbox>
+        <hbox align="center" style="margin-top:4px">
+          <label value="附加参数" control="az-extra-args"/>
+          <html:input id="az-extra-args" type="text" class="az-mono" style="flex:1;min-width:180px"/>
+        </hbox>
+
+        <separator class="thin"/>
+        <hbox align="center">
+          <label value="HTTP 代理" control="az-proxy"/>
+          <html:input id="az-proxy" type="text" class="az-mono" style="flex:1;min-width:180px"
+                      placeholder="http://127.0.0.1:7890"/>
+        </hbox>
+        <hbox align="center" style="margin-top:4px">
+          <label value="python3" control="az-python"/>
+          <html:input id="az-python" type="text" class="az-mono" style="flex:1;min-width:180px"/>
+        </hbox>
+        <hbox align="center" style="margin-top:4px">
+          <label value="MinerU URL" control="az-mineru-url"/>
+          <html:input id="az-mineru-url" type="text" class="az-mono" style="flex:1;min-width:180px"/>
+        </hbox>
+
+        <separator class="thin"/>
+        <label value="翻译 Prompt" control="az-tr-sys"/>
+        <html:textarea id="az-tr-sys" class="az-textarea" rows="3"></html:textarea>
+        <label value="伴读 Prompt" control="az-ex-sys"/>
+        <html:textarea id="az-ex-sys" class="az-textarea" rows="3"></html:textarea>
+        <label value="全文导读 Prompt" control="az-sum-prompt"/>
+        <html:textarea id="az-sum-prompt" class="az-textarea" rows="5"></html:textarea>
+        <hbox align="center" style="margin-top:6px">
+          <label value="快捷指令 Prompt" control="az-qp-select"/>
+          <menulist id="az-qp-select" style="min-width:130px"/>
+          <spacer flex="1"/>
+          <button id="az-qp-reset" label="恢复此条默认"/>
+        </hbox>
+        <html:textarea id="az-qp-text" class="az-textarea" rows="4"></html:textarea>
+        <description class="az-hint">点击侧栏快捷按钮或划词操作时，对话气泡仅显示指令名，并与此处提示词保持一致。</description>
+
+        <separator class="thin"/>
+        <hbox align="center">
+          <button id="az-btn-open-cache" label="打开目录"/>
+          <button id="az-btn-clear-cache" label="清理缓存"/>
+          <button id="az-btn-reset" label="恢复默认"/>
+        </hbox>
+        <description id="az-cache-info" class="az-mono"/>
+      </vbox>
+    </groupbox>
+
+  </vbox>
+
+  <html:div id="az-toast"/>
+</vbox>

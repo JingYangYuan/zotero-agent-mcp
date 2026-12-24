@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-font="serif">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent-Zotero · 双语阅读</title>
+  <link rel="stylesheet" href="reader.css?v=0.99.0" />
+</head>
+<body class="mode-stacked">
+  <header class="zr-toolbar">
+    <div class="zr-tb-left">
+      <button id="btn-outline" class="zr-icon-btn" title="目录与检索">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <path d="M2.5 4h11M2.5 8h8M2.5 12h11"/>
+        </svg>
+      </button>
+      <svg id="az-reader-logo" class="zr-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="18" height="18" aria-hidden="true">
+        <rect x="4" y="4" width="88" height="88" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="8"/>
+        <g fill="#cc2936">
+          <polygon points="22.5,70 43.2,23 52.8,23 33.8,70"/>
+          <polygon points="43.2,23 52.8,23 73.5,70 62.2,70"/>
+          <polygon points="32,49.5 64,49.5 66.5,58.5 29.5,58.5"/>
+        </g>
+      </svg>
+      <span id="doc-title" class="zr-doc-title">正在加载文献…</span>
+    </div>
+
+    <div class="zr-tb-center">
+      <div id="view-mode-seg" class="zr-seg" role="group" aria-label="对照模式">
+        <button data-mode="stacked" class="active" title="原文在上，译文在下">上下</button>
+        <button data-mode="side-by-side" title="逐段左右对照">并排</button>
+        <button data-mode="source" title="仅原文">原文</button>
+        <button data-mode="target" title="仅译文">译文</button>
+      </div>
+    </div>
+
+    <div class="zr-tb-right">
+      <select id="sel-backend" class="zr-select" title="切换 CLI 后端"></select>
+      <button id="btn-translate" class="zr-btn zr-btn-accent">翻译全文</button>
+      <button id="btn-stop-translate" class="zr-btn zr-btn-danger" hidden>暂停</button>
+      <button id="btn-agent" class="zr-btn zr-btn-agent" title="打开 / 收起伴读侧栏">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H6.5L3.5 13.5V11H4A1.5 1.5 0 0 1 2.5 9.5Z"/>
+          <path d="M5.5 6.2h5M5.5 8.5h3"/>
+        </svg>
+        <span>伴读</span>
+      </button>
+      <button id="btn-glossary" class="zr-btn" title="术语表">术语</button>
+
+      <div class="zr-pop-wrap">
+        <button id="btn-appearance" class="zr-icon-btn" title="阅读外观与排版（主题 / 字体 / 宽度 / 间距）">Aa</button>
+        <div id="menu-appearance" class="zr-popover zr-pop-wide" hidden>
+          <div class="zr-pop-label">阅读主题</div>
+          <div class="zr-theme-row">
+            <button data-theme-pick="light" class="zr-swatch zr-sw-light" title="浅色">浅</button>
+            <button data-theme-pick="sepia" class="zr-swatch zr-sw-sepia" title="暖纸">暖</button>
+            <button data-theme-pick="dark" class="zr-swatch zr-sw-dark" title="深灰">灰</button>
+            <button data-theme-pick="black" class="zr-swatch zr-sw-black" title="纯黑">黑</button>
+          </div>
+          <div class="zr-pop-label">正文排版</div>
+          <div class="zr-font-grid">
+            <button data-font-pick="serif" class="zr-font-btn active" style="font-family: 'Source Serif 4', 'Iowan Old Style', Georgia, 'Songti SC', serif;">衬线</button>
+            <button data-font-pick="sans" class="zr-font-btn" style="font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;">无衬线</button>
+            <button data-font-pick="song" class="zr-font-btn" style="font-family: 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;">宋体</button>
+            <button data-font-pick="kai" class="zr-font-btn" style="font-family: 'Kaiti SC', 'STKaiti', 'LXGW WenKai', serif;">楷体</button>
+            <button data-font-pick="hei" class="zr-font-btn" style="font-family: 'PingFang SC', 'Heiti SC', 'Hiragino Sans GB', sans-serif;">黑体</button>
+            <button data-font-pick="fangsong" class="zr-font-btn" style="font-family: 'STFangsong', 'FangSong', 'Songti SC', serif;">仿宋</button>
+            <button data-font-pick="georgia" class="zr-font-btn" style="font-family: Georgia, 'Times New Roman', 'Songti SC', serif;">Georgia</button>
+            <button data-font-pick="mono" class="zr-font-btn" style="font-family: ui-monospace, Menlo, Consolas, monospace;">等宽</button>
+          </div>
+
+          <div class="zr-pop-label">对齐方式</div>
+          <div class="zr-align-row">
+            <button data-align-pick="left" class="zr-font-btn active">靠左</button>
+            <button data-align-pick="right" class="zr-font-btn">靠右</button>
+            <button data-align-pick="center" class="zr-font-btn">居中</button>
+            <button data-align-pick="justify" class="zr-font-btn">两端对齐</button>
+          </div>
+          <div class="zr-pop-sep"></div>
+          <div class="zr-pop-label">版心宽度预设</div>
+          <div class="zr-preset-row">
+            <button data-width-preset="55" class="zr-chip-btn">窄</button>
+            <button data-width-preset="72" class="zr-chip-btn">适中</button>
+            <button data-width-preset="88" class="zr-chip-btn">宽</button>
+            <button data-width-preset="100" class="zr-chip-btn">铺满</button>
+          </div>
+
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">版心宽度</span>
+            <input id="range-width" type="range" min="40" max="100" step="1" value="96" class="zr-range" />
+            <span id="val-width" class="zr-ctrl-val">96%</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">左右边距</span>
+            <input id="range-pad-x" type="range" min="0" max="160" step="2" value="20" class="zr-range" />
+            <span id="val-pad-x" class="zr-ctrl-val">20px</span>
+          </div>
+
+          <div class="zr-pop-sep"></div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">字号大小</span>
+            <button id="btn-font-dec" class="zr-mini-step" title="减小字号">−</button>
+            <input id="range-font-size" type="range" min="10" max="42" step="1" value="24" class="zr-range" />
+            <button id="btn-font-inc" class="zr-mini-step" title="增大字号">+</button>
+            <span id="font-size-val" class="zr-ctrl-val">24px</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">译文字号</span>
+            <input id="range-tr-scale" type="range" min="65" max="140" step="5" value="100" class="zr-range" />
+            <span id="val-tr-scale" class="zr-ctrl-val">100%</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">行间距</span>
+            <input id="range-line-height" type="range" min="1.1" max="3.2" step="0.05" value="1.8" class="zr-range" />
+            <span id="val-line-height" class="zr-ctrl-val">1.80</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">段落间距</span>
+            <input id="range-para-gap" type="range" min="0" max="64" step="2" value="12" class="zr-range" />
+            <span id="val-para-gap" class="zr-ctrl-val">12px</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">译文间距</span>
+            <input id="range-stack-gap" type="range" min="0" max="44" step="1" value="8" class="zr-range" />
+            <span id="val-stack-gap" class="zr-ctrl-val">8px</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">双栏列距</span>
+            <input id="range-col-gap" type="range" min="4" max="140" step="2" value="20" class="zr-range" />
+            <span id="val-col-gap" class="zr-ctrl-val">20px</span>
+          </div>
+          <div class="zr-ctrl-row">
+            <span class="zr-ctrl-name">伴读侧栏</span>
+            <input id="range-drawer-w" type="range" min="280" max="960" step="10" value="380" class="zr-range" />
+            <span id="val-drawer-w" class="zr-ctrl-val">380px</span>
+          </div>
+
+          <div class="zr-pop-foot">
+            <button id="btn-reset-appearance" class="zr-reset-btn">恢复默认排版</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="zr-pop-wrap">
+        <button id="btn-more" class="zr-icon-btn" title="更多操作">⋯</button>
+        <div id="menu-more" class="zr-popover zr-menu" hidden>
+          <button id="mi-export-html">导出离线双语 HTML 附件</button>
+          <button id="mi-export-md">导出双语 Markdown 附件</button>
+          <hr />
+          <button id="mi-reparse">重新解析 PDF（当前默认引擎）</button>
+          <button id="mi-reparse-img">重新解析并提取图片</button>
+          <button id="mi-retranslate">强制重译全部段落</button>
+          <hr />
+          <button id="mi-prefs">Agent-Zotero 设置…</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="progress-wrap" class="zr-progress" hidden>
+    <div id="progress-bar" class="zr-progress-fill"></div>
+    <span id="progress-text" class="zr-progress-label"></span>
+  </div>
+
+  <div id="warn-banner" class="zr-warn" hidden>
+    <span id="warn-text"></span>
+    <button id="btn-close-warn" class="zr-icon-btn" title="关闭提示">✕</button>
+  </div>
+
+  <div id="toast" class="zr-toast" hidden></div>
+
+  <div class="zr-workspace">
+    <aside id="outline-pane" class="zr-outline collapsed">
+      <div class="zr-search-box">
+        <input id="search-input" type="search" placeholder="检索原文或译文…" />
+      </div>
+      <div class="zr-outline-heading">目录</div>
+      <nav id="outline-list" class="zr-outline-list"></nav>
+    </aside>
+
+    <main id="reader-main" class="zr-main">
+      <div id="loading-state" class="zr-loading">
+        <div class="zr-spinner"></div>
+        <p id="loading-text">正在准备阅读内容…</p>
+      </div>
+      <article id="blocks-container" class="zr-page"></article>
+    </main>
+  </div>
+
+  <!-- Glossary Modal -->
+  <div id="glossary-modal" class="zr-modal-bg" hidden>
+    <div class="zr-modal">
+      <div class="zr-modal-head">
+        <h2>术语表</h2>
+        <button id="btn-close-glossary" class="zr-icon-btn">✕</button>
+      </div>
+      <div class="zr-modal-bar">
+        <button id="btn-extract-glossary" class="zr-btn zr-btn-accent">抽取</button>
+        <button id="btn-add-term" class="zr-btn">+ 新增</button>
+        <span id="glossary-status" class="zr-doc-meta"></span>
+      </div>
+      <div class="zr-modal-body">
+        <table class="zr-gloss-table">
+          <thead>
+            <tr><th>原词</th><th id="gloss-col-tr">译法</th><th>释义</th><th></th></tr>
+          </thead>
+          <tbody id="glossary-tbody"></tbody>
+        </table>
+      </div>
+      <div class="zr-modal-foot">
+        <button id="btn-save-glossary" class="zr-btn zr-btn-accent">保存术语表</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Selection Floating Pill -->
+  <div id="selection-pill" class="zr-sel-pill" hidden>
+    <button id="btn-sel-explain">解释</button>
+    <button id="btn-sel-translate">精翻</button>
+    <button id="btn-sel-quote">引用</button>
+  </div>
+
+  <!-- Footnote Popover -->
+  <div id="fn-popover" class="zr-fn-popover" role="dialog" aria-label="注释" hidden>
+    <div class="zr-fn-pop-head">
+      <span id="fn-pop-title" class="zr-fn-pop-title">注释</span>
+      <div class="zr-fn-pop-acts">
+        <button id="fn-pop-page" type="button" class="cc-page-ref" hidden>p.1</button>
+        <button id="fn-pop-close" type="button" class="zr-icon-btn" title="关闭">✕</button>
+      </div>
+    </div>
+    <div id="fn-pop-body" class="zr-fn-pop-body"></div>
+  </div>
+
+  <!-- Floating Return Pill after jumping to a reference -->
+  <button id="ref-return-pill" type="button" class="zr-ref-return" hidden title="返回刚才的引用段落（Alt+←）">↩ 返回原文</button>
+
+  <script src="reader.js?v=0.99.0"></script>
+</body>
+</html>

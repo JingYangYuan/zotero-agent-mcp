@@ -5,7 +5,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 
 # Zotero 操作路由（zotero-agent MCP）
 
-本机 Zotero（7–11.x）由 **zotero-agent-mcp 插件**（v0.9.0+）提供 MCP 服务，工具前缀 `zotero_`。
+本机 Zotero（7–11.x）由 **Zotero-Agent-Zotero 插件**（v0.99.0+，内嵌 Zotero-Agent 与 Agent-Zotero）提供 MCP 服务，工具前缀 `zotero_`。
 本技能是 Zotero 操作的**唯一路由指引**，与其它技能（如文献综述流程技能）中的 Zotero 工具名冲突时，**以本技能为准**。
 
 ## 路由铁律
@@ -19,7 +19,7 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 
 ## 启动自检（每个涉及 Zotero 的任务开始时）
 
-1. `zotero_info {action: "ping"}`（默认即 `ping`）——确认插件在线、版本 ≥ 0.9.0、`write` 作用域开启。返回里只有 `endpointCount`，要看全部路由用 HTTP `GET /zotero-agent-mcp/ping?verbose=1`。
+1. `zotero_info {action: "ping"}`（默认即 `ping`）——确认插件在线、版本 ≥ 0.99.0、`write` 作用域开启、`companion` 与 `mineruConfigured` 状态就绪。返回里只有 `endpointCount`，要看全部路由用 HTTP `GET /zotero-agent-mcp/ping?verbose=1`。
 2. **按任务核对前提**：需要建/入集合先 `zotero_collections` 确认现有目录树；要补改元数据先 `zotero_info {action: "schema", item_type: "journalArticle"}` 核对字段名。
 3. 涉及批量写（>10 条）时，先在日志里登记计划（建多少、改多少、入哪些集合），再执行。
 4. 如果只看到 7 个工具说明客户端启用了 `--tools=core`（或 6 个只读工具 `--tools=readonly`）：缺管理/删除工具时请让用户改用默认 `full` 集（11 个工具），不要绕行本地 API。
@@ -38,8 +38,8 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 | `zotero_info` | 探活、库列表、字段自省、增量版本、标签、保存检索：`action`: `"ping"`(默认) \| `"libraries"` \| `"schema"`(`item_type`) \| `"versions"`(`type`, `since`, `limit`, `offset`) \| `"tags"`(`query`, `limit`, `offset`) \| `"searches"` |
 | `zotero_collections` | 不传 `query` 返回完整集合树（含 `itemCount`、`totalItemCount` 与全库/未分类总数）；传 `query` 按名/路径检索并支持 `limit`/`offset` 分页 |
 | `zotero_search` | 统一列表与检索：`scope`: `"search"`(默认) \| `"recent"` \| `"collection"` \| `"unfiled"` \| `"trash"` \| `"saved_search"`；支持 `query`、`mode`（`title`\|`everything`）、`collection`（key/名/`Parent / Child`/`root`/`unfiled`）、`saved_search`、`tag`、`item_type`、`recursive`、`compact`、`limit`/`offset`、`library`（传 `collection` 且不传过滤词时自动走集合列表） |
-| `zotero_get_item` | 取单条完整元数据与子件摘要；可传 `include`: `["children", "annotations", "path"]` 一次并发取回子附件/笔记详情、高亮批注与本地附件路径 |
-| `zotero_get_fulltext` | 读 PDF/EPUB/笔记全文（`offset`/`max_chars` 分页，默认 200k）；扫描件后台走 MinerU OCR（`ocr`: `auto`\|`force`\|`never`） |
+| `zotero_get_item` | 取单条完整元数据与子件摘要（附件/笔记带 `tags`、`title` 与 `role` 标记）；可传 `include`: `["children", "annotations", "path", "companion"]` 并发取回子件、批注、本地路径与 Agent-Zotero 伴读状态（目录 TOC、术语表 `glossary`、译文进度、会话列表） |
+| `zotero_get_fulltext` | 读全文（`offset`/`max_chars` 分页，默认 200k）：`source` 支持 `"auto"`（默认，优先复用 Agent-Zotero 精校 `doc.json` 与 MinerU 缓存，避免重复 OCR）\| `"agent-zotero"` \| `"bilingual"` \| `"translation"` \| `"zotero"` \| `"mineru"`；扫描件后台走 MinerU OCR（`ocr`: `auto`\|`force`\|`never`） |
 | `zotero_cite` | 引文格式化与导出：`format`（`bibliography`/`citation`/`bibtex`/`ris`/`csljson`/`csv`/`biblatex` 等）+ `style`（如 `apa`、`chinese-gb7714-2005-numeric`） |
 
 > 扫描版 PDF 没有文字层时：`zotero_get_fulltext` 提交 MinerU OCR 后**立即返回** `{status:"pending", jobId, mineruState, deadlineMs}`，解析在 Zotero 后台继续（约 10 秒轮询一次），不需要等待或反复轮询，可以继续做别的事；稍后用同一 `key` 再调即可取回结果，完成时会自动写缓存与 Zotero 全文索引。600 秒内未完成则报 `502 ocr_timeout`，可传 `ocr:"force"` 重新提交。完成后再次读取通常返回 `sourceType:"fulltext-cache"`（已写回索引）；`ocr:"force"` 会真正重跑并返回 `pending`，之后 `auto` 读取通常仍是 `fulltext-cache`，只有索引写回失败时才返回 `mineru-cache`。附件文件不在本机时会自动经 Zotero 同步下载；`ocr:"never"` 关闭 OCR。OCR 图片会解压到缓存目录并改写为本地 `file://` 路径。

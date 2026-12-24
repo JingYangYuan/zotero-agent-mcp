@@ -1,0 +1,63 @@
+/* Agent-Zotero — Minimal ItemPane Launcher Card */
+
+.az-launcher {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px 4px;
+}
+
+.az-launcher-sub {
+  font-size: 11.5px;
+  color: var(--fill-secondary, #64748b);
+  line-height: 1.45;
+}
+
+.az-launcher-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.az-lbtn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  border: 1px solid rgba(127, 127, 127, 0.25);
+  background: transparent;
+  color: inherit;
+}
+
+.az-lbtn-primary {
+  background: #cc2936;
+  border-color: #cc2936;
+  color: #ffffff;
+}
+
+.az-lbtn-primary:hover {
+  background: #a9202b;
+}
+
+.az-lbtn-alt:hover:not(:disabled) {
+  border-color: #cc2936;
+  color: #cc2936;
+}
+
+.az-lbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.az-btn-icon,
+.az-inline-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}

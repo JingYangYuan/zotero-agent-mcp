@@ -1,0 +1,1256 @@
+#!/usr/bin/env node
+/**
+ * Smoke & Unit Tests for Agent-Zotero:
+ *  - Markdown renderer (headings, tables, math, page-ref buttons, XSS defense)
+ *  - CLI runner (shell splitting, claude/codex/custom specs, JSONL stream parsers)
+ *  - Chunker & Glossary (batching, delimiter parsing, resume translateAll)
+ *  - Exporter (bilingual Markdown & offline HTML structure/escaping)
+ *  - Python PyMuPDF extractor against a real two-column synthetic academic PDF
+ *  - Built .xpi archive integrity check
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+
+// Simulate Zotero's Services.scriptloader.loadSubScriptWithOptions sandbox!
+function loadPluginSandbox() {
+  const ctx = {
+    Zotero: {
+      initializationPromise: Promise.resolve(),
+      Prefs: { get: () => undefined, set: () => {} },
+      Profile: { dir: os.tmpdir() },
+      logError: () => {},
+      getMainWindows: () => [],
+    },
+    Services: {},
+    Components: {},
+    Cc: {},
+    Ci: {},
+    Cu: {},
+    ChromeUtils: {},
+    IOUtils: {
+      exists: async () => false,
+      readUTF8: async () => "",
+      writeUTF8: async () => {},
+      makeDirectory: async () => {},
+      remove: async () => {},
+      stat: async () => ({ size: 0, lastModified: 0 }),
+      getChildren: async () => [],
+    },
+    PathUtils: { join: (...parts) => path.join(...parts) },
+    URL,
+    TextDecoder,
+    TextEncoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch,
+    console,
+    rootURI: "file:///mock/",
+    id: "zotero-agent-mcp@yjy.dev",
+    version: "0.99.0",
+    chromeReady: true,
+  };
+  ctx._globalThis = ctx;
+  ctx.globalThis = ctx;
+  const vmCtx = vm.createContext(ctx);
+  const coreFiles = [
+    "core/constants.js",
+    "core/prefs.js",
+    "core/markdown.js",
+    "core/cache.js",
+    "core/repair-rules.js",
+    "core/mineru.js",
+    "core/python-extractor-source.js",
+    "core/popup-css-source.js",
+    "core/cli-runner.js",
+    "core/pdf-parser.js",
+    "core/chunker.js",
+    "core/exporter.js",
+    "core/companion.js",
+  ];
+  for (const rel of coreFiles) {
+    const full = path.join(rootDir, "plugin", "agent-zotero", rel);
+    const code = fs.readFileSync(full, "utf8");
+    vm.runInContext(code, vmCtx, { filename: full });
+  }
+  return ctx;
+}
+
+const sandbox = loadPluginSandbox();
+const MD = sandbox.CLICompanionMarkdown;
+const Runner = sandbox.CLICompanionRunner;
+const Chunker = sandbox.CLICompanionChunker;
+const Exporter = sandbox.CLICompanionExporter;
+const Companion = sandbox.CLICompanion;
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+console.log("Running Agent-Zotero smoke tests...");
+
+// 1. Markdown renderer
+await test("Markdown renders headings, tables, math, citations, and blocks XSS", () => {
+  const sample = [
+    "# Title [p.1]",
+    "",
+    "Body with **bold**, $x \\to \\infty$, and <script>alert(1)</script>.",
+    "",
+    "$$\\sum_{i=1}^n x_i \\leq 10$$",
+    "",
+    "| Var | Coef |",
+    "| --- | --- |",
+    "| X1 | 0.42 |",
+    "",
+    "[bad](javascript:alert(1)) [ok](https://example.com)",
+  ].join("\n");
+
+  const html = MD.renderMarkdown(sample);
+  assert.ok(html.includes("<h1>Title "));
+  assert.ok(html.includes('data-page="1"'));
+  assert.ok(html.includes("<strong>bold</strong>"));
+  assert.ok(html.includes("→ ∞"));
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(html.includes("cc-math-block"));
+  assert.ok(html.includes("∑"));
+  assert.ok(html.includes("<table>"));
+  assert.ok(!html.includes("javascript:alert"));
+  assert.ok(html.includes('href="https://example.com"'));
+
+  // Safe inline HTML tags (<br>, <b>, <em>, <sup>, <sub>, <code>) inside Markdown table cells & prose, while blocking attrs/scripts
+  const brTbl = MD.renderMarkdownWithCitations(
+    "| 概念 | 说明 |\n| --- | --- |\n| 博弈论 | ① 理性[b0003]。<br>② <b>集体行动</b><br/><b onclick=\"alert(1)\">x</b><script>bad()</script> |",
+    { citeIndex: MD.buildCiteIndex({ blocks: [{ id: "b0003", page: 1, type: "paragraph", text: "Game theory." }] }) },
+  ).html;
+  assert.ok(brTbl.includes("<br />") && !brTbl.includes("&lt;br&gt;") && !brTbl.includes("&lt;br/&gt;"), "table cells must render <br> as real line breaks");
+  assert.ok(brTbl.includes("<b>集体行动</b>") && brTbl.includes(">[1]</a>"), "safe inline tags and citations must render inside table cells");
+  assert.ok(!brTbl.includes("<b onclick=") && brTbl.includes("&lt;b onclick=") && !brTbl.includes("<script>"), "inline tag attributes and script tags must stay escaped");
+
+  // Verify JSON table/folding + rich LaTeX fractions, sub/sup & collapsible source
+  const rich = [
+    "$$\\frac{\\alpha + 1}{\\beta_i} = \\mathbb{E}[x^2]$$",
+    "",
+    "\\(y_{it} = \\hat{\\gamma} + \\varepsilon_{it}\\)",
+    "",
+    "```json",
+    JSON.stringify([
+      { term: "myth", translation: "神话", note: "制度环境" },
+      { term: "decoupling", translation: "脱耦", note: "形式与实践分离" },
+    ]),
+    "```",
+    "",
+    '{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6}',
+  ].join("\n");
+  const richHtml = MD.renderMarkdown(rich);
+  assert.ok(richHtml.includes("cc-frac") && richHtml.includes("α") && richHtml.includes("𝔼"));
+  assert.ok(richHtml.includes("<sub>i</sub>") && richHtml.includes("<sup>2</sup>"));
+  assert.ok(richHtml.includes("cc-latex-fold") && richHtml.includes("LaTeX 源码"));
+  assert.ok(richHtml.includes("cc-json-fold") && richHtml.includes("cc-json-table"));
+  assert.ok(richHtml.includes("JSON 对象 · 6 个字段"));
+  assert.ok(richHtml.includes("cc-j-key"));
+
+  // Verify universal superscript [1] paragraph citation rendering & empty-paren prevention
+  const citeDoc = {
+    totalPages: 24,
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", text: "Institutionalized Organizations" },
+      { id: "b0003", page: 1, type: "paragraph", text: "Many formal organizational structures arise as reflections of rationalized institutional rules." },
+      { id: "b0005", page: 2, type: "paragraph", text: "Institutionalized products function as powerful myths." },
+      { id: "b0018", page: 18, type: "paragraph", text: "Decoupling enables organizations to maintain legitimacy." },
+      { id: "b0020", page: 20, type: "paragraph", text: "Confidence and good faith sustain ritualized inspection." },
+    ],
+  };
+  const citeIndex = MD.buildCiteIndex(citeDoc);
+  const citeMd = [
+    "- 核心命题：对理性化神话的模仿（[b0003], [b0005]）",
+    "- 重复引用：再次提及[b0003]与[[b0005]]以及【b0018】",
+    "- 区间与旧页码：仪式化评估（[b0018]–[b0020]），旧格式（[p.1], [p.2]）",
+    "- 越界期刊页码与幻觉编号：正式结构（[p.340], [p.343]）与（[b9999]）",
+    "- 行内列表：[b0003, b0005] 和 `代码里的[b0003]`",
+  ].join("\n");
+  const { html: citeHtml, citations } = MD.renderMarkdownWithCitations(citeMd, { citeIndex });
+  assert.ok(citeHtml.includes('<sup class="az-cite-sup">'), "should render superscript wrapper");
+  assert.ok(citeHtml.includes('data-block-id="b0003"'), "should link to b0003");
+  assert.ok(citeHtml.includes('data-block-id="b0005"'), "should link to b0005");
+  assert.ok(citeHtml.includes('>[1]</a>') && citeHtml.includes('>[2]</a>') && citeHtml.includes('>[3]</a>') && citeHtml.includes('>[4]</a>'));
+  assert.ok(!citeHtml.includes("（, ）") && !citeHtml.includes("（–）") && !citeHtml.includes("（）"), "must never leave empty parens");
+  assert.ok(!citeHtml.includes("<button"), "citations must use selectable <a> links, not <button>");
+  assert.ok(citeHtml.includes("<code>代码里的[b0003]</code>"), "inline code must remain untouched");
+  assert.ok(citeHtml.includes('class="az-cite-sep">–</span>'), "range en-dash should be preserved");
+  assert.equal(citations.length, 5, "duplicate refs should reuse numbers 1..5 (b0003, b0005, b0018, b0020, and b0001 via [p.1])");
+  assert.deepEqual(
+    Array.from(citations.map((c) => c.blockId)),
+    ["b0003", "b0005", "b0018", "b0020", "b0001"],
+  );
+  const copied = MD.formatCitationsAsText("模仿神话（[b0003], [b0005]），再次提及[b0003]。", citeIndex);
+  assert.equal(copied.text, "模仿神话[1][2]，再次提及[1]。");
+
+  // Cross-paper [item:KEY] citation links alongside current-paper [bXXXX]
+  const cross = MD.renderMarkdownWithCitations("参见本文核心论断[b0003]与相关研究（[item:ABCD1234], [key:EFGH5678]）。", { citeIndex });
+  assert.ok(cross.html.includes('data-block-id="b0003"') && cross.html.includes('>[1]</a>'));
+  assert.ok(cross.html.includes('data-item-key="ABCD1234"') && cross.html.includes("az-cite-item") && cross.html.includes('>[2]</a>'));
+  assert.ok(cross.html.includes('data-item-key="EFGH5678"') && cross.html.includes('>[3]</a>'));
+  assert.ok(!cross.html.includes("（, ）") && cross.citations.length === 3);
+});
+
+// 2. CLI runner
+await test("CLI runner builds safe claude/codex/custom specs and parses streaming JSONL", () => {
+  assert.deepEqual(Array.from(Runner.splitShellArgs(`--model "gpt-5" --note 'a b'`)), [
+    "--model",
+    "gpt-5",
+    "--note",
+    "a b",
+  ]);
+
+  const claudeSpec = Runner.buildCommandSpec({
+    backend: "claude",
+    commandPath: "/Users/test/.npm-global/bin/claude",
+    model: "sonnet",
+    systemPrompt: "Sys",
+    extraArgs: "",
+    prompt: "Hello",
+  });
+  assert.equal(claudeSpec.mode, "claude-stream-json");
+  assert.ok(claudeSpec.args.includes("--no-session-persistence"));
+  assert.ok(claudeSpec.args.includes("--strict-mcp-config"));
+  assert.ok(!claudeSpec.args.includes("--mcp-config"), "default mode should not attach MCP config");
+  assert.ok(claudeSpec.args.includes("--tools"));
+  assert.equal(claudeSpec.args[claudeSpec.args.indexOf("--tools") + 1], "");
+  assert.equal(claudeSpec.stdinText, "Hello");
+
+  const claudeMcpSpec = Runner.buildCommandSpec({
+    backend: "claude",
+    commandPath: "/Users/test/.npm-global/bin/claude",
+    model: "sonnet",
+    systemPrompt: "Sys",
+    extraArgs: "",
+    prompt: "Find related",
+    enableMcp: true,
+    mcpConfigPath: "/tmp/zotero-agent-readonly.mcp.json",
+  });
+  assert.ok(claudeMcpSpec.args.includes("--strict-mcp-config"));
+  assert.equal(claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--mcp-config") + 1], "/tmp/zotero-agent-readonly.mcp.json");
+  assert.equal(claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--tools") + 1], "");
+  const allowedTools = claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--allowedTools") + 1];
+  assert.ok(allowedTools.includes("mcp__zotero-agent__zotero_search") && !allowedTools.includes("delete") && !allowedTools.includes("add_item"));
+
+  const cState = { text: "", sawDelta: false, error: "", status: "", thinkingChars: 0 };
+  assert.equal(
+    Runner.parseClaudeLine(
+      JSON.stringify({
+        type: "stream_event",
+        event: { type: "content_block_start", content_block: { type: "tool_use", name: "mcp__zotero-agent__zotero_search" } },
+      }),
+      cState,
+    ),
+    "",
+  );
+  assert.equal(cState.status, "calling:mcp__zotero-agent__zotero_search");
+  assert.equal(
+    Runner.parseClaudeLine(
+      JSON.stringify({
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "hmm" } },
+      }),
+      cState,
+    ),
+    "",
+  );
+  assert.equal(cState.status, "thinking");
+  assert.equal(cState.thinkingChars, 3);
+  assert.equal(
+    Runner.parseClaudeLine(
+      JSON.stringify({
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: "你好" } },
+      }),
+      cState,
+    ),
+    "你好",
+  );
+  assert.equal(
+    Runner.parseClaudeLine(
+      JSON.stringify({
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: "世界" } },
+      }),
+      cState,
+    ),
+    "世界",
+  );
+  assert.equal(cState.text, "你好世界");
+
+  const codexSpec = Runner.buildCommandSpec({
+    backend: "codex",
+    commandPath: "/Users/test/.npm-global/bin/codex",
+    model: "",
+    systemPrompt: "Sys",
+    prompt: "Explain",
+    tmpOutputFile: "/tmp/out.txt",
+  });
+  assert.equal(codexSpec.mode, "codex-jsonl");
+  assert.ok(codexSpec.args.includes("exec"));
+  assert.ok(codexSpec.args.includes("read-only"));
+  assert.ok(codexSpec.args.includes("--ephemeral"));
+  assert.ok(codexSpec.args.includes('approval_policy="never"'));
+  assert.equal(codexSpec.args[codexSpec.args.length - 1], "-");
+
+  const xState = { text: "", sawDelta: false, error: "", completed: false };
+  assert.equal(
+    Runner.parseCodexLine(
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "解析完成" } }),
+      xState,
+    ),
+    "解析完成",
+  );
+  assert.equal(Runner.parseCodexLine(JSON.stringify({ type: "turn.completed" }), xState), "");
+  assert.equal(xState.completed, true);
+
+  const customSpec = Runner.buildCommandSpec({
+    backend: "custom",
+    customTemplate: `ollama run qwen2.5:14b`,
+    customUseStdin: true,
+    prompt: "Hi",
+  });
+  assert.equal(customSpec.command, "ollama");
+  assert.deepEqual(Array.from(customSpec.args), ["run", "qwen2.5:14b"]);
+  assert.equal(customSpec.stdinText, "Hi");
+});
+
+// 3. Chunker & Glossary (default unlimited single-pass + streaming + auto-continue)
+await test("Chunker defaults to unlimited single-pass, live-streams closed blocks, and auto-continues missing blocks", async () => {
+  const blocks = [
+    { id: "b0001", page: 1, type: "heading", text: "Introduction", md: "## Introduction" },
+    { id: "b0002", page: 1, type: "paragraph", text: "Platform labor raises governance challenges.", md: "Platform labor raises governance challenges." },
+    { id: "b0003", page: 1, type: "figure", text: "Figure 1", md: "![Fig](file:///tmp/a.png)" },
+    { id: "b0004", page: 2, type: "paragraph", text: "Algorithmic control reshapes autonomy.", md: "Algorithmic control reshapes autonomy." },
+  ];
+
+  // Default 0 = single chunk regardless of document length
+  const unlimitedChunks = Chunker.groupBlocksIntoChunks(blocks, 0);
+  assert.equal(unlimitedChunks.length, 1);
+  assert.equal(unlimitedChunks[0].length, 3); // figure skipped
+
+  // Huge synthetic document still stays 1 chunk when maxChars=0
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    id: `m${i}`,
+    page: Math.floor(i / 3) + 1,
+    type: "paragraph",
+    text: "Long academic text ".repeat(30),
+    md: "Long academic text ".repeat(30),
+  }));
+  assert.equal(Chunker.groupBlocksIntoChunks(many, 0).length, 1);
+  // Explicit positive limit still respected if configured by user
+  assert.ok(Chunker.groupBlocksIntoChunks(many, 2400).length > 5);
+
+  const glossary = Chunker.parseGlossaryResponse(
+    "```json\n" +
+      JSON.stringify([{ term: "algorithmic control", translation: "算法控制", note: "核心机制" }]) +
+      "\n```",
+  );
+  assert.equal(glossary.length, 1);
+  assert.equal(glossary[0].translation, "算法控制");
+
+  const prompt = Chunker.formatChunkPrompt(unlimitedChunks[0], glossary, "简体中文");
+  assert.ok(prompt.includes("algorithmic control → 算法控制"));
+  assert.ok(prompt.includes("<<<BLOCK:b0002>>>"));
+
+  // onlyClosed=true emits only closed blocks during live streaming
+  const partial = Chunker.parseChunkResponse(
+    "<<<BLOCK:b0002>>>\n平台劳动带来了治理挑战。\n\n<<<BLOCK:b0004>>>\n算法控制正在输出中",
+    unlimitedChunks[0],
+    { onlyClosed: true },
+  );
+  assert.equal(partial.b0002, "平台劳动带来了治理挑战。");
+  assert.equal(partial.b0004, undefined);
+
+  // First call streams b0002 and intentionally omits b0004 -> auto-continuation fetches b0004!
+  const mockRunner = {
+    calls: 0,
+    async run({ prompt: p, onDelta, timeoutSecondsOverride }) {
+      this.calls++;
+      assert.ok(!p.includes("b0001")); // resumed past already translated block
+      assert.ok(timeoutSecondsOverride >= 1200 || timeoutSecondsOverride === 0);
+      if (this.calls === 1) {
+        const chunk1 = "<<<BLOCK:b0002>>>\n平台劳动带来了治理挑战。\n\n<<<BLOCK:b0005>>>\n";
+        if (onDelta) onDelta(chunk1, chunk1);
+        return { text: "<<<BLOCK:b0002>>>\n平台劳动带来了治理挑战。" };
+      }
+      assert.ok(p.includes("b0004") && !p.includes("b0002"));
+      return { text: "<<<BLOCK:b0004>>>\n算法控制重塑了自主性。" };
+    },
+  };
+
+  const updates = [];
+  const res = await Chunker.translateAll({
+    blocks,
+    existingTranslations: { b0001: "引言" },
+    glossary,
+    runner: mockRunner,
+    prefs: { targetLang: "简体中文", translateChunkChars: 0, timeoutSeconds: 900 },
+    onUpdate: (all) => updates.push(Object.keys(all).length),
+  });
+  assert.equal(mockRunner.calls, 2); // 1 direct pass + 1 auto-continue for skipped b0004
+  assert.equal(res.done, 3);
+  assert.equal(res.total, 3);
+  assert.equal(res.translations.b0001, "引言");
+  assert.equal(res.translations.b0002, "平台劳动带来了治理挑战。");
+  assert.equal(res.translations.b0004, "算法控制重塑了自主性。");
+  assert.ok(updates.includes(2) && updates.includes(3));
+  assert.equal(Companion.getPrefs().cliBackend, "claude");
+  assert.equal(Companion.getPrefs().translateChunkChars, 0);
+  assert.equal(Companion.getPrefs().maxContextChars, 0);
+  assert.ok(sandbox.POPUP_CSS_SRC.includes("data-az-dark=\"1\""));
+  assert.ok(sandbox.POPUP_CSS_SRC.includes("flex-wrap: nowrap"));
+  assert.equal(Chunker.isChineseText([{ type: "paragraph", text: "本研究基于平台经济背景下的组织制度逻辑，探讨算法控制与劳动者自主性之间的张力（Granovetter, 1985; Meyer & Rowan, 1977）。" }]), true, "should detect Chinese paper with English citations");
+  assert.equal(Chunker.isChineseText([{ type: "paragraph", text: "Many formal organizational structures arise as reflections of rationalized institutional rules in modern society. 摘要：制度化组织。" }]), false, "English paper with tiny Chinese abstract should not be skipped");
+  assert.equal(Chunker.isTargetChinese("简体中文"), true);
+  assert.equal(Chunker.isTargetChinese("English"), false);
+});
+
+// 4. Exporter
+await test("Exporter builds bilingual Markdown and self-contained HTML safely", () => {
+  const fakeItem = {
+    key: "ABC12345",
+    getField: () => "Algorithmic <Control> in Platform Work",
+  };
+  const doc = {
+    engine: "pymupdf",
+    totalPages: 2,
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 2, text: "1. Introduction", md: "## 1. Introduction" },
+      { id: "b0002", page: 1, type: "paragraph", text: "Hello world.", md: "Hello world." },
+    ],
+  };
+  const tr = { b0001: "一、引言", b0002: "你好，世界。" };
+  const gl = [{ term: "platform work", translation: "平台劳动", note: "核心对象" }];
+
+  const mdOut = Exporter.buildBilingualMarkdown(fakeItem, doc, tr, gl);
+  assert.ok(mdOut.includes("zotero_key: \"ABC12345\""));
+  assert.ok(mdOut.includes("platform work | 平台劳动"));
+  assert.ok(mdOut.includes("> Hello world."));
+  assert.ok(mdOut.includes("你好，世界。"));
+
+  const htmlOut = Exporter.buildBilingualHTML(fakeItem, doc, tr, gl);
+  assert.ok(htmlOut.includes("Algorithmic &lt;Control&gt; in Platform Work"));
+  assert.ok(htmlOut.includes('data-mode="side"'));
+  assert.ok(htmlOut.includes("你好，世界。"));
+
+  const noteHtml = Exporter.buildBilingualNoteHTML(fakeItem, doc, tr, gl);
+  assert.ok(noteHtml.includes("[Agent-Zotero] 全文对照"), "synced note should have Agent-Zotero heading marker");
+  assert.ok(noteHtml.includes("结构目录") && noteHtml.includes("[b0001 · p.1]") && noteHtml.includes("[b0002 · p.1]"), "synced note should expose TOC and block/page locators for zotero-agent");
+  assert.ok(noteHtml.includes("你好，世界。") && noteHtml.includes("platform work"), "synced note should include original, translation, and glossary");
+  const zhOnlyNote = Exporter.buildBilingualNoteHTML(fakeItem, doc, {}, []);
+  assert.ok(zhOnlyNote.includes("[Agent-Zotero] 原文精校") && zhOnlyNote.includes("Hello world."), "untranslated/Chinese docs should sync original-only note");
+});
+
+// 5. Python PyMuPDF extractor end-to-end test on a synthetic two-column PDF
+await test("Python PyMuPDF extractor handles 2-column order, headers, hyphenation, and headings", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-pdf-test-"));
+  const pdfPath = path.join(tmpDir, "two_col.pdf");
+  const jsonPath = path.join(tmpDir, "out.json");
+  const scriptPath = path.join(rootDir, "helper/extract_pdf.py");
+
+  try {
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import fitz
+doc = fitz.open()
+for pno in range(4):
+    page = doc.new_page(width=595, height=842)
+    # Repeated running header
+    page.insert_text((50, 30), "Journal of Companion Reading", fontsize=8)
+    if pno == 0:
+        page.insert_text((50, 80), "Platform Governance Theory", fontsize=20, fontname="hebo")
+        page.insert_text((50, 140), "1. Introduction", fontsize=13, fontname="hebo")
+        page.insert_textbox(fitz.Rect(50, 165, 280, 320),
+            "LEFT_COL_FIRST discusses organiza-\\ntional autonomy under algorithmic systems.", fontsize=10)
+        page.insert_textbox(fitz.Rect(50, 340, 280, 480),
+            "LEFT_COL_SECOND examines worker resistance and feedback loops.", fontsize=10)
+        page.insert_textbox(fitz.Rect(315, 165, 545, 320),
+            "RIGHT_COL_FIRST explains institutional embedding across cities.", fontsize=10)
+        page.insert_textbox(fitz.Rect(315, 340, 545, 480),
+            "RIGHT_COL_SECOND concludes with policy implications.", fontsize=10)
+    else:
+        page.insert_textbox(fitz.Rect(50, 120, 520, 260),
+            f"Subsequent page {pno+1} narrative paragraph discussing findings.", fontsize=10)
+doc.save(${JSON.stringify(pdfPath)})
+doc.close()
+`,
+      ],
+      { stdio: "inherit" },
+    );
+
+    execFileSync("python3", [scriptPath, "--pdf", pdfPath, "--out", jsonPath], { stdio: "inherit" });
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    assert.equal(parsed.engine, "pymupdf");
+    assert.equal(parsed.pages, 4);
+    const fullText = parsed.blocks.map((b) => b.text).join("\n");
+    // Running header stripped
+    assert.ok(!fullText.includes("Journal of Companion Reading"), "Running header should be stripped");
+    // Hyphenation repaired
+    assert.ok(fullText.includes("organizational"), "Hyphenation should be repaired");
+    // Two-column reading order preserved (LEFT before RIGHT)
+    const idxL2 = fullText.indexOf("LEFT_COL_SECOND");
+    const idxR1 = fullText.indexOf("RIGHT_COL_FIRST");
+    assert.ok(idxL2 !== -1 && idxR1 !== -1 && idxL2 < idxR1, `Expected LEFT_COL_SECOND before RIGHT_COL_FIRST (got ${idxL2} vs ${idxR1})`);
+    // Heading detected
+    assert.ok(parsed.blocks.some((b) => b.type === "heading" && b.text.includes("Platform Governance")));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// 6. Strict Zotero 11 bootstrap.js sandbox test (NO AbortController / NO console globals!)
+await test("bootstrap.js startup() registers prefs, sidebar, reader hooks, and item menu without AbortController/console", async () => {
+  const calls = { prefsPane: null, section: null, readerEvents: [], menuAdded: false, prefsSet: 0 };
+  const fakeMenu = {
+    id: "zotero-itemmenu",
+    children: [],
+    appendChild(el) {
+      this.children.push(el);
+      calls.menuAdded = true;
+    },
+  };
+  const fakeDoc = {
+    getElementById: (id) => (id === "zotero-itemmenu" ? fakeMenu : null),
+    createXULElement: (tag) => ({
+      tag,
+      attrs: {},
+      classList: { add() {} },
+      children: [],
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+      appendChild(c) { this.children.push(c); },
+    }),
+    createElementNS: (_ns, tag) => ({
+      tag,
+      attrs: {},
+      style: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+    }),
+  };
+  let addedTab = null;
+  const fakeWin = {
+    document: fakeDoc,
+    MozXULElement: { insertFTLIfNeeded: () => {} },
+    Zotero_Tabs: {
+      // Seed a broken tab with data: undefined to verify cleanup
+      _tabs: [{ id: "tab-broken", type: "agent-zotero-reader", data: undefined }],
+      add(tab) {
+        this._tabs.push(tab);
+        // Mirror Zotero 11 tabs.js _update() iterating ALL tabs and reading t.data.icon!
+        for (const t of this._tabs) {
+          if (!t.data || typeof t.data !== "object") {
+            throw new TypeError("can't access property \"icon\", tab.data is undefined");
+          }
+          void t.data.icon;
+        }
+        addedTab = tab;
+        return {
+          id: "tab-test-1",
+          container: {
+            style: {},
+            setAttribute() {},
+            appendChild() {},
+          },
+        };
+      },
+      select() {},
+      close() {},
+    },
+  };
+  const prefStore = new Map();
+  const fakeZotero = {
+    initializationPromise: Promise.resolve(),
+    uiReadyPromise: Promise.resolve(),
+    Prefs: {
+      get: (k) => prefStore.get(k),
+      set: (k, v) => { prefStore.set(k, v); calls.prefsSet++; },
+    },
+    Profile: { dir: os.tmpdir() },
+    DataDirectory: { dir: os.tmpdir() },
+    Server: { port: 23119, Endpoints: {} },
+    Libraries: { getAll: () => [], get: () => null, userLibraryID: 1, getType: () => "user", getName: () => "My Library" },
+    logError: (e) => { throw e; },
+    warn: () => {},
+    debug: () => {},
+    getMainWindow: () => fakeWin,
+    getMainWindows: () => [fakeWin],
+    PreferencePanes: {
+      register: async (opts) => {
+        if (!calls.prefsPanes) calls.prefsPanes = [];
+        calls.prefsPanes.push(opts);
+        calls.prefsPane = opts;
+        return opts.id;
+      },
+    },
+    ItemPaneManager: { registerSection: (opts) => { calls.section = opts; return opts.paneID; } },
+    Reader: {
+      registerEventListener: (type) => { calls.readerEvents.push(type); },
+      unregisterEventListener: () => {},
+    },
+  };
+  const bootScope = {
+    Zotero: fakeZotero,
+    Services: {
+      io: { newURI: (u) => u },
+      scriptloader: {
+        loadSubScriptWithOptions: (url, { target }) => {
+          const rel = url.replace("file:///mock/", "");
+          const full = path.join(rootDir, "plugin", rel);
+          vm.runInContext(fs.readFileSync(full, "utf8"), vm.createContext(target), { filename: full });
+        },
+        loadSubScript: () => { throw new Error("should use loadSubScriptWithOptions"); },
+      },
+    },
+    ChromeUtils: {},
+    IOUtils: {
+      exists: async () => false,
+      readUTF8: async () => "",
+      writeUTF8: async () => {},
+      makeDirectory: async () => {},
+      remove: async () => {},
+      stat: async () => ({ size: 0, lastModified: 0 }),
+      getChildren: async () => [],
+    },
+    PathUtils: { join: (...parts) => path.join(...parts) },
+    URL,
+    TextDecoder,
+    TextEncoder,
+    fetch,
+    setTimeout,
+    clearTimeout,
+    // Intentionally omit AbortController, console, Components to match strict Zotero 11 sandbox!
+  };
+  const bootCtx = vm.createContext(bootScope);
+  vm.runInContext(fs.readFileSync(path.join(rootDir, "plugin/bootstrap.js"), "utf8"), bootCtx);
+  await bootScope.startup(
+    { id: "zotero-agent-mcp@yjy.dev", version: "0.99.0", rootURI: "file:///mock/" },
+    1,
+  );
+  assert.ok(fakeZotero.AgentMCP, "Zotero.AgentMCP should be mounted");
+  assert.ok(fakeZotero.AgentZotero, "Zotero.AgentZotero should be mounted");
+  assert.equal(calls.prefsPanes.length, 2, "unified plugin should register both preference panes");
+  assert.equal(calls.prefsPanes[0].id, "zotero-agent-mcp-prefs");
+  assert.equal(calls.prefsPanes[1].id, "agent-zotero-prefs");
+  assert.equal(fakeZotero.AgentZotero.rootURI, "file:///mock/agent-zotero/");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().pdfParser, "mineru");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().translateChunkChars, 0, "default should be unlimited");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().timeoutSeconds, 900, "default timeout should be 900s");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().maxContextChars, 0, "default context should be unlimited");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().extractImages, true, "default extractImages should be true");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().defaultViewMode, "side-by-side", "default view should be side-by-side");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().translateGlossaryFirst, true, "default auto glossary should be true");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().includeFulltextContext, true, "default include fulltext context should be true");
+  assert.ok(fakeZotero.AgentZotero.getPrefs().translateSystemPrompt.includes("严守原文声称边界"), "should use paper-master-4ss translate prompt");
+  assert.ok(fakeZotero.AgentZotero.getPrefs().explainSystemPrompt.includes("Toulmin"), "should use paper-master-4ss explain prompt");
+  assert.ok(Object.keys(fakeZotero.AgentZotero.getPresets()).length >= 22, "Should expose expanded Zotero-Agent-matching CLI presets");
+  const piSpec = Runner.buildCommandSpec({ backend: "pi", commandPath: "/mock/pi", model: "antigravity/gemini-4-helium", thinking: "xhigh", prompt: "hi" });
+  assert.deepEqual(Array.from(piSpec.args), ["-p", "--no-session", "--mode", "json", "--model", "antigravity/gemini-4-helium", "--thinking", "xhigh"]);
+  const claudeEffSpec = Runner.buildCommandSpec({ backend: "claude", commandPath: "/mock/claude", model: "opus", thinking: "high", prompt: "hi" });
+  assert.ok(claudeEffSpec.args.includes("--effort") && claudeEffSpec.args[claudeEffSpec.args.indexOf("--effort") + 1] === "high");
+  const codexEffSpec = Runner.buildCommandSpec({ backend: "codex", commandPath: "/mock/codex", thinking: "max", prompt: "hi" });
+  assert.ok(codexEffSpec.args.includes("--effort") && codexEffSpec.args[codexEffSpec.args.indexOf("--effort") + 1] === "xhigh");
+  const agyEffSpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", thinking: "off", prompt: "hi" });
+  assert.ok(agyEffSpec.args.includes("--effort") && agyEffSpec.args[agyEffSpec.args.indexOf("--effort") + 1] === "none");
+  const agyConflictSpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", model: "gemini-helium-low", thinking: "medium", prompt: "hi" });
+  assert.ok(!agyConflictSpec.args.includes("--effort"), "agy model with embedded effort suffix must omit --effort");
+  const agyNoSuffixSpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", model: "gemini-pro-orchestrator", thinking: "high", prompt: "hi" });
+  assert.ok(agyNoSuffixSpec.args.includes("--effort") && agyNoSuffixSpec.args[agyNoSuffixSpec.args.indexOf("--effort") + 1] === "high");
+  const piConflictSpec = Runner.buildCommandSpec({ backend: "pi", commandPath: "/mock/pi", model: "sonnet:high", thinking: "low", prompt: "hi" });
+  assert.ok(!piConflictSpec.args.includes("--thinking"), "pi model with embedded :thinking suffix must omit --thinking");
+  const piState = { text: "", sawDelta: false, error: "", status: "", thinkingChars: 0, completed: false };
+  assert.equal(Runner.parsePiLine(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "toolcall_start", toolName: "mcp__zotero_agent__zotero_search" } }), piState), "");
+  assert.equal(piState.status, "calling:mcp__zotero_agent__zotero_search");
+  assert.equal(Runner.parsePiLine(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "t" } }), piState), "");
+  assert.equal(piState.status, "thinking");
+  assert.equal(Runner.parsePiLine(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "你好" } }), piState), "你好");
+  assert.equal(piState.text, "你好");
+
+  const agySpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", prompt: "hi" });
+  assert.ok(agySpec.args.includes("stream-json") && agySpec.stdinText.includes('"event":"user"'));
+  const agyState = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(Runner.parseAgyLine(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "神话" } }), agyState), "神话");
+  assert.equal(agyState.text, "神话");
+
+  const ocSpec = Runner.buildCommandSpec({ backend: "opencode", commandPath: "/mock/opencode", prompt: "hi" });
+  assert.deepEqual(Array.from(ocSpec.args), ["run", "--archived", "--format", "json"]);
+  const ocState = { text: "", error: "", completed: false };
+  assert.equal(Runner.parseOpencodeLine(JSON.stringify({ type: "text", part: { text: "完成" } }), ocState), "完成");
+  assert.equal(ocState.text, "完成");
+
+  const zcodeSpec = Runner.buildCommandSpec({ backend: "zcode", commandPath: "/mock/zcode", prompt: "hi" });
+  assert.ok(zcodeSpec.args.includes("-p") && zcodeSpec.args.includes("--mode") && zcodeSpec.args.includes("plan") && !zcodeSpec.args.includes("--json"));
+  assert.ok(calls.prefsSet > 0, "default prefs should be written");
+  assert.equal(calls.prefsPane?.id, "agent-zotero-prefs");
+  assert.ok(calls.prefsPane?.src.startsWith("file:///mock/agent-zotero/prefs/preferences.xhtml"));
+  assert.ok(calls.prefsPane?.image.endsWith("icons/prefs-64.png"));
+  assert.equal(calls.section?.paneID, "agent-zotero-pane");
+  assert.ok(calls.readerEvents.includes("renderTextSelectionPopup"));
+  assert.ok(calls.readerEvents.includes("renderToolbar"));
+  assert.ok(calls.readerEvents.includes("createViewContextMenu"));
+  assert.ok(calls.menuAdded, "zotero-itemmenu entry should be attached");
+
+  // Also test openMarkdownReader passes a valid data object to Zotero_Tabs.add()
+  const fakeParent = {
+    id: 42,
+    key: "MOCKKEY1",
+    isRegularItem: () => true,
+    isAttachment: () => false,
+    getAttachments: () => [43],
+    getField: () => "Sample Paper",
+  };
+  const fakeAtt = {
+    id: 43,
+    key: "MOCKATT1",
+    parentItemID: 42,
+    isRegularItem: () => false,
+    isAttachment: () => true,
+    attachmentContentType: "application/pdf",
+  };
+  fakeZotero.Items = { get: (id) => (id === 42 ? fakeParent : fakeAtt) };
+  await fakeZotero.AgentZotero.openMarkdownReader(fakeAtt);
+  assert.equal(addedTab?.type, "agent-zotero-reader");
+  assert.equal(addedTab?.data?.itemID, 42);
+  assert.ok(!fakeWin.Zotero_Tabs._tabs.some((t) => t.id === "tab-broken"), "broken tab should be removed");
+  const rBoot = fakeZotero.AgentZotero.getReaderBootstrap("MOCKKEY1");
+  assert.ok(rBoot?.bridge && typeof rBoot.bridge.setEventListener === "function", "getReaderBootstrap should expose bridge");
+  assert.equal(typeof rBoot.bridge.openAgentPanel, "function", "bridge should expose openAgentPanel");
+  assert.equal(typeof rBoot.bridge.askInAgent, "function", "bridge should expose askInAgent");
+  assert.equal(typeof rBoot.bridge.setAgentPanelWidth, "function", "bridge should expose setAgentPanelWidth");
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  assert.ok(readerHtml.includes('id="btn-agent"'), "reader.html should have companion button");
+  assert.ok(readerHtml.includes("<span>伴读</span>"), "btn-agent label should be 伴读");
+  assert.ok(!readerHtml.includes('id="btn-summary"'), "reader.html should not have old summary button");
+  assert.ok(!readerHtml.includes('id="explain-drawer"'), "reader.html should not duplicate explain-drawer");
+
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  assert.ok(!agentHtml.includes('id="btn-open-md"'), "agent.html should remove 全文对照 header button");
+  assert.ok(!agentHtml.includes('id="az-empty"'), "agent.html should remove splash empty state");
+  assert.ok(agentHtml.includes('id="az-cli-icon"'), "agent.html should show active CLI icon in header");
+  assert.ok(agentHtml.includes('id="az-center-icon"'), "agent.html should show centered active CLI icon when empty");
+  assert.ok(agentHtml.includes('id="az-cli-name"'), "agent.html should show active CLI name");
+  assert.ok(agentHtml.includes('id="az-scope"'), "agent.html should expose library scope selector");
+  assert.ok(agentHtml.includes('id="btn-new-tab"') && agentHtml.includes('id="az-tabs"'), "agent.html should support multi-tab sessions");
+  assert.ok(agentHtml.includes('id="az-model"') && agentHtml.includes('id="az-thinking"'), "agent.html should expose bottom-right model and thinking selectors");
+  assert.ok(agentHtml.includes('placeholder="Enter 发送，Shift+Enter 换行"'), "input placeholder should keep only send/newline hint");
+  assert.ok(readerHtml.includes('data-font-pick="song"') && readerHtml.includes('data-font-pick="kai"') && readerHtml.includes('data-font-pick="mono"'), "reader.html should offer richer font choices");
+  assert.ok(readerHtml.includes('data-align-pick="left"') && readerHtml.includes('data-align-pick="right"') && readerHtml.includes('data-align-pick="center"') && readerHtml.includes('data-align-pick="justify"') && readerHtml.includes("两端对齐"), "reader.html should offer 4 alignment options ending with 两端对齐");
+  assert.ok(!readerHtml.includes('id="mi-clean-local"') && !readerHtml.includes('id="mi-clean-ai"'), "manual clean menu items should be merged into automatic settings toggle");
+  assert.ok(/id="az-chips"[^>]*\bhidden\b/.test(agentHtml), "agent.html should hide bottom quick chips in empty state");
+
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(agentJs.includes("chips.hidden = !hasMsgs"), "agent.js should toggle chips visibility by message count");
+  assert.ok(agentJs.includes("M8.086.457"), "codex should use verified LobeHub Codex SVG path");
+  assert.ok(agentJs.includes("az-agy-0-"), "agy should use verified LobeHub Antigravity SVG mark");
+  assert.ok(!agentJs.includes("az-prompt-fold") && !agentJs.includes("内置提示词"), "agent.js should render builtin prompt labels cleanly with matching user font and no 内置提示词 badge");
+  assert.ok(agentJs.includes("resetModelsForBackendSwitch") && agentJs.includes("modelFetchSeq"), "agent.js should immediately clear and refresh models with race guard when switching agents");
+  assert.ok(readerHtml.includes('id="btn-extract-glossary" class="zr-btn zr-btn-accent">抽取</button>') && !readerHtml.includes("CLI 自动抽取"), "glossary button should say 抽取 instead of CLI 自动抽取");
+  assert.ok(sandbox.CLICompanionConstants.GLOSSARY_ZH_PROMPT, "should define Chinese concept explanation glossary prompt");
+  assert.ok(readerHtml.includes('id="ref-return-pill"'), "reader.html should provide floating return pill for author-year jumps");
+  const readerCssSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  assert.ok(readerCssSrc.includes("minmax(0, 1fr) minmax(0, 1fr)"), "side-by-side grid must lock both columns to minmax(0, 1fr)");
+  assert.ok(readerHtml.includes('id="view-mode-seg"') && readerHtml.includes('id="fn-popover"') && !readerHtml.includes('id="doc-meta"'), "reader.html should remove doc-meta for all papers and include fn-popover");
+  const readerJsSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  assert.ok(readerJsSrc.includes("buildReferenceMap") && readerJsSrc.includes("enhanceAuthorYearRefsInEl") && readerJsSrc.includes("extractNarrativeAuthor") && readerJsSrc.includes("returnToRefOrigin"), "reader.js should link parenthetical and narrative author-year citations to references with jump-back");
+  assert.ok(readerJsSrc.includes("seg.hidden = skipDoc") && readerJsSrc.includes("buildFootnoteMap") && readerJsSrc.includes("enhanceFootnotesInEl"), "reader.js should hide view toggles on Chinese docs and render clickable footnote superscripts");
+  // Safe HTML table sanitization (MinerU regression tables)
+  const tblHtml = MD.renderMarkdown(
+    '<table><tr><td rowspan="2" onclick="evil()">模型</td><td colspan="2">自变量<script>alert(1)</script></td></tr><tr><td>B</td><td>R2</td></tr></table>',
+  );
+  assert.ok(tblHtml.includes('<div class="cc-table-wrap"><table>'), "HTML table should render as real table wrapper");
+  assert.ok(tblHtml.includes('rowspan="2"') && tblHtml.includes('colspan="2"'), "rowspan/colspan should be preserved");
+  assert.ok(!tblHtml.includes("onclick") && !tblHtml.includes("<script"), "unsafe table attributes/scripts must be stripped");
+  // MinerU CNKI corruption detection & sanitization
+  const MinerU = sandbox.AgentZoteroMinerU;
+  assert.ok(MinerU.isDocTextCorrupted({ blocks: [{ type: "paragraph", text: "本文通过对中国 年五城市调查资料的分析\x82经学者推动" }] }), "should detect missing CNKI year/control chars");
+  assert.ok(!MinerU.isDocTextCorrupted({ blocks: [{ type: "paragraph", text: "本文通过对中国1999年五城市调查资料的分析，经学者推动，结论如下。" }] }), "clean Chinese prose should not be flagged");
+  const cleaned = MinerU.sanitizeMineruText("２００９年<sub>：</sub><sup>“</sup>副作用<sup>”</sup> $^{①}$\x82");
+  assert.equal(cleaned, "2009年：“副作用” ①", "sanitizeMineruText should unwrap bogus sub/sup punctuation, strip control chars, and normalize full-width alphanumerics");
+  assert.equal(MD.renderInline("发现\\* 占 12\\% \\$100 \\*\\*\\*"), "发现* 占 12% $100 ***", "Markdown should unescape MinerU backslash escapes without triggering italic");
+  assert.equal(MD.renderInline("vis-a\\`-vis \\'e \\\"u \\c{c}"), "vis-à-vis é ü ç", "Markdown should normalize prefix/postfix LaTeX diacritics");
+  assert.equal(MinerU.sanitizeMineruText("vis-a\\`-vis \\'e \\\"u"), "vis-à-vis é ü", "sanitizeMineruText should normalize LaTeX diacritics");
+  const tfStrip = MinerU.sanitizeMineruText("<sup>Taylor</sup> <sup>and</sup> <sup>Francis</sup> <sup>RAMA_A_404891.sgm</sup> <sup>10.1080/19</sup> <sup>Academy</sup> Abstract");
+  assert.ok(!tfStrip.includes("RAMA_A_404891.sgm") && tfStrip.includes("Abstract"), "should strip publisher SGML margin <sup> watermark clusters");
+  // Universal AI proofreading ops: set_type + split_block + truncation guardrail
+  const opRes = MinerU.applyCleanOps(
+    { blocks: [{ id: "b0001", page: 1, type: "footnote", text: "Ref A 2020\nRef B 2021" }, { id: "b0002", page: 1, type: "paragraph", text: "X".repeat(400) }] },
+    [
+      { action: "split_block", id: "b0001", items: [{ type: "reference", text: "Ref A 2020" }, { type: "reference", text: "Ref B 2021" }] },
+      { action: "fix_text", id: "b0002", text: "oops", reason: "bad shrink" },
+    ],
+  );
+  assert.equal(opRes.doc.blocks.length, 3, "split_block should expand glued entries into separate blocks");
+  assert.equal(opRes.doc.blocks[0].type, "reference");
+  assert.ok(sandbox.AgentZoteroRepairRules.TEXT_RULES.length >= 8, "repair-rules registry should preserve all reusable text rules");
+  const skewFixed = sandbox.AgentZoteroRepairRules.applyTextRules(
+    "<sub>Back</sub> <sub>at</sub> <sub>CCO</sub>: <sub>Prev</sub>i<sub>ous</sub> <sub>Efforts</sub> <sub>to</sub> <sub>Theor</sub>i<sub>ze</sub> <sub>Com</sub><sup>mun</sup>i<sup>cat</sup>i<sup>on</sup> <sup>as</sup> <sup>P</sup>i<sup>vota</sup>l",
+  );
+  assert.equal(skewFixed, "Back at CCO: Previous Efforts to Theorize Communication as Pivotal", "R008 should unwrap skewed prose sub/sup syllable runs");
+  const arrHtml = MD.renderMathText(
+    "\\begin{array}{r l} \\text { Effect   of   factor - augmenting   technologies   on   labor   demand } & = \\text { Productivity   effect } \\\\ & + \\text { Substitution   effect }. \\end{array}",
+  );
+  assert.ok(arrHtml.includes('<table class="cc-math-array">') && arrHtml.includes("Effect of factor-augmenting technologies on labor demand") && !arrHtml.includes("\\begin{array}"), "should render LaTeX array and \\text { ... } cleanly");
+  // M002: MinerU whitespace between _/^/\frac/\mathcal/\sqrt and braces + \tag{A8} + \ln/\overline/\ell
+  const eqA8 = MD.renderMathText("W _ {c} L _ {c} = \\sum_ {i \\in \\mathcal {I}} \\alpha s _ {c i} ^ {L} \\nu_ {i} P _ {c i} ^ {X ^ {1 - \\sigma}} Y _ {c}.\\tag{A8}");
+  assert.ok(!eqA8.includes("{c}") && !eqA8.includes("\\mathcal") && !eqA8.includes("\\tag") && eqA8.includes("ℐ") && eqA8.includes("(A8)") && eqA8.includes("<sub>c</sub>"), "M002 should render spaced braces, \\mathcal, and \\tag{A8}");
+  const eq1 = MD.renderMathText("X _ { c i } = \\nu _ { i } P _ { c i } ^ { X - \\sigma } Y _ { c } ,");
+  assert.ok(!eq1.includes("{") && eq1.includes("X<sub>c i</sub>") && eq1.includes("<sup>X - σ</sup>"), "M002 should render MinerU X _ { c i } and P ^ { X - \\sigma } without leaked braces or stray spaces");
+  const eqFrac = MD.renderMathText("\\ln \\frac { a } { b } + \\overline { x } + \\ell + Y ^ { \\ast }");
+  assert.ok(eqFrac.includes("cc-frac") && eqFrac.includes("cc-overline") && eqFrac.includes("ℓ") && eqFrac.includes("∗") && !eqFrac.includes("\\"), "M002 should handle spaced \\frac, \\overline, \\ln, \\ell, \\ast");
+  assert.equal(sandbox.AgentZoteroRepairRules.applyTextRules("Robots and Jobs: Evidence from US Labor <sub>Markets.</sub><sup>∗</sup>"), "Robots and Jobs: Evidence from US Labor Markets.∗", "R003+R009 should unwrap title word sub and U+2217 asterisk sup");
+  assert.equal(opRes.doc.blocks[2].text.length, 400, "fix_text guardrail must reject catastrophic shrink of long body text");
+  const recDoc = MinerU.reconcileMissingReferences(
+    [
+      { id: "b0001", page: 15, type: "heading", text: "REFERENCES" },
+      { id: "b0002", page: 18, type: "heading", text: "BIOGRAPHICAL NOTE" },
+      { id: "b0003", page: 18, type: "paragraph", text: "Author bio paragraph that must stay outside references." },
+    ],
+    "## REFERENCES\n\nChan, A. (2018) Labour NGOs.\n\nXu, Y. (2013) Labor NGOs.\n\n## BIOGRAPHICAL NOTE\n\nAuthor bio paragraph.",
+  );
+  assert.equal(recDoc.recoveredRefs, 2, "reconcileMissingReferences must recover refs even when BIOGRAPHICAL NOTE follows");
+  assert.equal(recDoc.blocks[recDoc.blocks.length - 1].id, "b0003", "trailing BIOGRAPHICAL NOTE block ID must remain unchanged");
+  const hless = MinerU.reconcileMissingReferences(
+    [{ id: "b0001", page: 1, type: "paragraph", text: "Intro" }, { id: "b0002", page: 2, type: "paragraph", text: "Body" }],
+    "P1\n\nP2\n\nP3\n\nP4\n\nP5\n\n[1] A. Author (2020) Title.\n\n[2] B. Author (2021) Title.\n\n[3] C. Author (2022) Title.\n\n[4] D. Author (2023) Title.\n\n[责任编辑:张三]",
+  );
+  assert.equal(hless.recoveredRefs, 4, "should recover headingless [1]..[N] bibliography without mis-tagging editor footer as a reference");
+  const brkDoc = MinerU.reconcileMissingReferences(
+    [{ id: "b0001", page: 7, type: "heading", text: "[参考文献]" }, { id: "b0002", page: 7, type: "heading", text: "English Title" }],
+    "## [参考文献]\n\n[1] First Ref 2006.\n\n[2] Second Ref 2007.\n\n(作者单位:复旦大学) (责任编辑 方晋)\n\n# English Title\n\nAbstract here.",
+  );
+  assert.equal(brkDoc.recoveredRefs, 2, "should match bracketed [参考文献], stop reference tagging at affiliation marker, and keep trailing heading");
+  // S006: Spaced CJK heading "参 考 文 献" + trailing non-heading journal TOC (FLR9ZEBD regression)
+  const spacedDoc = MinerU.cleanParsedDoc(
+    {
+      engine: "mineru",
+      pages: 9,
+      totalPages: 9,
+      blocks: [
+        { id: "b0001", page: 7, type: "heading", level: 2, text: "参 考 文 献" },
+        { id: "b0002", page: 7, type: "paragraph", text: "王学渊：浙江工商大学经济学院，杭州，310000" },
+        { id: "b0003", page: 8, type: "paragraph", text: "Agricultural Insurance Supervision ... Deng Yi ( 49)" },
+        { id: "b0004", page: 8, type: "paragraph", text: "Long TOC abstract paragraph block that previously caused betweenCount > 1 to skip recovery." },
+      ],
+    },
+    {
+      fullMd: "## 参 考 文 献\n\n1． Araral, E. World Development, 2009, 37(3): 687-697.\n\n2. Olson, M. 1965. The Logic of Collective Action.\n\n( 作者单位: 南京财经大学)\n\nAgricultural Insurance Supervision ... Deng Yi ( 49)\n\nLong TOC abstract paragraph block that previously caused betweenCount > 1 to skip recovery.",
+      reindex: false,
+    },
+  );
+  assert.equal(spacedDoc.blocks.filter((b) => b.type === "reference").length, 2, "S006 should recover refs under spaced 参 考 文 献 even with TOC blocks following");
+  assert.ok(spacedDoc.blocks.some((b) => b.id === "b0002" && b.text.includes("王学渊")), "affiliation line must stay intact");
+  // S006: Bilingual heading with HTML sub tags (KHDY6T8Q regression)
+  assert.equal(sandbox.AgentZoteroRepairRules.isReferenceHeading("参考文献（R<sub>e</sub>f<sub>erences</sub>）"), true);
+  // S007: Inline glued REFERENCES without # heading (LDSIJWWS regression)
+  const inlineRefDoc = MinerU.reconcileMissingReferences(
+    [
+      { id: "b0001", page: 30, type: "heading", text: "Acknowledgments" },
+      { id: "b0002", page: 30, type: "paragraph", text: "We thank our reviewers for guidance." },
+      { id: "b0003", page: 39, type: "paragraph", text: "Isidore, C." },
+      { id: "b0004", page: 49, type: "heading", text: "Authors’ Biographies" },
+    ],
+    "## Acknowledgments\n\nWe thank our reviewers for guidance.\n\nREFERENCES Abraham, M., T. L. Botelho 2024 Academy of Management.\n\nIsidore, C. 2020 CNN Business report on worker cooperatives.\n\n## Authors’ Biographies\n\nAuthor bio.",
+  );
+  assert.equal(inlineRefDoc.blocks.filter((b) => b.type === "reference").length, 2, "S007 should recover inline REFERENCES entries and replace orphan stub");
+  assert.ok(inlineRefDoc.blocks[inlineRefDoc.blocks.length - 1].text === "Authors’ Biographies", "should anchor before Authors’ Biographies");
+  // S007: Continuation append order (836ULNPN regression: keep p.15 refs before p.16 full.md refs)
+  const contDoc = MinerU.reconcileMissingReferences(
+    [
+      { id: "b0001", page: 15, type: "heading", text: "参考文献：" },
+      { id: "b0002", page: 15, type: "reference", text: "边燕杰, 2010, 《关系社会学及其学科地位》, 《西安交通大学学报》。" },
+      { id: "b0003", page: 17, type: "heading", text: "How to Explain" },
+    ],
+    "## 参考文献：\n\nBurt, Ronald S. 2000. Network Structure. Research in Org Behavior.\n\nGranovetter, Mark S. 1973. Strength of Weak Ties. AJS 78: 1360.\n\n# How to Explain\n\nAbstract.",
+  );
+  const contRefs = contDoc.blocks.filter((b) => b.type === "reference");
+  assert.equal(contRefs.length, 3);
+  assert.ok(contRefs[0].text.includes("边燕杰") && contRefs[1].text.includes("Burt"), "should append p.16 continuation refs after existing p.15 refs");
+  // S008: contentListToBlocks unknown type & zero-drop missing markdown chunk fallback
+  const unknownCl = MinerU.contentListToBlocks(
+    [
+      { type: "text", text: "Title", text_level: 1, page_idx: 0 },
+      { type: "ref_text", text: "Meyer, J. 1977. Institutionalized Organizations. AJS.", page_idx: 1 },
+      { type: "discarded", text: "A very substantial dropped paragraph that should still be preserved so readers never lose real content.", page_idx: 2 },
+    ],
+    {},
+    "",
+    3,
+  );
+  assert.equal(unknownCl.blocks.filter((b) => b.type === "reference").length, 1, "unknown ref_text type must be salvaged as reference");
+  assert.ok(unknownCl.blocks.some((b) => b.text.includes("substantial dropped paragraph")), "discarded long prose must not be silently dropped");
+  const missRecovered = MinerU.reconcileMissingMarkdownChunks(
+    [{ id: "b0001", page: 1, type: "paragraph", text: "Opening intro paragraph present in the document already." }],
+    "Opening intro paragraph present in the document already.\n\nThis entire section paragraph was silently dropped by content_list extraction and exceeds one hundred and forty normalized characters so the zero-drop safety net must restore it right after the anchor.",
+    [],
+  );
+  assert.equal(missRecovered.recoveredMissing, 1, "zero-drop net should restore substantial missing full.md chunks");
+  assert.equal(sandbox.CLICompanionConstants.DEFAULT_PREFS.mineruIsOcr, true, "MinerU OCR should default to true to protect CNKI PDFs");
+  assert.ok(agentJs.includes("jumpToBlock"), "agent.js should jump to block in 全文 view");
+
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(companionJs.includes("getEffectiveQuickPromptById"), "selection explain/translate should reuse unified QUICK_PROMPTS");
+  assert.ok(companionJs.includes("_repair-history.jsonl"), "AI proofreading should persist discovered repair ops");
+  assert.ok(!companionJs.includes("中文文献，无需翻译"), "companion.js should not emit redundant 中文文献，无需翻译 banner");
+  assert.equal(sandbox.CLICompanionConstants.DEFAULT_PREFS.defaultFontSize, 24, "default font size should be 24");
+  assert.equal(sandbox.CLICompanionConstants.DEFAULT_PREFS.readerColGap, 20, "default column gap should be 20px");
+  assert.ok(!companionJs.includes("已自动保存双语译文至条目下"), "should remove auto-save bilingual toast message");
+  assert.ok(!companionJs.includes('"全文对照"') && !companionJs.includes('"全文双语对照"'), "labels should be renamed to 全文");
+  assert.ok(companionJs.includes("ensurePreparedInBackground"), "should trigger background parse and translation");
+
+  const prefsXhtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  assert.ok(prefsXhtml.includes('id="az-enabled"'), "prefs should expose enable service checkbox");
+  assert.ok(prefsXhtml.includes('id="az-autosave-item"'), "prefs should expose auto-save translation checkbox");
+  assert.ok(prefsXhtml.includes('id="az-version"'), "prefs should keep version chip");
+  assert.ok(prefsXhtml.includes('id="az-status"'), "prefs should keep running status pill");
+  assert.ok(prefsXhtml.includes('id="az-path"'), "prefs should show clean CLI path line");
+  assert.ok(prefsXhtml.includes('id="az-mineru-model"') && prefsXhtml.includes('id="az-mineru-lang"') && prefsXhtml.includes('id="az-mineru-ocr"'), "prefs should expose official MinerU options");
+  assert.ok(prefsXhtml.includes('id="az-auto-clean"'), "prefs should expose merged auto clean & AI proofread toggle");
+  assert.ok(prefsXhtml.includes('id="az-sum-prompt"') && prefsXhtml.includes('id="az-qp-select"') && prefsXhtml.includes('id="az-qp-text"'), "prefs should allow editing built-in summary and quick prompts");
+  assert.ok(prefsXhtml.includes("Agent 伴读") && !prefsXhtml.includes("CLI 伴读"), "prefs heading should say Agent 伴读");
+  const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  assert.ok(prefsJs.includes("更多客户端（") && !prefsJs.includes("更多 CLI（"), "prefs toggle should say 更多客户端");
+  assert.ok(sandbox.POPUP_CSS_SRC.includes("color: #111111 !important") && sandbox.POPUP_CSS_SRC.includes("color: #ffffff !important"), "toolbar/popup buttons should be monochrome black/white");
+  assert.ok(!/b91c1c|0f766e|cc2936|ffe4e6|ccfbf1/i.test(sandbox.POPUP_CSS_SRC), "toolbar/popup CSS must have zero color tints");
+  assert.ok(!companionJs.includes("mdBtn.title =") && !companionJs.includes("chatBtn.title ="), "toolbar/popup buttons must not have hover tooltip text");
+  assert.equal(fakeZotero.AgentZotero.getPrefs().autoCleanMarkdown, true, "autoCleanMarkdown should default to true");
+  assert.ok(prefsXhtml.includes("min-width: 132px;"), "prefs name column width should match Zotero-Agent");
+  assert.ok(prefsXhtml.includes(".az-badge.warn { color: #bf8700;"), "prefs warn badge should match Zotero-Agent amber");
+  assert.ok(prefsXhtml.includes(".az-badge.bad"), "prefs should include Zotero-Agent bad badge style");
+  assert.ok(prefsXhtml.includes('class="az-manual"'), "prefs custom CLI should match Zotero-Agent dashed manual card");
+  assert.ok(prefsXhtml.includes('<description id="az-test-result"/>'), "prefs test result should match Zotero-Agent");
+  assert.ok(prefsXhtml.includes(">v—</html:span>"), "prefs version chip should hydrate dynamically like Zotero-Agent");
+  assert.ok(!prefsXhtml.includes('id="az-zam-badge"'), "prefs should remove Zotero-Agent badge");
+  assert.ok(!prefsXhtml.includes('id="az-subtitle"'), "prefs should remove old prefixed subtitle");
+  assert.ok(!prefsXhtml.includes('id="az-chunk-chars"'), "prefs should remove 单批字数 input");
+  assert.ok(!prefsXhtml.includes('id="az-max-pages"'), "prefs should remove 页数 input");
+
+  const aBoot = await fakeZotero.AgentZotero.getAgentBootstrap();
+  assert.ok(aBoot?.bridge && typeof aBoot.bridge.setEventListener === "function", "getAgentBootstrap should expose bridge");
+  assert.equal(typeof aBoot.bridge.setLibraryScope, "function", "agent bridge should expose setLibraryScope");
+  assert.equal(typeof aBoot.bridge.jumpToBlock, "function", "agent bridge should expose jumpToBlock");
+  assert.equal(typeof aBoot.bridge.jumpToItem, "function", "agent bridge should expose jumpToItem");
+  assert.equal(typeof aBoot.bridge.createSession, "function", "agent bridge should expose createSession");
+  assert.equal(typeof aBoot.bridge.switchSession, "function", "agent bridge should expose switchSession");
+  assert.equal(typeof aBoot.bridge.closeSession, "function", "agent bridge should expose closeSession");
+  assert.equal(typeof aBoot.bridge.listModels, "function", "agent bridge should expose listModels");
+  assert.equal(typeof aBoot.bridge.setModelForBackend, "function", "agent bridge should expose setModelForBackend");
+  assert.equal(typeof aBoot.bridge.setThinkingForBackend, "function", "agent bridge should expose setThinkingForBackend");
+  assert.ok(Array.isArray(aBoot.sessions), "agent bootstrap should expose sessions list");
+  assert.ok("citeIndex" in aBoot, "agent bootstrap should expose citeIndex");
+  assert.equal(aBoot.font, "serif", "agent bootstrap should sync reader font");
+  assert.ok(aBoot.fontSize >= 10 && aBoot.lineHeight >= 1.1, "agent bootstrap should sync typography");
+  assert.equal(typeof aBoot.customTemplate, "string", "agent bootstrap should include customTemplate for initial icon");
+
+  // Verify Zotero-Agent detection, service toggle, and cross-paper library context
+  fakeZotero.AgentMCP = { version: "0.9.0" };
+  const zamStatus = fakeZotero.AgentZotero.getZoteroAgentStatus();
+  assert.equal(zamStatus.installed, true);
+  assert.equal(zamStatus.version, "0.9.0");
+  assert.equal(fakeZotero.AgentZotero.setEnabled(false), false);
+  assert.equal(fakeZotero.AgentZotero.isEnabled(), false);
+  assert.equal(fakeZotero.AgentZotero.setEnabled(true), true);
+
+  const manySiblings = Array.from({ length: 75 }, (_, i) => ({
+    id: 200 + i,
+    key: `SIB${i}`,
+    libraryID: 1,
+    isRegularItem: () => true,
+    getField: (f) =>
+      f === "title"
+        ? `Institutional Paper #${i}`
+        : f === "date"
+        ? "2020"
+        : f === "abstractNote"
+        ? "Explores institutional myths in depth."
+        : "",
+    getCreators: () => [{ lastName: `Author${i}` }],
+    getTags: () => [{ tag: "institutionalism" }],
+    getCollections: () => [7],
+    getNotes: () => [],
+    getAttachments: () => [],
+  }));
+  fakeParent.libraryID = 1;
+  fakeParent.getCollections = () => [7];
+  fakeZotero.Collections = {
+    get: () => ({ key: "COL7ABCD", name: "组织社会学", getChildItems: () => [fakeParent, ...manySiblings] }),
+  };
+  fakeZotero.Items.getAll = async () => [fakeParent, ...manySiblings];
+
+  // With Zotero-Agent MCP enabled: must return lightweight MCP callback directive (never dump fulltext!)
+  prefStore.set("zotero-agent-mcp.enabled", true);
+  const colCtx = await fakeZotero.AgentZotero.buildLibraryContext(fakeParent, "institutional myths", "collection");
+  assert.ok(colCtx.includes("zotero-agent MCP") && colCtx.includes('collection: "COL7ABCD"'), "collection scope should emit MCP callback directive");
+  assert.ok(colCtx.includes('scope="collection"') && colCtx.length < 1000, "MCP directive must stay tiny");
+  assert.ok(!colCtx.includes("Explores institutional myths in depth."), "must not inline bulk abstracts into prompt");
+  const libCtx = await fakeZotero.AgentZotero.buildLibraryContext(fakeParent, "institutional myths", "library");
+  assert.ok(libCtx.includes("zotero-agent MCP") && libCtx.includes('scope="search"') && libCtx.length < 1000, "library scope should emit tiny MCP directive");
+
+  // Without Zotero-Agent MCP: strictly bounded compact metadata fallback (<= 10000 chars)
+  prefStore.set("zotero-agent-mcp.enabled", false);
+  const fallbackCtx = await fakeZotero.AgentZotero.buildLibraryContext(fakeParent, "institutional myths", "library");
+  assert.ok(fallbackCtx.includes("zotero-agent MCP 未启用") && fallbackCtx.length <= 10500, "fallback must stay compact");
+  assert.ok(!fallbackCtx.includes("Explores institutional myths in depth."), "fallback must omit long abstracts/fulltext");
+  prefStore.set("zotero-agent-mcp.enabled", true);
+});
+
+// 7. Verify built unified XPI structure
+await test("Built unified .xpi contains both Zotero-Agent and Agent-Zotero modules", () => {
+  const xpiPath = path.join(rootDir, "build", "zotero-agent-zotero.xpi");
+  assert.ok(fs.existsSync(xpiPath), "XPI file missing");
+  const listOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `
+import zipfile, json
+with zipfile.ZipFile(${JSON.stringify(xpiPath)}) as z:
+    names = z.namelist()
+    m = json.loads(z.read("manifest.json"))
+    print(json.dumps({"names": names, "manifest": m}))
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  const { names, manifest } = JSON.parse(listOut);
+  const zApp = manifest.applications?.zotero || {};
+  assert.equal(manifest.name, "Zotero-Agent-Zotero");
+  assert.equal(manifest.version, "0.99.0");
+  assert.equal(zApp.id, "zotero-agent-mcp@yjy.dev");
+  assert.ok(zApp.update_url, "Zotero 11 requires applications.zotero.update_url");
+  assert.equal(new URL(zApp.update_url).protocol, "https:");
+  assert.ok(zApp.strict_min_version && !zApp.strict_min_version.includes("*"));
+  assert.equal(zApp.strict_max_version, "11.*");
+  for (const required of [
+    "manifest.json",
+    "bootstrap.js",
+    "zotero-agent-mcp.js",
+    "prefs.xhtml",
+    "prefs.js",
+    "bridge-source.js",
+    "skill-source.js",
+    "clients-source.js",
+    "icons/icon-48.png",
+    "icons/icon-96.png",
+    "icons/prefs-32.png",
+    "icons/prefs-64.png",
+    "locale/zh-CN/agent-zotero.ftl",
+    "locale/en-US/agent-zotero.ftl",
+    "agent-zotero/icons/icon.svg",
+    "agent-zotero/icons/icon-16.svg",
+    "agent-zotero/icons/icon-20.svg",
+    "agent-zotero/icons/prefs-32.png",
+    "agent-zotero/icons/prefs-64.png",
+    "agent-zotero/icons/icon-48.png",
+    "agent-zotero/icons/icon-96.png",
+    "agent-zotero/prefs/preferences.xhtml",
+    "agent-zotero/prefs/preferences.js",
+    "agent-zotero/prefs/preferences.css",
+    "agent-zotero/content/reader.html",
+    "agent-zotero/content/reader.css",
+    "agent-zotero/content/reader.js",
+    "agent-zotero/content/agent.html",
+    "agent-zotero/content/agent.css",
+    "agent-zotero/content/agent.js",
+    "agent-zotero/content/sidebar.css",
+    "agent-zotero/content/pdf-selection-popup.css",
+    "agent-zotero/core/constants.js",
+    "agent-zotero/core/prefs.js",
+    "agent-zotero/core/markdown.js",
+    "agent-zotero/core/cache.js",
+    "agent-zotero/core/repair-rules.js",
+    "agent-zotero/core/mineru.js",
+    "agent-zotero/core/python-extractor-source.js",
+    "agent-zotero/core/popup-css-source.js",
+    "agent-zotero/core/cli-runner.js",
+    "agent-zotero/core/pdf-parser.js",
+    "agent-zotero/core/chunker.js",
+    "agent-zotero/core/exporter.js",
+    "agent-zotero/core/companion.js",
+  ]) {
+    assert.ok(names.includes(required), `Missing ${required} inside XPI`);
+  }
+});
+
+// 8. MinerU Markdown -> structured bilingual blocks
+await test("MinerU markdownToBlocks parses headings, math, tables, and images", () => {
+  const md = [
+    "# Paper Title",
+    "",
+    "Intro paragraph.",
+    "",
+    "$$E = mc^2$$",
+    "",
+    "<table><tr><td>A</td><td>B</td></tr></table>",
+    "",
+    "![Fig](file:///tmp/x.png)",
+  ].join("\n");
+  const parsed = sandbox.AgentZoteroMinerU.markdownToBlocks(md, 5);
+  assert.equal(parsed.engine, "mineru");
+  assert.equal(parsed.totalPages, 5);
+  assert.equal(parsed.hasTables, true);
+  assert.equal(parsed.titleGuess, "Paper Title");
+  assert.equal(parsed.blocks.length, 5);
+  assert.equal(parsed.blocks[0].type, "heading");
+  assert.equal(parsed.blocks[3].type, "table");
+  assert.equal(parsed.blocks[4].type, "figure");
+
+  // Also verify content_list.json exact page_idx -> 1-indexed page mapping
+  const clDoc = sandbox.AgentZoteroMinerU.contentListToBlocks(
+    [
+      { type: "text", text: "Abstract", text_level: 1, page_idx: 0 },
+      { type: "text", text: "Body on page 3", page_idx: 2 },
+      { type: "equation", text: "y = ax + b", page_idx: 3 },
+      { type: "table", table_caption: ["Table 1"], table_body: "<table><tr><td>1</td></tr></table>", page_idx: 4 },
+      { type: "image", img_path: "images/fig1.png", image_caption: ["Fig 1"], page_idx: 5 },
+    ],
+    { "fig1.png": "file:///tmp/fig1.png" },
+    "",
+    6,
+  );
+  assert.equal(clDoc.engine, "mineru");
+  assert.equal(clDoc.totalPages, 6);
+  assert.equal(clDoc.blocks[0].type, "heading");
+  assert.equal(clDoc.blocks[1].page, 3);
+  assert.equal(clDoc.blocks[2].page, 4);
+  assert.equal(clDoc.blocks[3].type, "table");
+  assert.ok(clDoc.blocks[4].md.includes("file:///tmp/fig1.png"));
+
+  // Verify MinerU list/reference/header/footer/page_number handling, split merge, and AI ops
+  const dirtyCl = sandbox.AgentZoteroMinerU.contentListToBlocks(
+    [
+      { type: "header", text: "American Journal of Sociology", page_idx: 0 },
+      { type: "text", text: "Paper Title", text_level: 1, page_idx: 0 },
+      { type: "text", text: "American Journal of Sociology", text_level: 2, page_idx: 1 },
+      { type: "text", text: "Organizations adopt myths to secure legiti-", page_idx: 1 },
+      { type: "text", text: "macy and external resources.", page_idx: 1 },
+      { type: "text", text: "American Journal of Sociology", text_level: 2, page_idx: 2 },
+      { type: "page_number", text: "342", page_idx: 2 },
+      { type: "list", list_items: ["Point A", "Point B"], page_idx: 2 },
+      { type: "text", text: "REFERENCES", text_level: 2, page_idx: 3 },
+      { type: "list", sub_type: "ref_text", list_items: ["Meyer 1977.", "Weber 1947."], page_idx: 3 },
+    ],
+    {},
+    "",
+    4,
+    { publicationTitle: "American Journal of Sociology" },
+  );
+  assert.ok(!dirtyCl.blocks.some((b) => b.text.includes("American Journal of Sociology")), "running headers should be stripped");
+  assert.ok(!dirtyCl.blocks.some((b) => b.text === "342"), "page number should be stripped");
+  assert.ok(dirtyCl.blocks.some((b) => b.text.includes("legitimacy and external resources.")), "split hyphenated paragraph should be merged");
+  assert.ok(dirtyCl.blocks.some((b) => b.type === "list" && b.md.includes("- Point A")), "body list should be preserved");
+  assert.equal(dirtyCl.blocks.filter((b) => b.type === "reference").length, 2, "references should be preserved as reference blocks");
+  assert.equal(Chunker.isTranslatableBlock(dirtyCl.blocks.find((b) => b.type === "reference")), false, "references should skip auto translation");
+
+  // Verify recovery from full.md when content_list dropped references
+  const staleDoc = {
+    engine: "mineru",
+    pages: 2,
+    totalPages: 2,
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 1, text: "Title", md: "# Title" },
+      { id: "b0002", page: 2, type: "heading", level: 2, text: "REFERENCES", md: "## REFERENCES" },
+    ],
+  };
+  const recovered = sandbox.AgentZoteroMinerU.cleanParsedDoc(staleDoc, {
+    fullMd: "# Title\n\n## REFERENCES\n\nMeyer, J. 1977. Myths.\n\nWeick, K. 1976. Loosely Coupled.",
+    reindex: false,
+  });
+  assert.equal(recovered.cleanStats.recoveredRefs, 2, "should recover missing refs from full.md");
+  assert.equal(recovered.blocks.filter((b) => b.type === "reference").length, 2);
+
+  // Verify AI clean patch application
+  const { doc: patched, applied } = sandbox.AgentZoteroMinerU.applyCleanOps(recovered, [
+    { action: "fix_text", id: "b0001", text: "Fixed Title" },
+  ]);
+  assert.equal(applied, 1);
+  assert.equal(patched.blocks[0].text, "Fixed Title");
+
+  // Verify Chinese numeric & author-year reference mapping (93LRUT7Y grouped [4]..[16], FLR9ZEBD end-of-line year)
+  const readerSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  assert.ok(readerSrc.includes("enhanceNumericRefsInEl") && readerSrc.includes("extractLeadingRefNums"), "reader.js should support numeric citation jumps");
+  assert.ok(readerSrc.includes("cc-num-ref-sup") && !readerSrc.includes("if (isSup) {\n          const sup ="), "reader.js should render all matched numeric citation links as superscripts");
+  const extractFn = (name) => {
+    const idx = readerSrc.indexOf(`  function ${name}(`);
+    let d = 0, s = false;
+    for (let i = idx; i < readerSrc.length; i++) {
+      if (readerSrc[i] === "{") { d++; s = true; }
+      else if (readerSrc[i] === "}" && --d === 0 && s) return readerSrc.slice(idx, i + 1);
+    }
+    throw new Error("fn missing: " + name);
+  };
+  const rCtx = vm.createContext({});
+  vm.runInContext(
+    ["extractLeadingRefNums", "buildReferenceMap", "getAcronym", "scoreCandidate", "lookupReference"].map(extractFn).join("\n") +
+      "\nglobalThis.R = { buildReferenceMap, lookupReference };",
+    rCtx,
+  );
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const MinerU = sandbox.AgentZoteroMinerU;
+  assert.ok(!companionJs.includes("title: `AZ · "), "Zotero tab title must not have AZ · prefix");
+  assert.ok(companionJs.includes('b.type === "table"') && companionJs.includes("rawDoc"), "AI clean must skip table blocks and pass rawDoc for table restoration");
+  const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
+  assert.ok(agentCss.includes("--ui-size: clamp(10px, calc(var(--font-size) - 8px), 12px);"), "all sidebar UI chrome should unify to the compact 12px selector font size");
+  assert.ok(agentCss.includes("--ui-meta-size: var(--ui-size);"), "sidebar meta and selector controls should share unified --ui-size");
+  assert.ok(companionJs.includes("pendingQuote:") && companionJs.includes('"AZ 引用"'), "openAgentPanel and PDF selection popup should support quoting into sidebar");
+  assert.ok(companionJs.includes('"backend-changed"') && readerSrc.includes('type === "backend-changed"') && readerSrc.includes("btn-sel-quote"), "backend live-sync and reader selection quote button should be wired");
+  assert.ok(MD.renderMarkdown("<table><tr><td> $R^2$ </td><td>0.204***(0.051)</td></tr></table>").includes("<sup>2</sup>") && MD.renderMarkdown("<table><tr><td> $R^2$ </td><td>0.204***(0.051)</td></tr></table>").includes("0.204***(0.051)"), "sanitizeHtmlTable should render cell math without breaking significance stars");
+  const guardedTableDoc = MinerU.applyCleanOps(
+    {
+      blocks: [
+        { id: "t1", page: 9, type: "table", text: "表2 变量 模型1", md: "**表2**\n\n<table><tr><td>变量</td><td>模型1</td></tr><tr><td>收入</td><td>0.204</td></tr></table>" },
+      ],
+    },
+    [
+      { action: "fix_text", id: "t1", text: "表2 变量 模型1 收入 0.204" },
+      { action: "drop", id: "t1" },
+    ],
+  );
+  assert.ok(guardedTableDoc.doc.blocks.length === 1 && guardedTableDoc.doc.blocks[0].md.includes("<table>"), "applyCleanOps must refuse to flatten or drop structured HTML tables");
+  const restoredTbl = MinerU.restoreFlattenedTables(
+    [{ id: "t1", page: 9, type: "table", text: "表2 新就业形态 变量 模型1 个人年职业收入 0.204", md: "表2 新就业形态 变量 模型1 个人年职业收入 0.204" }],
+    "",
+    { blocks: [{ id: "t1", page: 9, type: "table", text: "表2 新就业形态", md: "**表2 新就业形态**\n\n<table><tr><td>变量</td><td>模型1</td></tr><tr><td>个人年职业收入</td><td>0.204</td></tr></table>" }] },
+  );
+  assert.equal(restoredTbl.restoredTables, 1, "restoreFlattenedTables must recover HTML table from doc.raw.json");
+  assert.ok(restoredTbl.blocks[0].md.includes("<table>"));
+
+  const rm = rCtx.R.buildReferenceMap([
+    { id: "r1", type: "reference", text: "[4][11][12][13][14][15][16]Perri 6. Towards Holistic Governance 2002." },
+    { id: "r2", type: "reference", text: "11. Naidu S. C. Heterogeneity and Collective Management: Evidence from Common Forests in Himachal Pradesh, India. World Development, 37(3): 676-686, 2009" },
+    { id: "r3", type: "reference", text: "13. Rokkan A. I.; Buvik A. Inter-firm Cooperation and the Problem of Free-riding Behavior: an Empirical Study of Voluntary Retail Chains. Journal of Purchasing and Supply Management, 2003, 9(5): 247-256" },
+    { id: "r4", type: "reference", text: "15. 马彦丽，孟彩英. 我国农民专业合作社的双重委托代理关系. 农业经济问题，2008(5): 55-60" },
+    { id: "r5", type: "reference", text: "Brynjolfsson, Erik, and Andrew McAfee. 2014. The Second Machine Age: Work, Progress, and Prosperity in a Time of Brilliant Technologies. New York: W. W. Norton & Company." },
+    { id: "r6", type: "reference", text: "Bloom, Nicholas, Mirko Draca, and John Van Reenen. 2015. Trade Induced Technical Change." },
+    { id: "r7", type: "reference", text: "Baumol, William J. 1967. Macroeconomics of Unbalanced Growth. American Economic Review." },
+    { id: "r8", type: "reference", text: "Frey, Carl Benedikt, and Michael A. Osborne. 2013. The Future of Employment." },
+  ]);
+  assert.equal(rm.byNum.get(15)?.id, "r1", "grouped [4][11]..[16] entry must resolve [15]");
+  assert.equal(rCtx.R.lookupReference(rm, "Naidu", "2009")?.id, "r2", "must find year at end of long reference past char 140");
+  assert.equal(rCtx.R.lookupReference(rm, "Rokkan ＆ Bu-vik", "2003")?.id, "r3", "must match fullwidth ampersand and hyphenated surname");
+  assert.equal(rCtx.R.lookupReference(rm, "马彦丽、孟彩英", "2008")?.id, "r4", "must match numbered Chinese reference");
+  assert.equal(rCtx.R.lookupReference(rm, "MIT scholars Erik Brynjolfsson and Andrew McAfee", "2014")?.id, "r5", "must match full-name co-authors with role prefix");
+  assert.equal(rCtx.R.lookupReference(rm, "Bloom, Draca and Van Reenen", "2015")?.id, "r6", "must match 3 authors with particle surname");
+  assert.equal(rCtx.R.lookupReference(rm, "Baumol’s", "1967")?.id, "r7", "must match possessive author name");
+  assert.equal(rCtx.R.lookupReference(rm, "Carl Frey and Michael Osborne", "2013")?.id, "r8", "must match full-name co-authors");
+});
+
+console.log(`\nALL ${passed} smoke tests passed!`);

@@ -1,0 +1,2202 @@
+/* CLI Companion Reader — Bilingual Markdown Comparison Tab Controller */
+
+(function () {
+  "use strict";
+
+  const state = {
+    bridge: null,
+    md: null,
+    doc: null,
+    translations: {},
+    glossary: [],
+    prefs: {},
+    presets: {},
+    quickPrompts: [],
+    detected: {},
+    title: "",
+    viewMode: "stacked",
+    fontSize: 16,
+    trScale: 100,
+    lineHeight: 1.8,
+    sideWidthPct: 96,
+    stackWidthPct: 78,
+    sidePadding: 20,
+    paraSpacing: 12,
+    stackGap: 8,
+    colGap: 28,
+    drawerWidth: 380,
+    translating: false,
+  };
+
+  const APPEARANCE_DEFAULTS = {
+    defaultFontSize: 24,
+    readerTrScale: 100,
+    readerLineHeight: 1.8,
+    readerSideWidthPct: 96,
+    readerStackWidthPct: 78,
+    readerSidePadding: 20,
+    readerParaSpacing: 12,
+    readerStackGap: 8,
+    readerColGap: 20,
+    agentPanelWidth: 380,
+    readerAlign: "left",
+  };
+
+  const clampNum = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg, duration = 2600) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => {
+      el.hidden = true;
+    }, duration);
+  }
+
+  function renderMdSafe(text) {
+    if (state.md && typeof state.md.renderMarkdown === "function") {
+      return state.md.renderMarkdown(text || "");
+    }
+    return String(text || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  }
+
+  function applyViewMode(mode, persist = true) {
+    const valid = ["stacked", "side-by-side", "source", "target"].includes(mode) ? mode : "stacked";
+    state.viewMode = valid;
+    document.body.className = `mode-${valid}`;
+    document.querySelectorAll(".zr-seg button[data-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === valid);
+    });
+    syncWidthControls();
+    if (persist && state.bridge) state.bridge.setPref("defaultViewMode", valid);
+  }
+
+  function currentWidthPct() {
+    return state.viewMode === "side-by-side" ? state.sideWidthPct : state.stackWidthPct;
+  }
+
+  function syncWidthControls() {
+    const pct = currentWidthPct();
+    const rng = $("range-width");
+    const lbl = $("val-width");
+    if (rng) rng.value = String(pct);
+    if (lbl) lbl.textContent = `${pct}%`;
+    document.querySelectorAll("[data-width-preset]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.widthPreset) === pct);
+    });
+  }
+
+  function applyContentWidth(pct, persist = true) {
+    const next = Math.round(clampNum(pct, 40, 100, state.viewMode === "side-by-side" ? 96 : 78));
+    if (state.viewMode === "side-by-side") {
+      state.sideWidthPct = next;
+      document.documentElement.style.setProperty("--side-width", `${next}%`);
+      if (persist && state.bridge) state.bridge.setPref("readerSideWidthPct", next);
+    } else {
+      state.stackWidthPct = next;
+      document.documentElement.style.setProperty("--stack-width", `${next}%`);
+      if (persist && state.bridge) state.bridge.setPref("readerStackWidthPct", next);
+    }
+    syncWidthControls();
+  }
+
+  function applySidePadding(px, persist = true) {
+    const next = Math.round(clampNum(px, 0, 160, 20));
+    state.sidePadding = next;
+    document.documentElement.style.setProperty("--side-pad", `${next}px`);
+    if ($("range-pad-x")) $("range-pad-x").value = String(next);
+    if ($("val-pad-x")) $("val-pad-x").textContent = `${next}px`;
+    if (persist && state.bridge) state.bridge.setPref("readerSidePadding", next);
+  }
+
+  function applyFontSize(sz, persist = true) {
+    const next = Math.round(clampNum(sz, 10, 42, 16));
+    state.fontSize = next;
+    document.documentElement.style.setProperty("--font-size", `${next}px`);
+    if ($("range-font-size")) $("range-font-size").value = String(next);
+    if ($("font-size-val")) $("font-size-val").textContent = `${next}px`;
+    if (persist && state.bridge) state.bridge.setPref("defaultFontSize", next);
+  }
+
+  function applyTrScale(pct, persist = true) {
+    const next = Math.round(clampNum(pct, 65, 140, 100));
+    state.trScale = next;
+    document.documentElement.style.setProperty("--tr-scale", String(next / 100));
+    if ($("range-tr-scale")) $("range-tr-scale").value = String(next);
+    if ($("val-tr-scale")) $("val-tr-scale").textContent = `${next}%`;
+    if (persist && state.bridge) state.bridge.setPref("readerTrScale", next);
+  }
+
+  function applyLineHeight(lh, persist = true) {
+    const next = Math.round(clampNum(lh, 1.1, 3.2, 1.8) * 100) / 100;
+    state.lineHeight = next;
+    document.documentElement.style.setProperty("--line-height", String(next));
+    if ($("range-line-height")) $("range-line-height").value = String(next);
+    if ($("val-line-height")) $("val-line-height").textContent = next.toFixed(2);
+    if (persist && state.bridge) state.bridge.setPref("readerLineHeight", next);
+  }
+
+  function applyParaSpacing(px, persist = true) {
+    const next = Math.round(clampNum(px, 0, 64, 12));
+    state.paraSpacing = next;
+    document.documentElement.style.setProperty("--para-gap", `${next}px`);
+    if ($("range-para-gap")) $("range-para-gap").value = String(next);
+    if ($("val-para-gap")) $("val-para-gap").textContent = `${next}px`;
+    if (persist && state.bridge) state.bridge.setPref("readerParaSpacing", next);
+  }
+
+  function applyStackGap(px, persist = true) {
+    const next = Math.round(clampNum(px, 0, 44, 8));
+    state.stackGap = next;
+    document.documentElement.style.setProperty("--stack-gap", `${next}px`);
+    if ($("range-stack-gap")) $("range-stack-gap").value = String(next);
+    if ($("val-stack-gap")) $("val-stack-gap").textContent = `${next}px`;
+    if (persist && state.bridge) state.bridge.setPref("readerStackGap", next);
+  }
+
+  function applyColGap(px, persist = true) {
+    const next = Math.round(clampNum(px, 4, 140, 28));
+    state.colGap = next;
+    document.documentElement.style.setProperty("--col-gap", `${next}px`);
+    if ($("range-col-gap")) $("range-col-gap").value = String(next);
+    if ($("val-col-gap")) $("val-col-gap").textContent = `${next}px`;
+    if (persist && state.bridge) state.bridge.setPref("readerColGap", next);
+  }
+
+  function applyDrawerWidth(px, persist = true) {
+    const next = Math.round(clampNum(px, 280, 960, 380));
+    state.drawerWidth = next;
+    if ($("range-drawer-w")) $("range-drawer-w").value = String(next);
+    if ($("val-drawer-w")) $("val-drawer-w").textContent = `${next}px`;
+    if (persist && state.bridge && typeof state.bridge.setAgentPanelWidth === "function") {
+      state.bridge.setAgentPanelWidth(next);
+    }
+  }
+
+  function applyAllAppearance(prefsObj, persist = false) {
+    const p = prefsObj || {};
+    state.sideWidthPct = Math.round(clampNum(p.readerSideWidthPct, 40, 100, APPEARANCE_DEFAULTS.readerSideWidthPct));
+    state.stackWidthPct = Math.round(clampNum(p.readerStackWidthPct, 40, 100, APPEARANCE_DEFAULTS.readerStackWidthPct));
+    document.documentElement.style.setProperty("--side-width", `${state.sideWidthPct}%`);
+    document.documentElement.style.setProperty("--stack-width", `${state.stackWidthPct}%`);
+    syncWidthControls();
+    if (persist && state.bridge) {
+      state.bridge.setPref("readerSideWidthPct", state.sideWidthPct);
+      state.bridge.setPref("readerStackWidthPct", state.stackWidthPct);
+    }
+    applySidePadding(p.readerSidePadding ?? APPEARANCE_DEFAULTS.readerSidePadding, persist);
+    applyFontSize(p.defaultFontSize ?? APPEARANCE_DEFAULTS.defaultFontSize, persist);
+    applyTrScale(p.readerTrScale ?? APPEARANCE_DEFAULTS.readerTrScale, persist);
+    applyLineHeight(p.readerLineHeight ?? APPEARANCE_DEFAULTS.readerLineHeight, persist);
+    applyParaSpacing(p.readerParaSpacing ?? APPEARANCE_DEFAULTS.readerParaSpacing, persist);
+    applyStackGap(p.readerStackGap ?? APPEARANCE_DEFAULTS.readerStackGap, persist);
+    applyColGap(p.readerColGap ?? APPEARANCE_DEFAULTS.readerColGap, persist);
+    applyDrawerWidth(p.agentPanelWidth ?? APPEARANCE_DEFAULTS.agentPanelWidth, persist);
+    applyAlign(p.readerAlign ?? APPEARANCE_DEFAULTS.readerAlign, persist);
+  }
+
+  function applyTheme(theme) {
+    const valid = ["light", "sepia", "dark", "black"].includes(theme) ? theme : "light";
+    document.documentElement.setAttribute("data-theme", valid);
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.themePick === valid);
+    });
+    if (state.bridge) state.bridge.setPref("readerTheme", valid);
+  }
+
+  const VALID_FONTS = ["serif", "sans", "song", "kai", "hei", "fangsong", "georgia", "mono"];
+
+  function applyFontFamily(font) {
+    const valid = VALID_FONTS.includes(font) ? font : "serif";
+    document.documentElement.setAttribute("data-font", valid);
+    document.querySelectorAll("[data-font-pick]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.fontPick === valid);
+    });
+    if (state.bridge) state.bridge.setPref("readerFont", valid);
+  }
+
+  function applyAlign(align, persist = true) {
+    const valid = ["left", "right", "center", "justify"].includes(align) ? align : "left";
+    document.documentElement.setAttribute("data-align", valid);
+    document.querySelectorAll("[data-align-pick]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.alignPick === valid);
+    });
+    if (persist && state.bridge) state.bridge.setPref("readerAlign", valid);
+  }
+
+  function isDocChinese(doc) {
+    if (!doc || !Array.isArray(doc.blocks)) return false;
+    let sample = "";
+    for (const b of doc.blocks) {
+      if (!b || ["figure", "reference", "code"].includes(b.type)) continue;
+      sample += " " + String(b.text || "");
+      if (sample.length > 20000) break;
+    }
+    const cjk = (sample.match(/[\u3400-\u9fff]/g) || []).length;
+    const latin = (sample.match(/[a-zA-Z]/g) || []).length;
+    return cjk >= 20 && cjk / Math.max(1, cjk + latin) >= 0.45;
+  }
+
+  function isTargetChineseLang(targetLang) {
+    const t = String(targetLang || "简体中文").trim().toLowerCase();
+    return !t || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(t);
+  }
+
+  function shouldSkipTranslation(doc) {
+    return isDocChinese(doc) && isTargetChineseLang(state.prefs.targetLang);
+  }
+
+  function updateMetaBar() {
+    if (!state.doc) return;
+    const blocks = state.doc.blocks || [];
+    const skipDoc = shouldSkipTranslation(state.doc);
+    const seg = $("view-mode-seg");
+    const btn = $("btn-translate");
+    const stopBtn = $("btn-stop-translate");
+
+    if (seg) seg.hidden = skipDoc;
+    if (skipDoc) {
+      if (btn) btn.hidden = true;
+      if (stopBtn) stopBtn.hidden = true;
+      return;
+    }
+
+    if (btn) btn.hidden = state.translating;
+    if (!state.translating && btn) {
+      const trTotal = blocks.filter((b) => !["figure", "reference", "code", "footnote"].includes(b.type) && String(b.text || "").trim()).length;
+      const trDone = blocks.filter((b) => state.translations[b.id] && String(state.translations[b.id]).trim()).length;
+      btn.textContent = trDone === 0 ? "翻译全文" : trDone < trTotal ? `继续翻译 (${trDone}/${trTotal})` : "全部已译";
+      btn.disabled = trDone >= trTotal && trTotal > 0;
+    }
+  }
+
+  function renderOutline() {
+    const nav = $("outline-list");
+    nav.textContent = "";
+    const headings = (state.doc?.blocks || []).filter((b) => b.type === "heading");
+    if (!headings.length) {
+      const p = document.createElement("div");
+      p.className = "cc-meta";
+      p.style.padding = "6px 8px";
+      p.textContent = "未检测到章节标题";
+      nav.appendChild(p);
+      return;
+    }
+    for (const h of headings) {
+      const cleanTitle = String(h.text || "")
+        .replace(/\\([*_&#%$~[\]+])/g, "$1")
+        .replace(/[*＊]+\s*$/, "")
+        .trim();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cc-outline-item cc-outline-lvl-${h.level || 2}`;
+      btn.textContent = cleanTitle;
+      btn.title = `${cleanTitle} (p.${h.page})`;
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(`blk-${h.id}`);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      nav.appendChild(btn);
+    }
+  }
+
+  function bindPageRefs(root) {
+    root.querySelectorAll(".cc-page-ref").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const p = parseInt(btn.dataset.page, 10);
+        if (p > 0 && state.bridge) state.bridge.jumpToPDF(p);
+      });
+    });
+  }
+
+  const CIRCLED_DIGITS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
+
+  function circledToNum(ch) {
+    const idx = CIRCLED_DIGITS.indexOf(ch);
+    return idx >= 0 ? String(idx + 1) : "";
+  }
+
+  function unescapeMdChars(text) {
+    return String(text || "").replace(/\\([*_&#%$~[\]+])/g, "$1");
+  }
+
+  function parseFootnoteLead(text) {
+    const t = unescapeMdChars(String(text || "").trim());
+    if (!t) return null;
+    if (CIRCLED_DIGITS.includes(t[0])) {
+      return { num: circledToNum(t[0]), label: t[0], text: t.slice(1).trim() || t };
+    }
+    const nm = t.match(/^(\d{1,3})(?:\s+|\.\s*)(?=[A-Za-z\u3400-\u9fff'“"(\[])([\s\S]+)$/);
+    if (nm) {
+      const n = parseInt(nm[1], 10);
+      const rest = nm[2].trim();
+      if (n >= 1 && n <= 250 && !/^(?:年|月|日|%|％|—|-)/.test(rest)) {
+        return { num: String(n), label: String(n), text: rest };
+      }
+    }
+    const sm = t.match(/^(?:\\?\*|＊|†)\s*([\s\S]+)$/);
+    if (sm) {
+      return { num: "*", label: "*", text: sm[1].trim() || t };
+    }
+    if (/^(?:作者简介|作者[:：]?|基金项目|本文所报告|通信作者|通讯作者|感谢)/.test(t)) {
+      return { num: "", label: "注", text: t };
+    }
+    return null;
+  }
+
+  function buildFootnoteMap(blocks) {
+    const byId = new Map();
+    const byPage = new Map();
+    const byGlobal = new Map();
+    const hiddenIds = new Set();
+    const list = [];
+    let lastFn = null;
+
+    for (let i = 0; i < (blocks || []).length; i++) {
+      const b = blocks[i];
+      if (!b || (b.type !== "footnote" && b.type !== "quote")) {
+        lastFn = null;
+        continue;
+      }
+      const txt = String(b.text || "").trim();
+      if (!txt) continue;
+
+      // Continuation of previous footnote on the same page (e.g. broken across columns)
+      if (lastFn && lastFn.page === b.page && /^[a-z]/.test(txt) && !parseFootnoteLead(txt)) {
+        lastFn.text = `${lastFn.text} ${txt}`.trim();
+        lastFn.extraIds.push(b.id);
+        hiddenIds.add(b.id);
+        continue;
+      }
+
+      let lead = parseFootnoteLead(txt);
+      // Handle MinerU page_footnote whose leading ① was dropped when next block on same page is ②
+      if (!lead && b.type === "quote") {
+        const next = blocks[i + 1];
+        const nextLead = next && (next.type === "quote" || next.type === "footnote") && next.page === b.page
+          ? parseFootnoteLead(next.text)
+          : null;
+        if (nextLead && nextLead.num === "2" && nextLead.label === "②") {
+          lead = { num: "1", label: "①", text: txt };
+        }
+      }
+      if (!lead && b.type === "footnote") {
+        lead = { num: "", label: "注", text: txt };
+      }
+      if (!lead) {
+        lastFn = null;
+        continue;
+      }
+
+      const entry = {
+        id: b.id,
+        extraIds: [],
+        page: b.page || 1,
+        num: lead.num,
+        label: lead.label,
+        text: lead.text,
+      };
+      hiddenIds.add(b.id);
+      byId.set(b.id, entry);
+      if (entry.num) {
+        byPage.set(`${entry.page}:${entry.num}`, entry);
+        if (!byGlobal.has(entry.num)) byGlobal.set(entry.num, entry);
+      }
+      list.push(entry);
+      lastFn = entry;
+    }
+
+    return { byId, byPage, byGlobal, hiddenIds, list };
+  }
+
+  function lookupFootnote(fnMap, page, rawLabel) {
+    if (!fnMap) return null;
+    const cleaned = String(rawLabel || "").replace(/\\/g, "").trim();
+    const num = CIRCLED_DIGITS.includes(cleaned) ? circledToNum(cleaned) : cleaned === "＊" || cleaned === "∗" || cleaned === "\uf02a" ? "*" : cleaned;
+    if (!num) return null;
+    return fnMap.byPage.get(`${page}:${num}`) || fnMap.byGlobal.get(num) || null;
+  }
+
+  function createFnButton(label, entry) {
+    const sup = document.createElement("sup");
+    sup.className = "cc-fn-sup";
+    if (entry) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cc-fn-ref";
+      btn.dataset.fnId = entry.id;
+      btn.textContent = label;
+      btn.title = entry.text.slice(0, 90) + (entry.text.length > 90 ? "…" : "");
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openFootnotePopover(btn, entry);
+      });
+      sup.appendChild(btn);
+    } else {
+      sup.textContent = label;
+    }
+    return sup;
+  }
+
+  function enhanceFootnotesInEl(root, page, fnMap) {
+    if (!root || !fnMap) return;
+    // 1. Replace MinerU LaTeX superscript spans like <span class="cc-math-inline"><sup>3</sup></span>
+    root.querySelectorAll("span.cc-math-inline").forEach((sp) => {
+      if (sp.children.length !== 1 || sp.firstElementChild.tagName !== "SUP") return;
+      const raw = sp.textContent.replace(/\\/g, "").trim();
+      if (!/^(?:\d{1,3}|[①-⑳]|[*＊†])$/.test(raw)) return;
+      const entry = lookupFootnote(fnMap, page, raw);
+      if (entry) sp.replaceWith(createFnButton(raw, entry));
+      else {
+        const plainSup = document.createElement("sup");
+        plainSup.textContent = raw;
+        sp.replaceWith(plainSup);
+      }
+    });
+
+    // 1b. Replace real HTML <sup>...</sup> footnote markers (now rendered safely by markdown.js)
+    root.querySelectorAll("sup").forEach((supEl) => {
+      if (supEl.classList.contains("cc-fn-sup") || supEl.classList.contains("cc-num-ref-sup")) return;
+      if (supEl.closest("code, pre, a, button, .cc-math-inline, .cc-math-block")) return;
+      const raw = supEl.textContent.replace(/\\/g, "").trim();
+      if (!/^(?:\d{1,3}|[①-⑳]|[*＊∗\uf02a†‡])$/.test(raw)) return;
+      const entry = lookupFootnote(fnMap, page, raw);
+      if (entry) supEl.replaceWith(createFnButton(raw, entry));
+    });
+
+    // 2. Replace circled digits (①..⑳) and escaped <sup>...</sup> in text nodes
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let n;
+    while ((n = walker.nextNode())) {
+      const p = n.parentElement;
+      if (!p || p.closest("code, pre, a, button, .cc-fn-sup")) continue;
+      if (/[①-⑳]|<sup>\s*(?:[①-⑳]|\d{1,3}|[*＊†])\s*<\/sup>/i.test(n.nodeValue)) {
+        textNodes.push(n);
+      }
+    }
+    const tokenRe = /<sup>\s*([①-⑳]|\d{1,3}|[*＊†])\s*<\/sup>|([①-⑳])/gi;
+    for (const tn of textNodes) {
+      const src = tn.nodeValue;
+      tokenRe.lastIndex = 0;
+      let m;
+      let lastIdx = 0;
+      const frag = document.createDocumentFragment();
+      let changed = false;
+      while ((m = tokenRe.exec(src)) !== null) {
+        if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+        const lbl = m[1] || m[2];
+        const entry = lookupFootnote(fnMap, page, lbl);
+        if (entry) {
+          frag.appendChild(createFnButton(lbl, entry));
+          changed = true;
+        } else if (m[1]) {
+          const sup = document.createElement("sup");
+          sup.textContent = lbl;
+          frag.appendChild(sup);
+          changed = true;
+        } else {
+          frag.appendChild(document.createTextNode(m[0]));
+        }
+        lastIdx = tokenRe.lastIndex;
+      }
+      if (!changed) continue;
+      if (lastIdx < src.length) frag.appendChild(document.createTextNode(src.slice(lastIdx)));
+      tn.replaceWith(frag);
+    }
+
+    // 3. In headings, convert trailing footnote asterisk (* / ＊ / ∗ / PUA \uf02a) into a clean clickable superscript
+    if (root.closest && root.closest(".cc-block-heading")) {
+      root.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => {
+        const last = h.lastChild;
+        if (!last || last.nodeType !== Node.TEXT_NODE) return;
+        const m = last.nodeValue.match(/^(.*?)([*＊∗\uf02a])\s*$/);
+        if (!m) return;
+        last.nodeValue = m[1];
+        const entry = lookupFootnote(fnMap, page, "*");
+        if (entry) {
+          h.appendChild(createFnButton("*", entry));
+        } else {
+          const sup = document.createElement("sup");
+          sup.className = "cc-fn-sup";
+          sup.textContent = "*";
+          h.appendChild(sup);
+        }
+      });
+    }
+  }
+
+  function closeFootnotePopover() {
+    const pop = $("fn-popover");
+    if (pop) pop.hidden = true;
+  }
+
+  function openFootnotePopover(anchor, entry) {
+    const pop = $("fn-popover");
+    if (!pop || !entry) return;
+    $("fn-pop-title").textContent = entry.label === "注" ? "注释" : `注释 ${entry.label}`;
+    const pgBtn = $("fn-pop-page");
+    if (pgBtn) {
+      if (entry.page) {
+        pgBtn.hidden = false;
+        pgBtn.textContent = `p.${entry.page}`;
+        pgBtn.onclick = () => state.bridge?.jumpToPDF?.(entry.page);
+      } else {
+        pgBtn.hidden = true;
+      }
+    }
+    const body = $("fn-pop-body");
+    body.textContent = "";
+    const srcDiv = document.createElement("div");
+    srcDiv.className = "zr-fn-pop-src";
+    srcDiv.textContent = entry.text;
+    body.appendChild(srcDiv);
+    const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])].filter(Boolean);
+    if (trParts.length && !shouldSkipTranslation(state.doc)) {
+      const trDiv = document.createElement("div");
+      trDiv.className = "zr-fn-pop-tr";
+      trDiv.textContent = trParts.join(" ");
+      body.appendChild(trDiv);
+    }
+
+    pop.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const popW = Math.min(380, window.innerWidth - 24);
+    pop.style.width = `${popW}px`;
+    const popH = pop.offsetHeight || 140;
+    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left - popW / 2 + rect.width / 2));
+    const showBelow = rect.bottom + 8 + popH < window.innerHeight - 12 || rect.top - popH - 8 < 52;
+    const top = showBelow
+      ? Math.min(window.innerHeight - popH - 12, rect.bottom + 8)
+      : Math.max(52, rect.top - popH - 8);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  /* ================= Reference Map & Jump/Return (Numeric + Author-Year) ================= */
+
+  function extractLeadingRefNums(rawText) {
+    const nums = [];
+    let rest = String(rawText || "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\\([*_&#%$~[\]+])/g, "$1")
+      .trim();
+    // Case 1: one or more consecutive [N] / ［N］ / [N,M] / [N-M] tokens (e.g. "[4][11][12][13][14][15][16]Perri 6...")
+    const bracketLeadRe = /^[\[［]\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*[\]］]\s*/;
+    let sawBracket = false;
+    while (true) {
+      const m = rest.match(bracketLeadRe);
+      if (!m) break;
+      sawBracket = true;
+      for (const part of m[1].split(/[,，、;；]/)) {
+        const rm = part.trim().match(/^(\d{1,3})\s*[-–—~～]\s*(\d{1,3})$/);
+        if (rm) {
+          const a = parseInt(rm[1], 10);
+          const b = parseInt(rm[2], 10);
+          if (a >= 1 && b >= a && b - a <= 40) {
+            for (let x = a; x <= b; x++) nums.push(x);
+          }
+        } else {
+          const v = parseInt(part.trim(), 10);
+          if (v >= 1 && v <= 999) nums.push(v);
+        }
+      }
+      rest = rest.slice(m[0].length);
+    }
+    if (sawBracket) return { nums, rest };
+
+    // Case 2: "15. Author..." / "15．Author..." / "15、Author..." / "(15) Author..."
+    const numLead = rest.match(/^(?:\(\s*(\d{1,3})\s*\)|（\s*(\d{1,3})\s*）|(\d{1,3})\s*[.．、])\s*/);
+    if (numLead) {
+      const v = parseInt(numLead[1] || numLead[2] || numLead[3], 10);
+      if (v >= 1 && v <= 999) {
+        nums.push(v);
+        rest = rest.slice(numLead[0].length);
+      }
+    }
+    return { nums, rest };
+  }
+
+  function buildReferenceMap(blocks) {
+    const byYear = new Map();
+    const byNum = new Map();
+    const byId = new Map();
+    let prevEntry = null;
+    for (const b of blocks || []) {
+      if (!b || b.type !== "reference") continue;
+      const txt = String(b.text || "")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\\([*_&#%$~[\]+])/g, "$1")
+        .trim();
+      if (!txt) continue;
+
+      // Always index numeric reference markers first (even if year is missing/damaged)
+      const { nums, rest: strippedText } = extractLeadingRefNums(txt);
+      const baseEntry = { id: b.id, text: txt, nums };
+      byId.set(b.id, baseEntry);
+      for (const num of nums) {
+        // Prefer the first matching line (e.g. Chinese line before duplicate English translation line in 93LRUT7Y)
+        if (!byNum.has(num)) byNum.set(num, baseEntry);
+      }
+
+      const head = strippedText.slice(0, 140);
+      const isDitto = /^(?:——|—{1,3}|-{2,}|_{2,})[.,．\s]*/.test(head);
+      // Prefer year in first 140 chars, fall back to full reference string for Chinese journals that put year at the end
+      const ym =
+        head.match(/((?:18|19|20)\d{2})([a-z])?/) ||
+        strippedText.match(/(?:^|[,，.\s(（])((?:18|19|20)\d{2})([a-z])?(?:[,，.\s)）:：]|$)/);
+      if (!ym) continue;
+      const yearBase = ym[1];
+      const yearFull = (ym[1] + (ym[2] || "")).toLowerCase();
+      const authorSliceEnd = Math.min(120, ym.index > 0 ? ym.index : 120);
+      let authorPart = strippedText.slice(0, authorSliceEnd).trim();
+      let authorLower = authorPart.toLowerCase();
+      let firstSurname = "";
+      let firstInitial = "";
+      if (isDitto && prevEntry) {
+        authorPart = prevEntry.authorPart;
+        authorLower = prevEntry.authorLower;
+        firstSurname = prevEntry.firstSurname;
+        firstInitial = prevEntry.firstInitial;
+      } else {
+        const fm = authorLower.match(/^([a-z][a-z'\u2019-]+)\s*,\s*([a-z])/);
+        if (fm) {
+          firstSurname = fm[1];
+          firstInitial = fm[2];
+        } else {
+          const fm2 = authorLower.match(/^([a-z][a-z'\u2019-]+)/);
+          if (fm2) firstSurname = fm2[1];
+        }
+      }
+      const entry = Object.assign(baseEntry, {
+        yearBase,
+        yearFull,
+        authorPart,
+        authorLower,
+        firstSurname,
+        firstInitial,
+      });
+      prevEntry = entry;
+      if (!byYear.has(yearBase)) byYear.set(yearBase, []);
+      byYear.get(yearBase).push(entry);
+    }
+    return { byYear, byNum, byId };
+  }
+
+  function getAcronym(phrase) {
+    const words = String(phrase || "")
+      .replace(/[()（）]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w && !/^(?:of|the|and|for|in|on|at|to)$/i.test(w));
+    return words.length >= 2 ? words.map((w) => w[0].toLowerCase()).join("") : "";
+  }
+
+  function scoreCandidate(c, cleanAuthor, yearFull, hasCjk, parts, parsed) {
+    const escRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let score = c.yearFull === yearFull ? 5 : 0;
+
+    if (hasCjk) {
+      const names = cleanAuthor
+        .replace(/等$/, "")
+        .split(/[、,，\s和与及]+/)
+        .filter((x) => x.length >= 2);
+      let matched = 0;
+      for (const nm of names) {
+        if (c.authorPart.includes(nm) || c.text.slice(0, 120).includes(nm)) {
+          score += matched === 0 ? 10 : 6;
+          matched++;
+        }
+      }
+      return matched > 0 ? score : 0;
+    }
+
+    // 1. Multi-word organization substring match (e.g. "Ministry of Public Security" -> "Ministry of Public Security of the PRC")
+    const cleanLower = cleanAuthor.toLowerCase();
+    if (cleanLower.length >= 4 && cleanLower.includes(" ") && c.authorLower.includes(cleanLower)) {
+      return score + 14;
+    }
+
+    // 2. Organization acronym match (e.g. "CLB" -> "China Labour Bulletin", "WCWA" -> "... (WCWA)")
+    if (/^[A-Z]{2,8}$/.test(cleanAuthor)) {
+      const ac = cleanAuthor.toLowerCase();
+      if (new RegExp(`\\b${escRe(ac)}\\b`, "i").test(c.authorLower)) return score + 14;
+      if (getAcronym(c.authorPart) === ac) return score + 12;
+    }
+
+    // 3. Standard author surname / initial / full first name / particle surname / co-author matching
+    if (!parsed.length) return 0;
+    const first = parsed[0];
+    const hasSurnameMatch = (term) => {
+      if (!term) return false;
+      const re = new RegExp(`\\b${escRe(term)}\\b`, "i");
+      return re.test(c.authorLower);
+    };
+    if (c.firstSurname === first.surname || (first.surname.includes(" ") && hasSurnameMatch(first.surname))) {
+      score += 10;
+      if (first.initial && c.firstInitial === first.initial) score += 4;
+      else if (first.initial && c.firstInitial && c.firstInitial !== first.initial && !first.firstName) score -= 8;
+    } else if (hasSurnameMatch(first.surname)) {
+      score += first.firstName ? 8 : 4;
+    } else if (first.altSurname && hasSurnameMatch(first.altSurname)) {
+      score += 8;
+    } else {
+      return 0;
+    }
+    for (let k = 1; k < parsed.length; k++) {
+      if (hasSurnameMatch(parsed[k].surname) || (parsed[k].altSurname && hasSurnameMatch(parsed[k].altSurname))) {
+        score += 6;
+      }
+    }
+    return score;
+  }
+
+  function lookupReference(refMap, rawAuthorPart, rawYear) {
+    if (!refMap || !rawYear) return null;
+    const yearFull = String(rawYear).toLowerCase();
+    const yearBase = yearFull.slice(0, 4);
+
+    const cleanAuthor = String(rawAuthorPart || "")
+      .replace(/^(?:see|cf\.?|e\.g\.?,?|i\.e\.?,?|also|cited\s+in|参见|见|如|另见|引自)\s+/i, "")
+      .replace(/(?:'s|’s|s['’])$/i, (m) => (m.toLowerCase().startsWith("s") ? "s" : ""))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleanAuthor || cleanAuthor.length > 100) return null;
+
+    const hasCjk = /[\u3400-\u9fff]/.test(cleanAuthor);
+    const parts = hasCjk
+      ? []
+      : cleanAuthor
+          .replace(/\bet\s+al\.?(?:['’]s?)?/gi, "")
+          .split(/\s+(?:and|&|＆)\s+|,\s*/i)
+          .map((s) => s.replace(/(?:'s|’s)$/i, "").trim())
+          .filter(Boolean);
+    const particleRe = /\b((?:van|von|de|del|della|la|le|di|du|da)\s+[A-Z][A-Za-z'\u2019-]+)$/i;
+    const parsed = parts
+      .map((p) => {
+        const pClean = p.replace(/([a-z])-\s*([a-z])/gi, "$1$2").trim();
+        const pm = pClean.match(particleRe);
+        if (pm) return { initial: "", surname: pm[1].toLowerCase(), altSurname: pm[1].split(/\s+/).pop().toLowerCase() };
+        const initFirst = pClean.match(/^([A-Z])\.\s*(?:[A-Z]\.\s*)?([A-Za-z][A-Za-z'\u2019-]+)$/);
+        if (initFirst) return { initial: initFirst[1].toLowerCase(), surname: initFirst[2].toLowerCase() };
+        const plain = pClean.match(/^([A-Za-z][A-Za-z'\u2019-]+)(?:\s+([A-Z])\.?)?$/);
+        if (plain) return { initial: plain[2] ? plain[2].toLowerCase() : "", surname: plain[1].toLowerCase() };
+        const fullName = pClean.match(/([A-Z][A-Za-z'\u2019-]+)(?:\s+[A-Z]\.?)?\s+([A-Z][A-Za-z'\u2019-]+)$/);
+        if (fullName) {
+          return {
+            initial: fullName[1][0].toLowerCase(),
+            firstName: fullName[1].toLowerCase(),
+            surname: fullName[2].toLowerCase(),
+            altSurname: fullName[1].toLowerCase(),
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
+
+    // Exact-year pass first
+    const exactCandidates = refMap.byYear.get(yearBase) || [];
+    let best = null;
+    let bestScore = 0;
+    for (const c of exactCandidates) {
+      const s = scoreCandidate(c, cleanAuthor, yearFull, hasCjk, parts, parsed);
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+    if (best && bestScore >= 10) return best;
+
+    // Safe ±1 year fallback (handles online-first vs print-issue drift like Fu, 2016 -> Fu, D. (2017))
+    // Only triggers when strictly ONE reference by the exact first surname / org matches within ±1 year.
+    if (parsed.length === 1 || hasCjk || /^[A-Z]{2,8}$/.test(cleanAuthor)) {
+      const yrNum = parseInt(yearBase, 10);
+      const nearHits = [];
+      for (const delta of [-1, 1]) {
+        const nearList = refMap.byYear.get(String(yrNum + delta)) || [];
+        for (const c of nearList) {
+          const s = scoreCandidate(c, cleanAuthor, yearFull, hasCjk, parts, parsed);
+          if (s >= 10) nearHits.push(c);
+        }
+      }
+      if (nearHits.length === 1) {
+        return Object.assign({}, nearHits[0], { approximate: true, citedYear: yearBase });
+      }
+    }
+    return null;
+  }
+
+  function clearRefTargetHighlight() {
+    document.querySelectorAll(".cc-block.ref-target-active").forEach((el) => {
+      el.classList.remove("ref-target-active");
+    });
+    document.querySelectorAll(".cc-ref-back-btn").forEach((el) => el.remove());
+  }
+
+  function returnToRefOrigin() {
+    const origin = state.refJumpOrigin;
+    if (!origin) return;
+    state.refJumpOrigin = null;
+    clearRefTargetHighlight();
+    const pill = $("ref-return-pill");
+    if (pill) pill.hidden = true;
+    const main = $("reader-main");
+    const targetEl = origin.blockId ? document.getElementById(`blk-${origin.blockId}`) : null;
+    if (main && typeof origin.scrollTop === "number") {
+      main.scrollTo({ top: origin.scrollTop, behavior: "smooth" });
+    } else if (targetEl) {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    if (targetEl) {
+      targetEl.classList.remove("flash-highlight");
+      void targetEl.offsetWidth;
+      targetEl.classList.add("flash-highlight");
+      setTimeout(() => targetEl.classList.remove("flash-highlight"), 2500);
+    }
+  }
+
+  function jumpToReferenceBlock(refId, originBlockId) {
+    const refEl = document.getElementById(`blk-${refId}`);
+    if (!refEl) return;
+    const main = $("reader-main");
+    // Clicking the same active link again jumps right back to origin!
+    if (
+      state.refJumpOrigin &&
+      state.refJumpOrigin.refId === refId &&
+      state.refJumpOrigin.blockId === originBlockId
+    ) {
+      returnToRefOrigin();
+      return;
+    }
+    state.refJumpOrigin = {
+      blockId: originBlockId,
+      refId,
+      scrollTop: main ? main.scrollTop : 0,
+    };
+    clearRefTargetHighlight();
+    refEl.classList.add("ref-target-active");
+    refEl.classList.remove("flash-highlight");
+    void refEl.offsetWidth;
+    refEl.classList.add("flash-highlight");
+    setTimeout(() => refEl.classList.remove("flash-highlight"), 2500);
+
+    const actions = refEl.querySelector(".cc-block-actions");
+    if (actions && !actions.querySelector(".cc-ref-back-btn")) {
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "cc-mini-btn cc-ref-back-btn";
+      backBtn.textContent = "↩ 返回";
+      backBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        returnToRefOrigin();
+      });
+      actions.insertBefore(backBtn, actions.firstChild);
+    }
+
+    if (!refEl.dataset.backBound) {
+      refEl.dataset.backBound = "1";
+      refEl.addEventListener("click", () => {
+        if (!refEl.classList.contains("ref-target-active")) return;
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim().length > 0) return;
+        returnToRefOrigin();
+      });
+    }
+
+    const pill = $("ref-return-pill");
+    if (pill) pill.hidden = false;
+    refEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function enhanceNumericRefsInEl(root, blockId, refMap) {
+    if (!root || !refMap || !refMap.byNum || refMap.byNum.size === 0) return;
+
+    const makeNumBtn = (label, refEntry, isSup = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cc-author-ref cc-num-ref" + (isSup ? " cc-num-ref-inline-sup" : "");
+      btn.dataset.refId = refEntry.id;
+      btn.dataset.originId = blockId;
+      btn.textContent = label;
+      btn.title = `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        jumpToReferenceBlock(refEntry.id, blockId);
+      });
+      return btn;
+    };
+
+    const buildBracketFrag = (openB, inner, closeB, isSup) => {
+      // Single numeric citation like [15] -> make the entire "[15]" one crisp button
+      const single = inner.trim().match(/^(\d{1,3})$/);
+      if (single) {
+        const hit = refMap.byNum.get(parseInt(single[1], 10));
+        if (!hit) return null;
+        return { frag: makeNumBtn(`${openB}${inner.trim()}${closeB}`, hit, isSup), any: true };
+      }
+      // List/range citation like [8,12-13] or [1-3, 5] -> link each number individually while preserving punctuation
+      const frag = document.createDocumentFragment();
+      frag.appendChild(document.createTextNode(openB));
+      let any = false;
+      const tokens = inner.split(/(\s*[,，、;；\-–—~～]\s*)/);
+      for (const tok of tokens) {
+        if (/^\s*[,，、;；\-–—~～]\s*$/.test(tok)) {
+          frag.appendChild(document.createTextNode(tok));
+          continue;
+        }
+        const m = tok.match(/^(\s*)(\d{1,3})(\s*)$/);
+        if (m) {
+          const hit = refMap.byNum.get(parseInt(m[2], 10));
+          if (hit) {
+            if (m[1]) frag.appendChild(document.createTextNode(m[1]));
+            frag.appendChild(makeNumBtn(m[2], hit, isSup));
+            if (m[3]) frag.appendChild(document.createTextNode(m[3]));
+            any = true;
+            continue;
+          }
+        }
+        frag.appendChild(document.createTextNode(tok));
+      }
+      frag.appendChild(document.createTextNode(closeB));
+      return any ? { frag, any: true } : null;
+    };
+
+    const bracketBodyRe = /^([\[［])\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*([\]］])$/;
+
+    // 1. Handle MinerU superscript math spans like <span class="cc-math-inline"><sup>[8,12-13]</sup></span>
+    root.querySelectorAll("span.cc-math-inline").forEach((sp) => {
+      if (sp.children.length !== 1 || sp.firstElementChild.tagName !== "SUP") return;
+      const raw = sp.textContent.replace(/\\/g, "").trim();
+      const bm = raw.match(bracketBodyRe);
+      if (!bm) return;
+      const built = buildBracketFrag(bm[1], bm[2], bm[3], true);
+      if (!built) return;
+      const sup = document.createElement("sup");
+      sup.className = "cc-fn-sup cc-num-ref-sup";
+      sup.appendChild(built.frag);
+      sp.replaceWith(sup);
+    });
+
+    // 1b. Handle real HTML <sup>[8,12-13]</sup> / <sup>[15]</sup> numeric citation elements
+    root.querySelectorAll("sup").forEach((supEl) => {
+      if (supEl.classList.contains("cc-fn-sup") || supEl.classList.contains("cc-num-ref-sup")) return;
+      if (supEl.closest("code, pre, a, button, .cc-math-inline, .cc-math-block")) return;
+      const raw = supEl.textContent.replace(/\\/g, "").trim();
+      const bm = raw.match(bracketBodyRe);
+      if (!bm) return;
+      const built = buildBracketFrag(bm[1], bm[2], bm[3], true);
+      if (!built) return;
+      const sup = document.createElement("sup");
+      sup.className = "cc-fn-sup cc-num-ref-sup";
+      sup.appendChild(built.frag);
+      supEl.replaceWith(sup);
+    });
+
+    // 2. Handle plain text [15], ［15］, [8,12-13], [4][11][12], and literal <sup>[15]</sup>
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let n;
+    while ((n = walker.nextNode())) {
+      const p = n.parentElement;
+      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref, .cc-num-ref-sup")) continue;
+      if (/[\[［]\s*\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*\s*[\]］]/.test(n.nodeValue)) {
+        textNodes.push(n);
+      }
+    }
+    const tokenRe = /<sup>\s*([\[［])\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*([\]］])\s*<\/sup>|([\[［])\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*([\]］])/gi;
+    for (const tn of textNodes) {
+      const src = tn.nodeValue;
+      tokenRe.lastIndex = 0;
+      let m;
+      let lastIdx = 0;
+      let changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = tokenRe.exec(src)) !== null) {
+        const isSup = Boolean(m[1]);
+        const openB = m[1] || m[4];
+        const inner = m[2] || m[5];
+        const closeB = m[3] || m[6];
+        const built = buildBracketFrag(openB, inner, closeB, true);
+        if (!built) continue;
+        if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+        const sup = document.createElement("sup");
+        sup.className = "cc-fn-sup cc-num-ref-sup";
+        sup.appendChild(built.frag);
+        frag.appendChild(sup);
+        lastIdx = tokenRe.lastIndex;
+        changed = true;
+      }
+      if (!changed) continue;
+      if (lastIdx < src.length) frag.appendChild(document.createTextNode(src.slice(lastIdx)));
+      tn.replaceWith(frag);
+    }
+  }
+
+  function enhanceAuthorYearRefsInEl(root, blockId, refMap) {
+    if (!root || !refMap || !refMap.byYear || refMap.byYear.size === 0) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let n;
+    while ((n = walker.nextNode())) {
+      const p = n.parentElement;
+      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref")) continue;
+      if (/[（(][^（）()]{0,220}(?:18|19|20)\d{2}[a-z]?[^（）()]{0,40}[）)]/.test(n.nodeValue)) {
+        textNodes.push(n);
+      }
+    }
+
+    const parenRe = /([（(])([^（）()]{1,220})([）)])/g;
+    const mkRefBtn = (label, refEntry) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : "");
+      btn.dataset.refId = refEntry.id;
+      btn.dataset.originId = blockId;
+      btn.textContent = label;
+      const prefix = refEntry.approximate
+        ? `原文标 ${refEntry.citedYear}，参考文献为 ${refEntry.yearBase}（疑为首发/刊期年份差）：`
+        : "";
+      btn.title = `${prefix}${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        jumpToReferenceBlock(refEntry.id, blockId);
+      });
+      return btn;
+    };
+
+    const extractNarrativeAuthor = (beforeText) => {
+      let tail = String(beforeText || "").slice(-120);
+      // Strip trailing reporting clauses (", who write") & possessives ("'s", "’s", "s’")
+      tail = tail
+        .replace(/,\s*who\s+(?:write|writes|wrote|argue|argues|argued|note|notes|noted|find|finds|found|show|shows|shown|observe|observes|observed|suggest|suggests|report|reports|estimate|estimates|point\s+out|claim|claims)\s*$/i, "")
+        .replace(/(?:'s|’s)\s*$/i, "")
+        .replace(/s['’]\s*$/i, "s")
+        .replace(/\s+$/, "");
+
+      // English: full names ("MIT scholars Erik Brynjolfsson and Andrew McAfee"), "Autor, Levy, and Murnane",
+      // "Bloom, Draca and Van Reenen", "Borusyak et al.", "World Development Report"
+      const capToken = "(?:[A-Z]\\.\\s*|[A-Z][A-Za-z'\\u2019-]+|(?:van|von|de|del|della|la|le|di|du|da)\\s+[A-Z][A-Za-z'\\u2019-]+)";
+      const nameSeq = `${capToken}(?:\\s+${capToken}){0,2}`;
+      const orgRe = tail.match(
+        /((?:[A-Z][A-Za-z'&-]+\s+){1,6}(?:of|for|in|the|on)?\s*(?:[A-Z][A-Za-z'&-]+\s*){1,3})$/,
+      );
+      const en = tail.match(
+        new RegExp(
+          `(?:^|[^\\w'\\u2019-])(${nameSeq}(?:\\s*(?:and|&|,)\\s*${nameSeq}){0,3}(?:\\s+et\\s+al\\.?)?)\\s*$`,
+          "i",
+        ),
+      );
+      if (en) {
+        let cand = en[1].trim();
+        const tokens = cand.split(/\s+/);
+        let start = 0;
+        for (let i = 0; i < tokens.length; i++) {
+          const w = tokens[i];
+          const isCap = /^[A-Z]/.test(w);
+          const isPart = /^(?:van|von|de|del|della|la|le|di|du|da|and|&|et|al\.?)$/i.test(w);
+          if (!isCap && !isPart) start = i + 1;
+        }
+        cand = tokens.slice(start).join(" ").trim();
+        cand = cand
+          .replace(/^(?:See|As|In|By|For|From|Like|With|And|But|While|Since|Also|After|Cf\.?|MIT|Harvard|Stanford|Yale|Oxford|Cambridge|Nobel|Professor|Prof\.?|Dr\.?)\s+/i, "")
+          .trim();
+        if (cand && /[A-Z]/.test(cand)) return cand;
+      }
+      if (orgRe && /(?:Federation|Association|Institute|Ministry|Bank|Union|Commission|Report|Organization|Organisation|Bureau|Department|Committee|Council)\b/.test(orgRe[1])) {
+        return orgRe[1].trim();
+      }
+      // Chinese: "边燕杰", "边燕杰、张文宏", "陈云松等" (strip leading Chinese prepositions like 正如/根据/如)
+      const zh = tail.match(/([\u4e00-\u9fff]{2,4}(?:[、和与及][\u4e00-\u9fff]{2,4}){0,3}等?)\s*$/);
+      if (zh) {
+        return zh[1]
+          .replace(/^(?:正如|如同|参考|依据|按照|例如|比如|参见|类似|据|按|根据|如|见|像|在|由|从|对)+/, "")
+          .trim();
+      }
+      return "";
+    };
+
+    for (const tn of textNodes) {
+      const src = tn.nodeValue;
+      parenRe.lastIndex = 0;
+      let m;
+      let lastIdx = 0;
+      let nodeChanged = false;
+      const frag = document.createDocumentFragment();
+
+      while ((m = parenRe.exec(src)) !== null) {
+        const openP = m[1];
+        const inner = m[2];
+        const closeP = m[3];
+        if (!/(?:18|19|20)\d{2}[a-z]?/.test(inner)) continue;
+
+        // Narrative citation: Author Name (1983) / Author (2017, 2018, 2019) / 边燕杰（2004）
+        const innerTrim = inner.trim();
+        if (/^(?:18|19|20)\d{2}[a-z]?(?:\s*[:：,，]\s*(?:(?:pp?\.\s*)?[\d\-–—]+|(?:18|19|20)\d{2}[a-z]?))*$/.test(innerTrim)) {
+          const narrAuthor = extractNarrativeAuthor(src.slice(0, m.index));
+          if (narrAuthor) {
+            const parts = inner.split(/(\s*[,，]\s*)/);
+            const nFrag = document.createDocumentFragment();
+            let anyHit = false;
+            nFrag.appendChild(document.createTextNode(openP));
+            for (const part of parts) {
+              if (/^\s*[,，]\s*$/.test(part)) {
+                nFrag.appendChild(document.createTextNode(part));
+                continue;
+              }
+              const ym = part.trim().match(/^((?:18|19|20)\d{2}[a-z]?)(?:\s*[:：].*)?$/);
+              const hit = ym ? lookupReference(refMap, narrAuthor, ym[1]) : null;
+              if (hit) {
+                const lead = (part.match(/^\s*/) || [""])[0];
+                const trail = (part.match(/\s*$/) || [""])[0];
+                if (lead) nFrag.appendChild(document.createTextNode(lead));
+                nFrag.appendChild(mkRefBtn(part.trim(), hit));
+                if (trail) nFrag.appendChild(document.createTextNode(trail));
+                anyHit = true;
+              } else {
+                nFrag.appendChild(document.createTextNode(part));
+              }
+            }
+            if (anyHit) {
+              if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+              nFrag.appendChild(document.createTextNode(closeP));
+              frag.appendChild(nFrag);
+              lastIdx = parenRe.lastIndex;
+              nodeChanged = true;
+              continue;
+            }
+          }
+        }
+
+        // Expand missing semicolons between consecutive Chinese author-year items (e.g. "边燕杰 2010 边燕杰等2011")
+        const expandedInner = inner.replace(
+          /((?:18|19|20)\d{2}[a-z]?)\s+(?=[\u4e00-\u9fff]{2,5}(?:等|[\s,，、]|(?:18|19|20)\d{2}))/g,
+          "$1\u0000",
+        );
+        const segs = expandedInner.split(/([;；\u0000])/);
+        let parenChanged = false;
+        let lastAuthor = "";
+        const segFrag = document.createDocumentFragment();
+        segFrag.appendChild(document.createTextNode(openP));
+
+        for (let si = 0; si < segs.length; si++) {
+          const seg = segs[si];
+          if (seg === ";" || seg === "；") {
+            segFrag.appendChild(document.createTextNode(seg));
+            continue;
+          }
+          if (seg === "\u0000") {
+            segFrag.appendChild(document.createTextNode(" "));
+            continue;
+          }
+          const leadWs = (seg.match(/^\s*/) || [""])[0];
+          const trailWs = (seg.match(/\s*$/) || [""])[0];
+          const trimmed = seg.trim();
+
+          // Glued 8-digit years (e.g. "彭泗清 20002003" -> "2000" & "2003")
+          const gluedYrs = trimmed.match(/^(.+?)[,，\s]*((?:18|19|20)\d{2})((?:18|19|20)\d{2})$/);
+          if (gluedYrs) {
+            const aText = gluedYrs[1].trim();
+            const h1 = lookupReference(refMap, aText, gluedYrs[2]);
+            const h2 = lookupReference(refMap, aText, gluedYrs[3]);
+            if (h1 || h2) {
+              if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
+              segFrag.appendChild(document.createTextNode(aText + " "));
+              segFrag.appendChild(h1 ? mkRefBtn(gluedYrs[2], h1) : document.createTextNode(gluedYrs[2]));
+              segFrag.appendChild(h2 ? mkRefBtn(gluedYrs[3], h2) : document.createTextNode(gluedYrs[3]));
+              if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
+              lastAuthor = aText;
+              parenChanged = true;
+              continue;
+            }
+          }
+
+          // Match "Author, 1993" / "Author, 2017, 2018, 2019" / "边燕杰，2004" / "边燕杰等2011"
+          const multiCm = trimmed.match(/^([^,，\d]+?)[,，\s]+((?:18|19|20)\d{2}[a-z]?(?:\s*[,，]\s*(?:18|19|20)\d{2}[a-z]?)+)$/);
+          const cm = !multiCm
+            ? trimmed.match(/^(.+?)[,，\s]+((?:18|19|20)\d{2}[a-z]?)(?:\s*[:：,，]\s*(?:pp?\.\s*)?[\d\-–—\s,，]+)?$/) ||
+              trimmed.match(/^([\u4e00-\u9fff]{2,6}等?)\s*((?:18|19|20)\d{2}[a-z]?)$/)
+            : null;
+          const yrOnly = !multiCm && !cm ? trimmed.match(/^((?:18|19|20)\d{2}[a-z]?)(?:\s*[:：,，]\s*(?:pp?\.\s*)?[\d\-–—\s,，]+)?$/) : null;
+
+          if (multiCm) {
+            const aText = multiCm[1].trim();
+            const yrs = multiCm[2].split(/(\s*[,，]\s*)/);
+            const mkBtn = (label, refEntry) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : "");
+              btn.dataset.refId = refEntry.id;
+              btn.dataset.originId = blockId;
+              btn.textContent = label;
+              btn.title = `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
+              btn.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                jumpToReferenceBlock(refEntry.id, blockId);
+              });
+              return btn;
+            };
+            let anyHit = false;
+            const tempFrag = document.createDocumentFragment();
+            if (leadWs) tempFrag.appendChild(document.createTextNode(leadWs));
+            tempFrag.appendChild(document.createTextNode(aText + ", "));
+            for (const part of yrs) {
+              if (/^\s*[,，]\s*$/.test(part)) {
+                tempFrag.appendChild(document.createTextNode(part));
+                continue;
+              }
+              const hit = lookupReference(refMap, aText, part);
+              if (hit) {
+                tempFrag.appendChild(mkBtn(part, hit));
+                anyHit = true;
+                lastAuthor = aText;
+              } else {
+                tempFrag.appendChild(document.createTextNode(part));
+              }
+            }
+            if (trailWs) tempFrag.appendChild(document.createTextNode(trailWs));
+            if (anyHit) {
+              segFrag.appendChild(tempFrag);
+              parenChanged = true;
+            } else {
+              segFrag.appendChild(document.createTextNode(seg));
+            }
+            continue;
+          }
+
+          let entry = null;
+          if (cm) {
+            entry = lookupReference(refMap, cm[1], cm[2]);
+            if (entry) lastAuthor = cm[1];
+          } else if (yrOnly && lastAuthor) {
+            entry = lookupReference(refMap, lastAuthor, yrOnly[1]);
+          }
+
+          if (entry) {
+            if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "cc-author-ref" + (entry.approximate ? " cc-author-ref-approx" : "");
+            btn.dataset.refId = entry.id;
+            btn.dataset.originId = blockId;
+            btn.textContent = trimmed;
+            const prefix = entry.approximate
+              ? `原文标 ${entry.citedYear}，参考文献为 ${entry.yearBase}（疑为首发/刊期年份差）：`
+              : "";
+            btn.title = `${prefix}${entry.text.slice(0, 140)}${entry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
+            btn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              jumpToReferenceBlock(entry.id, blockId);
+            });
+            segFrag.appendChild(btn);
+            if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
+            parenChanged = true;
+          } else {
+            segFrag.appendChild(document.createTextNode(seg));
+          }
+        }
+
+        if (parenChanged) {
+          if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+          segFrag.appendChild(document.createTextNode(closeP));
+          frag.appendChild(segFrag);
+          lastIdx = parenRe.lastIndex;
+          nodeChanged = true;
+        }
+      }
+
+      if (!nodeChanged) continue;
+      if (lastIdx < src.length) frag.appendChild(document.createTextNode(src.slice(lastIdx)));
+      tn.replaceWith(frag);
+    }
+  }
+
+  function updateBlockTranslation(blockId) {
+    const card = document.getElementById(`blk-${blockId}`);
+    if (!card) return;
+    const dst = card.querySelector(".cc-col-dst");
+    if (!dst) return;
+    const tr = state.translations[blockId];
+    if (tr && String(tr).trim()) {
+      dst.classList.remove("is-empty");
+      dst.innerHTML = renderMdSafe(tr);
+      const b = (state.doc?.blocks || []).find((x) => x.id === blockId);
+      enhanceFootnotesInEl(dst, b ? b.page : 1, state.footnoteMap);
+      if (b && b.type !== "reference") {
+        enhanceNumericRefsInEl(dst, blockId, state.referenceMap);
+        enhanceAuthorYearRefsInEl(dst, blockId, state.referenceMap);
+      }
+      bindPageRefs(dst);
+    } else {
+      dst.classList.add("is-empty");
+      dst.textContent = "尚未翻译 · 点击「翻译全文」或右上角「重译」";
+    }
+  }
+
+  function renderBlocks() {
+    const wrap = $("blocks-container");
+    wrap.textContent = "";
+    closeFootnotePopover();
+    state.refJumpOrigin = null;
+    const retPill = $("ref-return-pill");
+    if (retPill) retPill.hidden = true;
+    const blocks = state.doc?.blocks || [];
+    state.footnoteMap = buildFootnoteMap(blocks);
+    state.referenceMap = buildReferenceMap(blocks);
+
+    const typeLabels = {
+      heading: "标题",
+      paragraph: "段落",
+      table: "表格",
+      list: "列表",
+      figure: "图表",
+      quote: "引用",
+      footnote: "注释",
+      reference: "参考文献",
+      code: "代码",
+    };
+
+    for (const b of blocks) {
+      if (state.footnoteMap.hiddenIds.has(b.id)) continue;
+      const card = document.createElement("article");
+      card.id = `blk-${b.id}`;
+      card.className = `cc-block cc-block-${b.type || "paragraph"}`;
+      card.dataset.blockId = b.id;
+
+      const head = document.createElement("div");
+      head.className = "cc-block-head";
+
+      const left = document.createElement("div");
+      left.className = "cc-block-left";
+      const pageBtn = document.createElement("button");
+      pageBtn.type = "button";
+      pageBtn.className = "cc-page-ref";
+      pageBtn.dataset.page = String(b.page);
+      pageBtn.title = `点击跳回 PDF 第 ${b.page} 页`;
+      pageBtn.textContent = `p.${b.page}`;
+      left.appendChild(pageBtn);
+
+      const tag = document.createElement("span");
+      tag.className = "cc-blk-tag";
+      tag.textContent = typeLabels[b.type] || "";
+      left.appendChild(tag);
+      head.appendChild(left);
+
+      const actions = document.createElement("div");
+      actions.className = "cc-block-actions";
+      const mkAct = (label, fn) => {
+        const ab = document.createElement("button");
+        ab.type = "button";
+        ab.className = "cc-mini-btn";
+        ab.textContent = label;
+        ab.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          fn(ab);
+        });
+        return ab;
+      };
+
+      const skipTr = b.type === "figure" || b.type === "reference" || b.type === "code" || shouldSkipTranslation(state.doc);
+      if (!skipTr) {
+        actions.appendChild(
+          mkAct("解释", () => {
+            const qp = getQuickPromptById("explain", "解释");
+            openExplainForBlock(b, qp.prompt, qp.label);
+          }),
+        );
+        actions.appendChild(
+          mkAct("通俗", () => {
+            const qp = getQuickPromptById("plain", "通俗拆解");
+            openExplainForBlock(b, qp.prompt, qp.label);
+          }),
+        );
+        actions.appendChild(
+          mkAct("重译", async (ab) => {
+            ab.disabled = true;
+            ab.textContent = "翻译中…";
+            try {
+              const tr = await state.bridge.retranslateBlock(b.id);
+              state.translations[b.id] = tr;
+              updateBlockTranslation(b.id);
+              updateMetaBar();
+              showToast(`已重译 p.${b.page} 段落`);
+            } catch (e) {
+              showToast(`重译失败：${e.message || e}`, 4000);
+            } finally {
+              ab.disabled = false;
+              ab.textContent = "重译";
+            }
+          }),
+        );
+        actions.appendChild(mkAct("追问", () => openAgentForBlock(b)));
+      } else if (b.type === "reference") {
+        actions.appendChild(mkAct("追问", () => openAgentForBlock(b)));
+      }
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "cc-block-grid";
+
+      const srcCol = document.createElement("div");
+      srcCol.className = "cc-col cc-col-src";
+      srcCol.innerHTML = renderMdSafe(b.md || b.text);
+      enhanceFootnotesInEl(srcCol, b.page, state.footnoteMap);
+      if (b.type !== "reference") {
+        enhanceNumericRefsInEl(srcCol, b.id, state.referenceMap);
+        enhanceAuthorYearRefsInEl(srcCol, b.id, state.referenceMap);
+      }
+      grid.appendChild(srcCol);
+
+      if (!skipTr) {
+        const dstCol = document.createElement("div");
+        dstCol.className = "cc-col cc-col-dst";
+        const tr = state.translations[b.id];
+        if (tr && String(tr).trim()) {
+          dstCol.innerHTML = renderMdSafe(tr);
+          enhanceFootnotesInEl(dstCol, b.page, state.footnoteMap);
+          if (b.type !== "reference") {
+            enhanceNumericRefsInEl(dstCol, b.id, state.referenceMap);
+            enhanceAuthorYearRefsInEl(dstCol, b.id, state.referenceMap);
+          }
+        } else {
+          dstCol.classList.add("is-empty");
+          dstCol.textContent = "尚未翻译 · 点击「翻译全文」或右上角「重译」";
+        }
+        grid.appendChild(dstCol);
+      }
+
+      card.appendChild(grid);
+      wrap.appendChild(card);
+    }
+
+    if (state.footnoteMap && state.footnoteMap.list.length > 0) {
+      const det = document.createElement("details");
+      det.className = "cc-fn-appendix";
+      const sum = document.createElement("summary");
+      sum.textContent = `注释与脚注（${state.footnoteMap.list.length}）`;
+      det.appendChild(sum);
+      const listEl = document.createElement("div");
+      listEl.className = "cc-fn-appendix-list";
+      for (const fn of state.footnoteMap.list) {
+        const row = document.createElement("div");
+        row.className = "cc-fn-row";
+        const badge = document.createElement("span");
+        badge.className = "cc-fn-badge";
+        badge.textContent = fn.label;
+        const txt = document.createElement("div");
+        txt.className = "cc-fn-text";
+        txt.textContent = fn.text;
+        const pg = document.createElement("button");
+        pg.type = "button";
+        pg.className = "cc-page-ref";
+        pg.dataset.page = String(fn.page || 1);
+        pg.textContent = `p.${fn.page || 1}`;
+        row.appendChild(badge);
+        row.appendChild(txt);
+        row.appendChild(pg);
+        listEl.appendChild(row);
+      }
+      det.appendChild(listEl);
+      wrap.appendChild(det);
+    }
+
+    bindPageRefs(wrap);
+    renderOutline();
+    updateMetaBar();
+  }
+
+  function applySearchFilter(q) {
+    const query = String(q || "").trim().toLowerCase();
+    for (const b of state.doc?.blocks || []) {
+      const card = document.getElementById(`blk-${b.id}`);
+      if (!card) continue;
+      if (!query) {
+        card.classList.remove("match-hidden");
+        continue;
+      }
+      const hay = `${b.text || ""}\n${state.translations[b.id] || ""}`.toLowerCase();
+      card.classList.toggle("match-hidden", !hay.includes(query));
+    }
+  }
+
+  /* ================= Independent Agent-Zotero Companion Sidebar ================= */
+
+  function highlightActiveBlock(block) {
+    document.querySelectorAll(".cc-block.active-block").forEach((el) => el.classList.remove("active-block"));
+    if (block) {
+      const card = document.getElementById(`blk-${block.id}`);
+      if (card) card.classList.add("active-block");
+    }
+  }
+
+  function focusBlockInReader(blockId, page = null) {
+    let card = blockId ? document.getElementById(`blk-${blockId}`) : null;
+    if (!card && page) {
+      const refBtn = document.querySelector(`.cc-block .cc-page-ref[data-page="${page}"]`);
+      if (refBtn) card = refBtn.closest(".cc-block");
+    }
+    if (!card) return false;
+    card.classList.remove("match-hidden");
+    document.querySelectorAll(".cc-block.flash-highlight").forEach((el) => el.classList.remove("flash-highlight"));
+    // Force reflow so repeated clicks re-trigger highlight animation
+    void card.offsetWidth;
+    card.classList.add("flash-highlight");
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    return true;
+  }
+
+  function openAgentForBlock(block = null) {
+    highlightActiveBlock(block);
+    if (state.bridge && typeof state.bridge.openAgentPanel === "function") {
+      state.bridge.openAgentPanel({
+        toggle: false,
+        quote: block ? String(block.text || "").trim() : "",
+        page: block ? block.page : null,
+        blockId: block ? block.id : "",
+      });
+    }
+  }
+
+  function getQuickPromptById(id, fallbackLabel = "") {
+    const found = (state.quickPrompts || []).find((q) => q && q.id === id && String(q.prompt || "").trim());
+    if (found) return { label: found.label || fallbackLabel, prompt: found.prompt };
+    const fallbacks = {
+      explain: "解释",
+      plain: "通俗拆解",
+      translate: "精翻",
+    };
+    return { label: fallbackLabel || fallbacks[id] || id, prompt: "" };
+  }
+
+  function openExplainForBlock(block, prompt, titleHint = "解释") {
+    highlightActiveBlock(block);
+    if (state.bridge && typeof state.bridge.askInAgent === "function") {
+      state.bridge.askInAgent({
+        question: prompt,
+        quote: block ? block.text : "",
+        page: block ? block.page : null,
+        blockId: block ? block.id : "",
+        titleHint,
+        displayLabel: titleHint,
+        isBuiltinPrompt: true,
+      });
+    }
+  }
+
+  /* ================= Glossary Modal ================= */
+
+  function renderGlossaryRows() {
+    const tbody = $("glossary-tbody");
+    tbody.textContent = "";
+    for (let i = 0; i < state.glossary.length; i++) {
+      const g = state.glossary[i];
+      const tr = document.createElement("tr");
+      const mkCell = (field) => {
+        const td = document.createElement("td");
+        const inp = document.createElement("input");
+        inp.value = g[field] || "";
+        inp.addEventListener("input", () => {
+          state.glossary[i][field] = inp.value;
+        });
+        td.appendChild(inp);
+        return td;
+      };
+      tr.appendChild(mkCell("term"));
+      tr.appendChild(mkCell("translation"));
+      tr.appendChild(mkCell("note"));
+      const tdDel = document.createElement("td");
+      const del = document.createElement("button");
+      del.className = "cc-icon-btn";
+      del.textContent = "✕";
+      del.addEventListener("click", () => {
+        state.glossary.splice(i, 1);
+        renderGlossaryRows();
+      });
+      tdDel.appendChild(del);
+      tr.appendChild(tdDel);
+      tbody.appendChild(tr);
+    }
+  }
+
+  /* ================= Translation Runner ================= */
+
+  async function startTranslateAll(force = false) {
+    if (state.translating || !state.bridge) return;
+    state.translating = true;
+    $("btn-translate").hidden = true;
+    $("btn-stop-translate").hidden = false;
+    $("progress-wrap").hidden = false;
+    $("progress-text").textContent = "准备翻译…";
+    try {
+      const res = await state.bridge.translateAll({ force });
+      if (res && res.translations) {
+        state.translations = Object.assign({}, res.translations);
+        updateMetaBar();
+        showToast(`翻译完成：${res.done}/${res.total} 段`);
+      }
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        showToast("已暂停翻译（进度已自动缓存，下次可继续）");
+      } else {
+        showToast(`翻译出错：${e.message || e}`, 4500);
+      }
+    } finally {
+      state.translating = false;
+      $("btn-translate").hidden = false;
+      $("btn-stop-translate").hidden = true;
+      $("progress-wrap").hidden = true;
+      $("progress-text").textContent = "";
+      updateMetaBar();
+    }
+  }
+
+  /* ================= Event Bridge from Host ================= */
+
+  window.onCLICompanionEvent = function (type, payload) {
+    if (type === "status") {
+      const txt = String(payload?.text || "").trim();
+      if ($("loading-state") && !$("loading-state").hidden && txt) {
+        $("loading-text").textContent = txt;
+      }
+      clearTimeout(state.statusHideTimer);
+      if (!txt || /^已就绪$/.test(txt)) {
+        if (!state.translating) {
+          $("progress-wrap").hidden = true;
+          $("progress-text").textContent = "";
+        }
+        return;
+      }
+      const isDoneNotice = /完成|已保存|已修复|已恢复|已提取/.test(txt);
+      if (isDoneNotice && state.translating) {
+        showToast(txt, 3000);
+        return;
+      }
+      $("progress-wrap").hidden = false;
+      $("progress-text").textContent = txt;
+      if (isDoneNotice) {
+        state.statusHideTimer = setTimeout(() => {
+          if (!state.translating && $("progress-text").textContent === txt) {
+            $("progress-wrap").hidden = true;
+            $("progress-text").textContent = "";
+          }
+        }, 3000);
+      }
+      return;
+    }
+    if (type === "glossary" && Array.isArray(payload)) {
+      state.glossary = payload;
+      showToast(`已自动提取 ${payload.length} 条专业术语`);
+      return;
+    }
+    if (type === "focus-block" && payload) {
+      focusBlockInReader(payload.blockId || "", payload.page || null);
+      return;
+    }
+    if (type === "doc-ready" && payload && Array.isArray(payload.blocks)) {
+      state.doc = payload;
+      $("loading-state").hidden = true;
+      if (!state.translating) {
+        $("progress-wrap").hidden = true;
+        $("progress-text").textContent = "";
+      }
+      renderBlocks();
+      return;
+    }
+    if (type === "translate-done" && payload && payload.translations) {
+      state.translations = Object.assign({}, payload.translations);
+      state.translating = false;
+      $("btn-translate").hidden = false;
+      $("btn-stop-translate").hidden = true;
+      $("progress-wrap").hidden = true;
+      $("progress-text").textContent = "";
+      updateMetaBar();
+      return;
+    }
+    if (type === "translate-aborted") {
+      state.translating = false;
+      $("btn-translate").hidden = false;
+      $("btn-stop-translate").hidden = true;
+      $("progress-wrap").hidden = true;
+      $("progress-text").textContent = "";
+      updateMetaBar();
+      return;
+    }
+    if (type === "translate-error") {
+      state.translating = false;
+      $("btn-translate").hidden = false;
+      $("btn-stop-translate").hidden = true;
+      $("progress-wrap").hidden = true;
+      $("progress-text").textContent = "";
+      updateMetaBar();
+      if (payload && payload.message) showToast(`翻译出错：${payload.message}`, 4500);
+      return;
+    }
+    if (type === "translate-progress") {
+      const { done = 0, total = 0, phase } = payload || {};
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      if (phase === "done") {
+        $("progress-wrap").hidden = true;
+        $("progress-text").textContent = "";
+        return;
+      }
+      $("progress-wrap").hidden = false;
+      $("progress-bar").style.setProperty("--pct", `${pct}%`);
+      if (!state.translating) {
+        state.translating = true;
+        $("btn-translate").hidden = true;
+        $("btn-stop-translate").hidden = false;
+      }
+      $("progress-text").textContent = `已完成 ${done}/${total} 段 (${pct}%)`;
+      return;
+    }
+    if (type === "prompts-updated" && payload && Array.isArray(payload.quickPrompts)) {
+      state.quickPrompts = payload.quickPrompts;
+      return;
+    }
+    if (type === "backend-changed" && payload && payload.backend) {
+      state.prefs.cliBackend = payload.backend;
+      const sel = $("sel-backend");
+      if (sel) {
+        const exists = Array.from(sel.options).some((o) => o.value === payload.backend);
+        if (!exists) {
+          const opt = document.createElement("option");
+          opt.value = payload.backend;
+          opt.textContent = payload.backend === "custom" ? "自定义" : payload.backend;
+          sel.appendChild(opt);
+        }
+        sel.value = payload.backend;
+      }
+      return;
+    }
+    if (type === "translate-update" && payload) {
+      for (const [id, tr] of Object.entries(payload)) {
+        state.translations[id] = tr;
+        updateBlockTranslation(id);
+      }
+      updateMetaBar();
+      return;
+    }
+  };
+
+  function bindUIEvents() {
+    $("fn-pop-close")?.addEventListener("click", closeFootnotePopover);
+    $("ref-return-pill")?.addEventListener("click", returnToRefOrigin);
+    document.addEventListener("click", (ev) => {
+      const pop = $("fn-popover");
+      if (!pop || pop.hidden) return;
+      if (pop.contains(ev.target) || ev.target.closest(".cc-fn-ref")) return;
+      closeFootnotePopover();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeFootnotePopover();
+      if (ev.altKey && ev.key === "ArrowLeft" && state.refJumpOrigin) {
+        ev.preventDefault();
+        returnToRefOrigin();
+      }
+    });
+
+    $("btn-outline").addEventListener("click", () => {
+      $("outline-pane").classList.toggle("collapsed");
+    });
+
+    document.querySelectorAll(".zr-seg button[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => applyViewMode(btn.dataset.mode));
+    });
+
+    $("sel-backend").addEventListener("change", (ev) => {
+      const val = ev.target.value;
+      state.prefs.cliBackend = val;
+      if (state.bridge) state.bridge.setPref("cliBackend", val);
+      showToast(`已切换 CLI：${val}`);
+    });
+
+    $("btn-translate").addEventListener("click", () => startTranslateAll(false));
+    $("btn-stop-translate").addEventListener("click", () => {
+      if (state.bridge) state.bridge.cancelTask("translate");
+    });
+
+    $("btn-agent").addEventListener("click", () => {
+      if (state.bridge && typeof state.bridge.openAgentPanel === "function") {
+        state.bridge.openAgentPanel({ toggle: true });
+      }
+    });
+
+    $("btn-glossary").addEventListener("click", () => {
+      const colTr = $("gloss-col-tr");
+      if (colTr) colTr.textContent = shouldSkipTranslation(state.doc) ? "英文/对应" : "译法";
+      renderGlossaryRows();
+      $("glossary-modal").hidden = false;
+    });
+    $("btn-close-glossary").addEventListener("click", () => {
+      $("glossary-modal").hidden = true;
+    });
+    $("btn-add-term").addEventListener("click", () => {
+      state.glossary.push({ term: "", translation: "", note: "" });
+      renderGlossaryRows();
+    });
+    $("btn-extract-glossary").addEventListener("click", async () => {
+      $("glossary-status").textContent = "正在抽取术语…";
+      try {
+        const list = await state.bridge.extractGlossary();
+        state.glossary = list;
+        renderGlossaryRows();
+        $("glossary-status").textContent = `已抽取 ${list.length} 条`;
+      } catch (e) {
+        $("glossary-status").textContent = `抽取失败：${e.message || e}`;
+      }
+    });
+    $("btn-save-glossary").addEventListener("click", async () => {
+      const clean = state.glossary.filter((g) => g.term.trim() && g.translation.trim());
+      state.glossary = await state.bridge.saveGlossary(clean);
+      $("glossary-modal").hidden = true;
+      showToast(`已保存 ${state.glossary.length} 条术语`);
+    });
+
+    // More & Appearance popovers
+    const moreMenu = $("menu-more");
+    const appMenu = $("menu-appearance");
+    $("btn-more").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (appMenu) appMenu.hidden = true;
+      moreMenu.hidden = !moreMenu.hidden;
+    });
+    $("btn-appearance")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (moreMenu) moreMenu.hidden = true;
+      appMenu.hidden = !appMenu.hidden;
+    });
+    appMenu?.addEventListener("click", (ev) => ev.stopPropagation());
+    document.addEventListener("click", () => {
+      moreMenu.hidden = true;
+      if (appMenu) appMenu.hidden = true;
+    });
+
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => {
+      b.addEventListener("click", () => applyTheme(b.dataset.themePick));
+    });
+    document.querySelectorAll("[data-font-pick]").forEach((b) => {
+      b.addEventListener("click", () => applyFontFamily(b.dataset.fontPick));
+    });
+    document.querySelectorAll("[data-align-pick]").forEach((b) => {
+      b.addEventListener("click", () => applyAlign(b.dataset.alignPick));
+    });
+
+    $("mi-export-html").addEventListener("click", async () => {
+      try {
+        await state.bridge.exportHTML();
+        showToast("已导出双语 HTML 子附件");
+      } catch (e) {
+        showToast(`导出失败：${e.message || e}`, 4000);
+      }
+    });
+    $("mi-export-md").addEventListener("click", async () => {
+      try {
+        await state.bridge.exportMD();
+        showToast("已导出双语 Markdown 子附件");
+      } catch (e) {
+        showToast(`导出失败：${e.message || e}`, 4000);
+      }
+    });
+    $("mi-reparse").addEventListener("click", () => loadOrParsePDF(true, false));
+    $("mi-reparse-img").addEventListener("click", () => loadOrParsePDF(true, true));
+    $("mi-retranslate").addEventListener("click", () => startTranslateAll(true));
+    $("mi-prefs").addEventListener("click", () => state.bridge.openPrefs());
+
+    $("btn-font-dec").addEventListener("click", () => applyFontSize(state.fontSize - 1));
+    $("btn-font-inc").addEventListener("click", () => applyFontSize(state.fontSize + 1));
+
+    // Wide-range appearance sliders & presets
+    document.querySelectorAll("[data-width-preset]").forEach((b) => {
+      b.addEventListener("click", () => applyContentWidth(Number(b.dataset.widthPreset)));
+    });
+    $("range-width")?.addEventListener("input", (ev) => applyContentWidth(ev.target.value));
+    $("range-pad-x")?.addEventListener("input", (ev) => applySidePadding(ev.target.value));
+    $("range-font-size")?.addEventListener("input", (ev) => applyFontSize(ev.target.value));
+    $("range-tr-scale")?.addEventListener("input", (ev) => applyTrScale(ev.target.value));
+    $("range-line-height")?.addEventListener("input", (ev) => applyLineHeight(ev.target.value));
+    $("range-para-gap")?.addEventListener("input", (ev) => applyParaSpacing(ev.target.value));
+    $("range-stack-gap")?.addEventListener("input", (ev) => applyStackGap(ev.target.value));
+    $("range-col-gap")?.addEventListener("input", (ev) => applyColGap(ev.target.value));
+    $("range-drawer-w")?.addEventListener("input", (ev) => applyDrawerWidth(ev.target.value));
+    $("btn-reset-appearance")?.addEventListener("click", () => {
+      applyAllAppearance(APPEARANCE_DEFAULTS, true);
+      showToast("已恢复默认排版");
+    });
+
+    $("search-input").addEventListener("input", (ev) => applySearchFilter(ev.target.value));
+
+    $("btn-close-warn")?.addEventListener("click", () => {
+      $("warn-banner").hidden = true;
+    });
+
+    // Selection floating pill inside reader -> routes to independent Agent-Zotero sidebar
+    const pill = $("selection-pill");
+    $("reader-main").addEventListener("mouseup", () => {
+      setTimeout(() => {
+        const sel = window.getSelection();
+        const txt = sel ? sel.toString().trim() : "";
+        if (!txt || txt.length < 2) {
+          pill.hidden = true;
+          return;
+        }
+        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        const anchorEl = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+        const blkEl = anchorEl && anchorEl.closest ? anchorEl.closest(".cc-block") : null;
+        const blkId = (blkEl && blkEl.dataset && blkEl.dataset.blockId) || "";
+        const pgBtn = blkEl ? blkEl.querySelector(".cc-page-ref") : null;
+        const pg = (pgBtn && pgBtn.dataset && parseInt(pgBtn.dataset.page, 10)) || "";
+        pill.style.left = `${Math.max(10, Math.min(window.innerWidth - 210, rect.left + rect.width / 2 - 90))}px`;
+        pill.style.top = `${Math.max(54, rect.top - 38)}px`;
+        pill.dataset.text = txt;
+        pill.dataset.blockId = blkId;
+        pill.dataset.page = String(pg || "");
+        pill.hidden = false;
+      }, 10);
+    });
+    $("btn-sel-explain").addEventListener("click", () => {
+      const txt = pill.dataset.text || "";
+      const blockId = pill.dataset.blockId || "";
+      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
+      pill.hidden = true;
+      if (!txt || !state.bridge || typeof state.bridge.askInAgent !== "function") return;
+      const qp = getQuickPromptById("explain", "解释");
+      state.bridge.askInAgent({
+        question: qp.prompt,
+        quote: txt,
+        blockId,
+        page,
+        titleHint: qp.label,
+        displayLabel: qp.label,
+        isBuiltinPrompt: true,
+      });
+    });
+    $("btn-sel-translate").addEventListener("click", () => {
+      const txt = pill.dataset.text || "";
+      const blockId = pill.dataset.blockId || "";
+      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
+      pill.hidden = true;
+      if (!txt || !state.bridge || typeof state.bridge.askInAgent !== "function") return;
+      const qp = getQuickPromptById("translate", "精翻");
+      state.bridge.askInAgent({
+        question: qp.prompt,
+        quote: txt,
+        blockId,
+        page,
+        titleHint: qp.label,
+        displayLabel: qp.label,
+        isBuiltinPrompt: true,
+      });
+    });
+    $("btn-sel-quote")?.addEventListener("click", () => {
+      const txt = pill.dataset.text || "";
+      const blockId = pill.dataset.blockId || "";
+      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
+      pill.hidden = true;
+      if (!txt || !state.bridge || typeof state.bridge.openAgentPanel !== "function") return;
+      state.bridge.openAgentPanel({
+        toggle: false,
+        quote: txt,
+        blockId,
+        page,
+      });
+    });
+
+    window.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "cc-auto-translate") {
+        startTranslateAll(false);
+      }
+    });
+  }
+
+  async function loadOrParsePDF(force = false, extractImages = undefined) {
+    $("loading-state").hidden = false;
+    $("blocks-container").textContent = "";
+    $("loading-text").textContent = force
+      ? `正在重新解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）…`
+      : `正在解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）并重排为 Markdown…`;
+    try {
+      state.doc = await state.bridge.parsePDF({ force, extractImages });
+      $("loading-state").hidden = true;
+      renderBlocks();
+      if (state.doc.warnings && state.doc.warnings.length) {
+        $("warn-text").textContent = state.doc.warnings.join(" | ");
+        $("warn-banner").hidden = false;
+      } else {
+        $("warn-banner").hidden = true;
+      }
+      $("progress-wrap").hidden = true;
+    } catch (e) {
+      $("loading-text").textContent = `解析失败：${e.message || e}`;
+    }
+  }
+
+  let _started = false;
+
+  window.initCLICompanionReader = async function ({ autoTranslate = false, bridge = null, md = null, theme = "" } = {}) {
+    if (_started) return;
+    _started = true;
+
+    try {
+      state.bridge = bridge || window.CLICompanionBridge;
+      state.md = md || window.CLICompanionMarkdown;
+      if (!state.bridge) {
+        throw new Error("未连接到 Agent-Zotero 桥接对象");
+      }
+      if (theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+      }
+      if (typeof state.bridge.setEventListener === "function") {
+        state.bridge.setEventListener(window.onCLICompanionEvent);
+      }
+      bindUIEvents();
+
+      const init = await state.bridge.getInitialState();
+      state.title = init.title || "未命名文献";
+      state.doc = init.doc || null;
+      state.translations = init.translations || {};
+      state.glossary = init.glossary || [];
+      state.prefs = init.prefs || {};
+      state.presets = init.presets || {};
+      state.quickPrompts = init.quickPrompts || [];
+      state.detected = init.detected || {};
+
+      $("doc-title").textContent = state.title;
+
+      // Populate CLI selector: show installed CLIs + active backend + core trio + custom
+      const sel = $("sel-backend");
+      sel.textContent = "";
+      const coreIds = new Set(["claude", "codex", "agy", state.prefs.cliBackend]);
+      for (const preset of Object.values(state.presets)) {
+        const found = preset.id === "custom" ? true : Boolean(state.detected[preset.id]);
+        if (!found && !coreIds.has(preset.id) && preset.id !== "custom") continue;
+        const opt = document.createElement("option");
+        opt.value = preset.id;
+        opt.textContent = `${found ? "●" : "○"} ${preset.id === "custom" ? "自定义" : preset.id}`;
+        if (preset.id === state.prefs.cliBackend) opt.selected = true;
+        sel.appendChild(opt);
+      }
+
+      applyViewMode(state.prefs.defaultViewMode || "stacked");
+      applyAllAppearance(state.prefs, false);
+      applyFontFamily(state.prefs.readerFont || "serif");
+      const defaultTheme =
+        theme ||
+        state.prefs.readerTheme ||
+        (init.zoteroDarkTheme === "black"
+          ? "black"
+          : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light");
+      applyTheme(defaultTheme);
+
+      const wantMineru =
+        state.prefs.pdfParser === "mineru" && Boolean(String(state.prefs.mineruApiToken || "").trim());
+      const cacheStale = wantMineru && state.doc && state.doc.engine !== "mineru";
+
+      if (state.doc && Array.isArray(state.doc.blocks) && state.doc.blocks.length && !cacheStale) {
+        $("loading-state").hidden = true;
+        if (shouldSkipTranslation(state.doc)) {
+          applyViewMode("source", false);
+        }
+        renderBlocks();
+      } else {
+        await loadOrParsePDF(false);
+        if (shouldSkipTranslation(state.doc)) {
+          applyViewMode("source", false);
+          renderBlocks();
+        }
+      }
+
+      if (init.pendingFocus && (init.pendingFocus.blockId || init.pendingFocus.page)) {
+        setTimeout(() => focusBlockInReader(init.pendingFocus.blockId, init.pendingFocus.page), 60);
+      }
+
+      if (shouldSkipTranslation(state.doc)) {
+        // Chinese document targeting Chinese: skip translation automatically
+      } else if (init.translating) {
+        state.translating = true;
+        $("btn-translate").hidden = true;
+        $("btn-stop-translate").hidden = false;
+        if (init.translateProgress) {
+          window.onCLICompanionEvent("translate-progress", init.translateProgress);
+        } else {
+          $("progress-wrap").hidden = false;
+          $("progress-text").textContent = "后台正在翻译全文…";
+        }
+      } else if ((autoTranslate || !init.translatePaused) && state.doc) {
+        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim());
+        const hasMissing = translatable.some((b) => !state.translations[b.id] || !String(state.translations[b.id]).trim());
+        if (hasMissing) {
+          startTranslateAll(false);
+        }
+      }
+    } catch (e) {
+      $("loading-text").textContent = `初始化失败：${e.message || e}`;
+      if ($("warn-text") && $("warn-banner")) {
+        $("warn-text").textContent = String(e.message || e);
+        $("warn-banner").hidden = false;
+      }
+    }
+  };
+
+  // Pull-based self-bootstrap (immune to Gecko 153 XrayWrapper / iframe load event races)
+  function getHostAPI() {
+    const candidates = [window.parent, window.top, window.opener];
+    for (const w of candidates) {
+      try {
+        if (w && w.Zotero && w.Zotero.AgentZotero) return w.Zotero.AgentZotero;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function selfBoot(attempt = 0) {
+    if (_started) return;
+    if (window.CLICompanionBridge) {
+      window.initCLICompanionReader({ bridge: window.CLICompanionBridge, md: window.CLICompanionMarkdown });
+      return;
+    }
+    const host = getHostAPI();
+    if (host && typeof host.getReaderBootstrap === "function") {
+      try {
+        if (typeof host.getReadingTheme === "function") {
+          document.documentElement.setAttribute("data-theme", host.getReadingTheme());
+        }
+        const itemKey = new URLSearchParams(window.location.search).get("itemKey") || "";
+        const boot = host.getReaderBootstrap(itemKey);
+        if (boot && boot.bridge) {
+          window.initCLICompanionReader(boot);
+          return;
+        }
+      } catch (e) {
+        $("loading-text").textContent = `读取桥接失败：${e.message || e}`;
+        return;
+      }
+    }
+    if (attempt < 30) {
+      setTimeout(() => selfBoot(attempt + 1), 100);
+    } else {
+      $("loading-text").textContent = "无法连接 Agent-Zotero 主进程，请关闭此页后重新点击「全文」。";
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => selfBoot(0), { once: true });
+  } else {
+    selfBoot(0);
+  }
+})();
