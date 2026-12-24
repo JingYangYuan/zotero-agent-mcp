@@ -3251,7 +3251,21 @@
   async function openRightCompanionPane(reader, opts = {}) {
     const win = (reader && reader._window) || global.Zotero.getMainWindow();
     const item = reader ? getReaderItem(reader) : null;
+    if (opts && opts.toggle && !opts.pendingQuote) {
+      const panel = win && win.document && win.document.getElementById("az-agent-panel");
+      const isOpen =
+        Boolean(panel) &&
+        !panel.collapsed &&
+        panel.getAttribute("collapsed") !== "true" &&
+        !(panel.dataset && panel.dataset.azClosing === "1");
+      const resolved = item ? resolveRegularAndAttachment(item).parent : null;
+      if (isOpen && (!resolved || !state.activeAgentItem || state.activeAgentItem.key === resolved.key)) {
+        closeAgentPanel(win);
+        return false;
+      }
+    }
     await openAgentPanel(item, win, opts);
+    return true;
   }
 
   function createToolbarGroup(doc, reader, item) {
@@ -3286,7 +3300,7 @@
     chatBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      openRightCompanionPane(reader);
+      openRightCompanionPane(reader, { toggle: true });
     });
     group.appendChild(chatBtn);
 
@@ -4046,7 +4060,7 @@
           !panel.collapsed &&
           panel.getAttribute("collapsed") !== "true" &&
           !(panel.dataset && panel.dataset.azClosing === "1");
-        if (toggle && !quote && isOpen && state.activeAgentItem && state.activeAgentItem.key === itemKey) {
+        if (toggle && !quote && isOpen && (!state.activeAgentItem || state.activeAgentItem.key === itemKey)) {
           closeAgentPanel(win);
           return false;
         }

@@ -1655,8 +1655,10 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
       companionJs.includes('"panel-resize-commit"') &&
       companionJs.includes('panel.style.position = "fixed"') &&
       readerJs.includes("function playViewportColFlip(") &&
+      readerJs.includes("const myOutlineSeq = ++state.outlineAnimSeq;") &&
+      companionJs.includes("openRightCompanionPane(reader, { toggle: true });") &&
       !companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
-    "companion sidebar must slide purely on GPU with zero-gap fixed close and synced reader FLIP",
+    "companion sidebar and outline must avoid seq collisions and support toolbar toggle close",
   );
 
   // 7. Toolbar overlap fix & autoTranslateOnOpen ("默认翻译") setting

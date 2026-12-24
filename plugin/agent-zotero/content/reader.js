@@ -30,6 +30,8 @@
     jumpHighlightTimer: null,
     modeAnimSeq: 0,
     modeAnimTimer: null,
+    outlineAnimSeq: 0,
+    outlineAnimTimer: null,
     pendingResizeFlip: null,
   };
 
@@ -2829,7 +2831,11 @@
       pane.style.pointerEvents = "";
     };
 
-    const mySeq = ++state.modeAnimSeq;
+    if (state.outlineAnimTimer) {
+      clearTimeout(state.outlineAnimTimer);
+      state.outlineAnimTimer = null;
+    }
+    const myOutlineSeq = ++state.outlineAnimSeq;
     clearModeAnimStyles();
     resetPane();
 
@@ -2843,13 +2849,14 @@
       pane.classList.remove("collapsed");
       void pane.offsetWidth;
       requestAnimationFrame(() => {
-        if (mySeq !== state.modeAnimSeq) return;
+        if (myOutlineSeq !== state.outlineAnimSeq) return;
         pane.style.transition =
           "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)";
         pane.style.transform = "translate3d(0, 0, 0)";
         pane.style.opacity = "1";
-        setTimeout(() => {
-          if (mySeq !== state.modeAnimSeq) return;
+        state.outlineAnimTimer = setTimeout(() => {
+          state.outlineAnimTimer = null;
+          if (myOutlineSeq !== state.outlineAnimSeq) return;
           resetPane();
         }, 350);
       });
@@ -2872,13 +2879,14 @@
       void pane.offsetWidth;
       if (snap) playViewportColFlip(snap, 280);
       requestAnimationFrame(() => {
-        if (mySeq !== state.modeAnimSeq) return;
+        if (myOutlineSeq !== state.outlineAnimSeq) return;
         pane.style.transition =
           "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)";
         pane.style.transform = "translate3d(-100%, 0, 0)";
         pane.style.opacity = "0";
-        setTimeout(() => {
-          if (mySeq !== state.modeAnimSeq) return;
+        state.outlineAnimTimer = setTimeout(() => {
+          state.outlineAnimTimer = null;
+          if (myOutlineSeq !== state.outlineAnimSeq) return;
           pane.classList.add("collapsed");
           resetPane();
         }, 290);
