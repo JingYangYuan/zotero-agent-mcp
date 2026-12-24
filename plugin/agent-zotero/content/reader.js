@@ -2298,9 +2298,6 @@
 
   function highlightJumpSnippetInCol(col, rawQuote) {
     if (!col || !rawQuote || rawQuote.length < 4) return null;
-    const rawLower = rawQuote.toLowerCase();
-    const compactQuote = rawQuote.replace(/\s+/g, "").toLowerCase();
-    const prefixLens = [120, 60, 32, 16, 10];
 
     const collectTextNodes = () => {
       const nodes = [];
@@ -2354,49 +2351,54 @@
       }
     };
 
-    // 1. Exact case-insensitive match inside a single text node
-    const nodes = collectTextNodes();
-    const candidates = [rawLower];
-    for (const len of prefixLens) {
-      const c = rawLower.slice(0, Math.min(len, rawLower.length)).trim();
-      if (c.length >= 4 && !candidates.includes(c)) candidates.push(c);
-    }
-    for (const needle of candidates) {
-      for (const tn of nodes) {
-        const idx = tn.nodeValue.toLowerCase().indexOf(needle);
-        if (idx !== -1) {
-          const m = wrapRange(tn, idx, tn, Math.min(tn.nodeValue.length, idx + needle.length));
-          if (m) return m;
-        }
-      }
-    }
-
-    // 2. Normalized (whitespace-insensitive) match across text nodes
-    if (compactQuote.length >= 4) {
+    const buildMap = (stripRe) => {
       const map = [];
       let flat = "";
-      for (const tn of nodes) {
-        const val = tn.nodeValue;
+      for (const tn of collectTextNodes()) {
+        const val = tn.nodeValue || "";
         for (let i = 0; i < val.length; i++) {
           const ch = val[i];
-          if (/\s/.test(ch)) continue;
+          if (stripRe.test(ch)) continue;
           flat += ch.toLowerCase();
           map.push({ node: tn, offset: i });
         }
       }
-      const normCandidates = [compactQuote];
-      for (const len of prefixLens) {
-        const c = compactQuote.slice(0, Math.min(len, compactQuote.length));
-        if (c.length >= 4 && !normCandidates.includes(c)) normCandidates.push(c);
+      return { flat, map };
+    };
+
+    const tryMatch = (stripRe, target) => {
+      if (!target || target.length < 4) return null;
+      const { flat, map } = buildMap(stripRe);
+      if (!flat) return null;
+      const pos = flat.indexOf(target);
+      if (pos === -1) return null;
+      const start = map[pos];
+      const end = map[pos + target.length - 1];
+      return wrapRange(start.node, start.offset, end.node, end.offset + 1);
+    };
+
+    // 1. Full quote match across ALL text nodes ignoring whitespace & soft hyphens
+    const wsRe = /[\s\u00ad]/;
+    const fullWs = rawQuote.replace(/[\s\u00ad]+/g, "").toLowerCase();
+    const mWs = tryMatch(wsRe, fullWs);
+    if (mWs) return mWs;
+
+    // 2. Full quote match across ALL text nodes ignoring punctuation/hyphens
+    //    (handles fullwidth/halfwidth parens like （Hamilton 1964） vs (Hamilton 1964) & inline spans)
+    const normRe = /[^a-z0-9\u3400-\u9fff]/i;
+    const fullNorm = rawQuote.replace(/[^a-z0-9\u3400-\u9fff]+/gi, "").toLowerCase();
+    const mNorm = tryMatch(normRe, fullNorm);
+    if (mNorm) return mNorm;
+
+    // 3. Fallback prefix matching ONLY if the full selection cannot be matched
+    for (const len of [120, 60, 32, 16, 10]) {
+      if (fullWs.length > len) {
+        const mf = tryMatch(wsRe, fullWs.slice(0, len));
+        if (mf) return mf;
       }
-      for (const nc of normCandidates) {
-        const pos = flat.indexOf(nc);
-        if (pos !== -1) {
-          const start = map[pos];
-          const end = map[pos + nc.length - 1];
-          const m = wrapRange(start.node, start.offset, end.node, end.offset + 1);
-          if (m) return m;
-        }
+      if (fullNorm.length > len) {
+        const mn = tryMatch(normRe, fullNorm.slice(0, len));
+        if (mn) return mn;
       }
     }
     return null;

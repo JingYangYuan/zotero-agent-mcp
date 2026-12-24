@@ -332,16 +332,39 @@
     if (m.displayLabel) return String(m.displayLabel);
     const txt = String(m.text || "").trim();
     if (!txt) return "";
-    if (/^请基于所附论文元信息与正文/.test(txt)) return "全文导读";
+    if (/^(?:请基于所附论文元信息与正文|請基於所附論文元資訊與正文|Based on the attached paper metadata|添付された論文メタデータと本文に基づき)/.test(txt)) return "全文导读";
     for (const qp of state.quickPrompts || []) {
       if (qp && qp.prompt && txt === String(qp.prompt).trim()) return qp.label || "快捷指令";
     }
     const legacyPrefixes = [
+      ["请紧扣用户选中的这段原话本身做清晰、准确的解释", "解释"],
+      ["请紧扣用户选中的这段原话本身，先用一句话大白话", "通俗拆解"],
+      ["请只将用户选中的这段原话精准翻译为", "精翻"],
+      ["请紧扣用户选中的这段原话本身做批判性审视", "批判追问"],
+      ["请紧扣所选内容涉及的方法或证据线索", "方法拆解"],
       ["请围绕这一段做结构化解析", "解释"],
       ["请先用一句话大白话说明这段话在说什么", "通俗拆解"],
+      ["请紧扣所选内容，先用一句话大白话", "通俗拆解"],
       ["请将这一段精准翻译为克制流畅的学术级简体中文", "精翻"],
+      ["请将所选内容精准翻译为克制流畅的学术级简体中文", "精翻"],
       ["请以匿名审稿人视角审视这一段", "批判追问"],
+      ["请紧扣所选内容，以匿名审稿人视角审视", "批判追问"],
       ["请按论文的实际研究取向拆解方法与证据", "方法拆解"],
+      ["请按所选内容及论文的实际研究取向拆解方法与证据", "方法拆解"],
+      ["Explain the user's exact selected text clearly", "Explain"],
+      ["Explain the user's exact selected text in plain", "Plain"],
+      ["Translate ONLY the user's exact selected text", "Translate"],
+      ["Critically review the user's exact selected text", "Critique"],
+      ["Break down the method and evidence in or directly tied to the selected text", "Method"],
+      ["選択されたテキスト自体に焦点を絞って", "解説"],
+      ["ユーザーが選択したテキスト自体に焦点を絞って平易な日本語", "平易解説"],
+      ["ユーザーが選択したテキストのみを自然で厳密な学術的日本語", "精訳"],
+      ["ユーザーが選択したテキスト自体を査読者の視点", "批判的検討"],
+      ["請緊扣使用者選中的這段原話本身做清晰、準確的解釋", "解釋"],
+      ["請緊扣使用者選中的這段原話本身，先用一句大白話", "通俗拆解"],
+      ["請只將使用者選中的這段原話精準翻譯為", "精譯"],
+      ["請緊扣使用者選中的這段原話本身做批判性審視", "批判追問"],
+      ["請緊扣所選內容涉及的方法或證據線索", "方法拆解"],
       ["请解释这段选中内容的含义", "AZ 解释"],
       ["请将这段学术文字精准翻译为", "AZ 翻译"],
       ["请解释选中片段的含义", "选中解释"],

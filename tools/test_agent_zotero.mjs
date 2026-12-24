@@ -1805,4 +1805,60 @@ await test("ensureTranslateJob deduplicates concurrent calls without self-abort 
   assert.equal(r2.done, 1);
 });
 
+await test("highlightJumpSnippetInCol matches full cross-node selection before prefix fallback and explain prompt stays anchored", () => {
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const constants = sandbox.CLICompanionConstants;
+
+  const fnStart = readerJs.indexOf("  function highlightJumpSnippetInCol(");
+  const fnEnd = readerJs.indexOf("\n  function highlightJumpSnippet(", fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart, "could not slice highlightJumpSnippetInCol");
+  const fnSrc = readerJs.slice(fnStart, fnEnd);
+
+  // Minimal assertion that full-quote cross-node match precedes prefix fallback
+  assert.ok(
+    fnSrc.indexOf("tryMatch(wsRe, fullWs)") < fnSrc.indexOf("for (const len of [120, 60, 32, 16, 10])") &&
+      fnSrc.indexOf("tryMatch(normRe, fullNorm)") < fnSrc.indexOf("for (const len of [120, 60, 32, 16, 10])"),
+    "highlightJumpSnippetInCol must try full cross-node ws & norm matches before any prefix fallback",
+  );
+  assert.ok(
+    !fnSrc.includes("const prefixLens = [120, 60, 32, 16, 10];"),
+    "must not keep legacy single-node prefix truncation loop",
+  );
+
+  // Selection-focused explain prompt & recency focus anchor in companion.js
+  assert.ok(
+    constants.QUICK_PROMPTS[0].prompt.includes("紧扣用户选中的这段原话") &&
+      constants.DEFAULT_PREFS.explainSystemPrompt.includes("紧扣用户选中的") &&
+      constants.buildDefaultPromptsForLang("English").quickPrompts[0].prompt.includes("exact selected text"),
+    "explain prompts must anchor strictly on the user's selected text",
+  );
+  assert.ok(
+    constants.buildPromptLabelsForLang("简体中文").selectedAnchorHeader &&
+      constants.buildPromptLabelsForLang("English").selectedAnchorHeader &&
+      companionJs.includes("${focusAnchorBlock}${promptLabels.currentQuestionHeader}") &&
+      companionJs.includes("${focusAnchorBlock}${promptLabels.currentTaskHeader}") &&
+      !companionJs.includes("focusParts.push(`原文段落："),
+    "companion.js must place focusAnchorBlock immediately before currentQuestionHeader/currentTaskHeader and localize askCLI",
+  );
+
+  // All 5 quick prompts across all 4 built-in languages avoid whole-paragraph drift
+  for (const lang of ["简体中文", "繁體中文", "English", "日本語"]) {
+    const pack = constants.buildDefaultPromptsForLang(lang);
+    assert.equal(pack.quickPrompts.length, 5, `${lang} must have 5 quick prompts`);
+    for (const qp of pack.quickPrompts) {
+      assert.ok(!qp.prompt.includes("这一段") && !/this passage/i.test(qp.prompt), `${lang}/${qp.id} must not use whole-paragraph wording`);
+    }
+  }
+  assert.equal((companionJs.match(/5\. 触发边界/g) || []).length, 2, "both zh-CN collection & library MCP branches must have restraint");
+  assert.equal((companionJs.match(/5\. 觸發邊界/g) || []).length, 2, "both zh-TW collection & library MCP branches must have restraint");
+  assert.equal((companionJs.match(/5\. Restraint/g) || []).length, 1, "non-zh MCP branch must have restraint");
+  assert.equal((companionJs.match(/5\. 呼び出し条件/g) || []).length, 1, "ja MCP branch must have restraint");
+  assert.ok(
+    Array.isArray(constants.LEGACY_DEFAULT_PREFIXES?.quickPrompt) &&
+      constants.LEGACY_DEFAULT_PREFIXES.quickPrompt.length >= 20,
+    "LEGACY_DEFAULT_PREFIXES.quickPrompt must cover legacy built-in quick prompts across languages",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

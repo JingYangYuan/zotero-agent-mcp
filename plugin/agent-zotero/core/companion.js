@@ -321,11 +321,11 @@
       syncPromptsForLang(curTarget, ["简体中文"], { includeTranslate: true });
       return;
     }
-    // Same-language upgrade for unmodified built-in zh-CN prompts lacking the anti-pronoun citation rule
+    // Same-language upgrade for unmodified built-in zh-CN prompts lacking anti-pronoun or selection-focus rules
     const curEx = String(Prefs.get("explainSystemPrompt") || "").trim();
     if (
       curEx &&
-      !curEx.includes("严禁把 [bXXXX]") &&
+      (!curEx.includes("严禁把 [bXXXX]") || !curEx.includes("紧扣用户选中的")) &&
       (curEx.startsWith("你是耐心的学术伴读助手，擅长用清晰、准确、结构化的中文讲解") ||
         (curEx.startsWith("你是遵循中文社会科学顶刊审读与写作标准的学术伴读助手") &&
           curEx.endsWith("不强套回归/变量话术。")))
@@ -340,6 +340,28 @@
       curSum.endsWith("提出对比问题）。")
     ) {
       Prefs.set("summaryPrompt", Constants.SUMMARY_PROMPT);
+    }
+    const rawQp = Prefs.get("quickPromptsJson");
+    if (rawQp) {
+      try {
+        const parsed = JSON.parse(String(rawQp));
+        const legacyPrefs = (Constants.LEGACY_DEFAULT_PREFIXES && Constants.LEGACY_DEFAULT_PREFIXES.quickPrompt) || [];
+        const defById = new Map((Constants.QUICK_PROMPTS || []).map((q) => [q.id, q]));
+        if (Array.isArray(parsed) && defById.size && legacyPrefs.length) {
+          let changed = false;
+          const updated = parsed.map((it) => {
+            if (!it || !it.id) return it;
+            const defItem = defById.get(it.id);
+            const curPrompt = String(it.prompt || "").trim();
+            if (defItem && legacyPrefs.some((p) => curPrompt.startsWith(p)) && curPrompt !== defItem.prompt) {
+              changed = true;
+              return Object.assign({}, it, { prompt: defItem.prompt });
+            }
+            return it;
+          });
+          if (changed) Prefs.set("quickPromptsJson", JSON.stringify(updated));
+        }
+      } catch (e) {}
     }
   }
 
@@ -1124,6 +1146,7 @@
         "2. 詳細：zotero_get_item（key と include=[\"children\",\"annotations\"]）",
         "3. 全文：最も関連性の高い 2〜5 本のみ zotero_get_fulltext（max_chars=12000 程度）",
         "4. 引用書式：現在の論文は [bXXXX]、他文献は [item:8桁KEY] を文末に付記してください。著者名や文献名を明記してから付記し、[bXXXX] / [item:KEY] を主語・目的語・代名詞に使わないでください。",
+        "5. 呼び出し条件：比較・統合・文献レビュー・横断検索を求められた場合のみ MCP ツールを呼び出してください。選択された一文の解説や翻訳などには他文献の検索や対話セクションを追加しないでください。",
         "書き込み・変更・削除ツールは呼び出さないでください。",
       ].filter(Boolean).join("\n");
     }
@@ -1143,6 +1166,7 @@
         "2. Details: zotero_get_item (key, include=[\"children\",\"annotations\"])",
         "3. Full text: zotero_get_fulltext for only the 2–5 most relevant papers (e.g. max_chars=12000)",
         "4. Citations: attach [bXXXX] for passages in the current paper and [item:8-char-KEY] for other papers strictly at sentence end. Always write the author/year or paper title first—NEVER use [bXXXX] or [item:KEY] as a subject, object, or pronoun.",
+        "5. Restraint: ONLY query other papers or add a cross-paper dialogue section when the user's question asks for comparison, synthesis, literature review, or library lookup. For explaining, paraphrasing, or translating a selected sentence/passage, answer directly from the current paper.",
         `Synthesize by shared claims, disagreements, tensions, and complementarity (exclude the current paper). Never invoke write/modify/delete tools.${langKey !== "en" ? ` Respond strictly in ${lang}.` : ""}`,
       ].filter(Boolean).join("\n");
     }
@@ -1160,6 +1184,7 @@
           "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
           "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
           "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
+          "5. 觸發邊界：僅在使用者明確要求跨文獻比較、綜述或檢索庫內其他文獻時才呼叫 MCP；若只是解釋、轉述或翻譯某段選中原話，請直接基於當前論文回答，不要硬塞跨文獻對話。",
           "禁止呼叫任何寫入、修改或刪除工具。",
         ].join("\n");
       }
@@ -1171,6 +1196,7 @@
         "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
         "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
         "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
+        "5. 觸發邊界：僅在使用者明確要求跨文獻比較、綜述或檢索庫內其他文獻時才呼叫 MCP；若只是解釋、轉述或翻譯某段選中原話，請直接基於當前論文回答，不要硬塞跨文獻對話。",
         "禁止呼叫任何寫入、修改或刪除工具。",
       ].join("\n");
     }
@@ -1187,6 +1213,7 @@
         "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
         "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
         "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
+        "5. 触发边界：仅在用户明确要求跨文献比较、综述或检索库内其他文献时才调用 MCP；若只是解释、转述或翻译某段选中原话，请直接基于当前论文回答，不要检索其他文献或硬塞“与库内文献的对话”小节。",
         "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
       ].join("\n");
     }
@@ -1199,6 +1226,7 @@
       "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
       "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
       "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
+      "5. 触发边界：仅在用户明确要求跨文献比较、综述或检索库内其他文献时才调用 MCP；若只是解释、转述或翻译某段选中原话，请直接基于当前论文回答，不要检索其他文献或硬塞“与库内文献的对话”小节。",
       "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
     ].join("\n");
   }
@@ -1276,7 +1304,13 @@
       });
       scored.sort((a, b) => b.score - a.score);
 
-      const header = `【${scopeLabel} · zotero-agent MCP 未启用，仅附带受限题录（不含全文/长笔记）】`;
+      const lang = getEffectivePromptLang(langOverride);
+      const langKey =
+        typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(lang) : "zh";
+      const header =
+        langKey === "zh"
+          ? `【${scopeLabel} · zotero-agent MCP 未启用，仅附带受限题录（不含全文/长笔记）；仅在用户要求跨文献比较时引用】`
+          : `[Library Metadata Index (MCP disabled; metadata only, no full text — only cite when the user asks for cross-paper comparison)]`;
       const lines = [header];
       let used = header.length;
       let included = 0;
@@ -1909,7 +1943,13 @@
         .filter((m) => m.text && !m.error)
         .map((m) => `${m.role === "user" ? promptLabels.userRole : promptLabels.assistantRole}: ${m.text.slice(0, 800)}`);
       const historyText = historyLines.length ? `${promptLabels.historyHeader}\n${historyLines.join("\n")}\n\n` : "";
-      const fullPrompt = `${context}\n\n${historyText}${getCitationContract(promptLang)}\n\n${promptLabels.currentQuestionHeader}\n${question}`;
+      let focusAnchorBlock = "";
+      if (quote && String(quote).trim()) {
+        const closeBracket = promptLabels.selectedAnchorHeader.startsWith("[") ? "]" : "】";
+        const loc = blockId ? ` [${blockId}]` : "";
+        focusAnchorBlock = `${promptLabels.selectedAnchorHeader}${loc}${closeBracket}\n${promptLabels.selectedAnchorRule}\n> ${String(quote).trim().replace(/\n+/g, "\n> ")}\n\n`;
+      }
+      const fullPrompt = `${context}\n\n${historyText}${getCitationContract(promptLang)}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
 
       let lastPushTs = 0;
       let pushTimer = null;
@@ -4112,15 +4152,15 @@
         const prefs = Prefs.getAll();
 
         try {
-          const focusParts = [];
-          if (block) {
-            focusParts.push(`原文段落：\n${block.text}`);
-            if (cachedTranslations[block.id]) {
-              focusParts.push(`${getPromptLabels(prefs && prefs.targetLang).translationPassage}\n${cachedTranslations[block.id]}`);
-            }
-          }
           const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
           const promptLabels = getPromptLabels(promptLang);
+          const focusParts = [];
+          if (block) {
+            focusParts.push(`${promptLabels.sourcePassage}\n${block.text}`);
+            if (cachedTranslations[block.id]) {
+              focusParts.push(`${promptLabels.translationPassage}\n${cachedTranslations[block.id]}`);
+            }
+          }
           if (selection) focusParts.push(`${promptLabels.selectedText}\n${selection}`);
           const focusText = focusParts.join("\n\n");
 
@@ -4132,9 +4172,15 @@
             block ? block.page : null,
             block ? block.id : "",
           );
+          let focusAnchorBlock = "";
+          if (selection && String(selection).trim()) {
+            const closeBracket = promptLabels.selectedAnchorHeader.startsWith("[") ? "]" : "】";
+            const loc = block && block.id ? ` [${block.id}]` : "";
+            focusAnchorBlock = `${promptLabels.selectedAnchorHeader}${loc}${closeBracket}\n${promptLabels.selectedAnchorRule}\n> ${String(selection).trim().replace(/\n+/g, "\n> ")}\n\n`;
+          }
           const q = mode === "summary" ? getEffectiveSummaryPrompt() : question;
           const res = await Runner.run({
-            prompt: `${ctx}\n\n${getCitationContract(promptLang)}\n\n${promptLabels.currentTaskHeader}\n${q}`,
+            prompt: `${ctx}\n\n${getCitationContract(promptLang)}\n\n${focusAnchorBlock}${promptLabels.currentTaskHeader}\n${q}`,
             systemPrompt: getEffectiveExplainSystemPrompt(prefs),
             prefs,
             signal: ctrl.signal,
