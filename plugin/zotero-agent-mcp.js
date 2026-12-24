@@ -1714,6 +1714,59 @@ var AgentMCP = new function () {
     return out;
   }
 
+  async function createPDFAnnotation(opts = {}) {
+    let libID = opts.libraryID !== undefined && opts.libraryID !== null ? Number(opts.libraryID) : Zotero.Libraries.userLibraryID;
+    let att = null;
+    if (opts.attachmentKey) {
+      try {
+        att = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(opts.attachmentKey).trim());
+      } catch (e) {}
+    }
+    if (!att && opts.itemKey) {
+      let item = await findItem(libID, String(opts.itemKey).trim());
+      let parent = await resolveParentRegularItem(item);
+      att = await resolveAttachment(parent || item);
+    }
+    if (!att || (typeof att.isAttachment === "function" && !att.isAttachment())) {
+      throw new ABError(404, "attachment_not_found", "No PDF attachment found for this item");
+    }
+    let pageIndex = Math.max(0, (parseInt(opts.page, 10) || 1) - 1);
+    let pageLabel = String(pageIndex + 1);
+    let rawColor = String(opts.color || "#ffd400").trim();
+    let safeColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : "#ffd400";
+    let hasRects =
+      Array.isArray(opts.rects) &&
+      opts.rects.length > 0 &&
+      opts.rects.every((r) => Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === "number" && Number.isFinite(n)));
+    let annType = hasRects ? "highlight" : "note";
+    let finalRects = hasRects ? opts.rects : [[48, 720, 72, 744]];
+    let offsetY = Math.max(0, Math.min(999999, Math.round(Number(opts.topOffset) || 0)));
+    let sortIndex = `${String(pageIndex).padStart(5, "0")}|${String(offsetY).padStart(6, "0")}|00000`;
+
+    let ann = new Zotero.Item("annotation");
+    ann.libraryID = att.libraryID;
+    ann.parentItemID = att.id;
+    ann.annotationType = annType;
+    ann.annotationColor = safeColor;
+    ann.annotationText = String(opts.text || "").trim().slice(0, 4000);
+    ann.annotationComment = String(opts.comment || "").trim();
+    ann.annotationPageLabel = pageLabel;
+    ann.annotationPosition = JSON.stringify({ pageIndex, rects: finalRects });
+    ann.annotationSortIndex = sortIndex;
+    if (opts.authorName) ann.annotationAuthorName = String(opts.authorName).slice(0, 120);
+    await ann.saveTx();
+    return {
+      key: ann.key,
+      attachmentKey: att.key,
+      type: annType,
+      page: pageIndex + 1,
+      color: safeColor,
+      text: ann.annotationText,
+      comment: ann.annotationComment,
+    };
+  }
+  this.createPDFAnnotation = createPDFAnnotation;
+
   // ---------- cite ----------
   // Extra export formats beyond bibliography/citation/bibtex, via installed
   // translators (labels verified against Zotero 10's installed translator set;
@@ -3493,6 +3546,26 @@ var AgentMCP = new function () {
     return { key: item.key, annotations: await annotationsJSON(item) };
   };
 
+  const hCreateAnnotation = async (ctx) => {
+    let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
+    let body = ctx.body || {};
+    return await createPDFAnnotation({
+      itemKey: ctx.pathParams.key,
+      attachmentKey: body.attachmentKey || "",
+      libraryID,
+      page: body.page || 1,
+      text: body.text || "",
+      comment: body.comment || "",
+      color: body.color || "#ffd400",
+      rects: Array.isArray(body.rects) ? body.rects : null,
+      topOffset: body.topOffset || 0,
+      authorName: body.authorName || "",
+    });
+  };
+
+  const hAnnotationsDispatch = async (ctx) =>
+    String(ctx.method || "GET").toUpperCase() === "POST" ? hCreateAnnotation(ctx) : hAnnotations(ctx);
+
   const hChildren = async (ctx) => {
     let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
     let item = await findItem(libraryID, ctx.pathParams.key);
@@ -4545,7 +4618,7 @@ var AgentMCP = new function () {
     { path: "/zotero-agent-mcp/item/:key", scope: "read", handler: hItem },
     { path: "/zotero-agent-mcp/item/:key/fulltext", scope: "fulltext", handler: hFulltext },
     { path: "/zotero-agent-mcp/item/:key/fulltext/set", scope: "fulltext", handler: hSetFulltext, methods: ["POST"] },
-    { path: "/zotero-agent-mcp/item/:key/annotations", scope: "annotations", handler: hAnnotations },
+    { path: "/zotero-agent-mcp/item/:key/annotations", scope: { GET: "annotations", POST: "write" }, handler: hAnnotationsDispatch, methods: ["GET", "POST"] },
     { path: "/zotero-agent-mcp/item/:key/children", scope: "read", handler: hChildren },
     { path: "/zotero-agent-mcp/item/:key/companion", scope: "read", handler: hCompanion },
     { path: "/zotero-agent-mcp/item/:key/cite", scope: "export", handler: hCite },

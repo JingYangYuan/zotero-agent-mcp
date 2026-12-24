@@ -62,7 +62,7 @@
         <label value="MinerU Token" control="ab-mineru-token"/>
         <html:input id="ab-mineru-token" type="password" class="zam-mono"
                     spellcheck="false" style="flex:1;min-width:150px"
-                    data-i18n-ph="mineruPlaceholder" placeholder="留空 = 不启用扫描件 OCR"/>
+                    data-i18n-ph="mineruPlaceholder" placeholder="留空则不启用 OCR"/>
         <button id="ab-mineru-toggle" data-i18n="show" label="显示"/>
         <button id="ab-mineru-test" data-i18n="testMineru" label="测试"/>
       </hbox>
@@ -71,7 +71,7 @@
         <label value="MinerU 模型" data-i18n="mineruModel" control="ab-mineru-model"/>
         <menulist id="ab-mineru-model" style="min-width:130px">
           <menupopup>
-            <menuitem value="vlm" label="VLM（推荐）"/>
+            <menuitem value="vlm" label="VLM"/>
             <menuitem value="pipeline" label="Pipeline"/>
           </menupopup>
         </menulist>
@@ -79,14 +79,14 @@
         <label value="文档语言" data-i18n="mineruLang" control="ab-mineru-lang"/>
         <menulist id="ab-mineru-lang" style="min-width:130px">
           <menupopup>
-            <menuitem value="ch" label="中英混合（默认）"/>
+            <menuitem value="ch" label="中英混合"/>
             <menuitem value="en" label="English"/>
             <menuitem value="japan" label="日本語"/>
             <menuitem value="korean" label="한국어"/>
           </menupopup>
         </menulist>
       </hbox>
-      <checkbox id="ab-mineru-ocr" data-i18n="mineruOcr" label="强制 OCR（防知网/华光字体层缺字）" native="true" style="margin-top:6px"/>
+      <checkbox id="ab-mineru-ocr" data-i18n="mineruOcr" label="强制 OCR" native="true" style="margin-top:6px"/>
       <description id="zam-mineru-result" class="zam-hint"/>
     </groupbox>
 
@@ -106,7 +106,7 @@
       </hbox>
       <vbox class="zam-manual">
         <html:div class="zam-manual-title" data-i18n="manualTitle">未在列表中的客户端？手动接入</html:div>
-        <description class="zam-hint" data-i18n="manualDesc">复制通用 mcpServers 配置并粘贴到目标客户端的 MCP 设置；沙盒或远程环境可用 npx 方式，也可在数据目录新建 clients.local.json 扩展自动列表。</description>
+        <description class="zam-hint" data-i18n="manualDesc">复制通用 mcpServers 配置粘贴到客户端；沙盒环境可用 npx。</description>
         <hbox align="center" style="margin-top:4px">
           <button id="ab-manual-node" data-i18n="copyNode" label="复制本地 node 配置"/>
           <button id="ab-manual-npx" data-i18n="copyNpx" label="复制 npx 配置"/>

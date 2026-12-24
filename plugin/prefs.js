@@ -28,15 +28,15 @@
     "zh-CN": {
       service: "服务", enableService: "启用服务",
       show: "显示", hide: "隐藏", copy: "复制",
-      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 不启用扫描件 OCR",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空则不启用 OCR",
       testMineru: "测试", mineruModel: "MinerU 模型", mineruLang: "文档语言",
-      mineruOcr: "强制 OCR（防知网/华光字体层缺字）",
+      mineruOcr: "强制 OCR",
       mineruTesting: "正在校验 MinerU API Key…", mineruOk: "MinerU API Key 有效", mineruFail: "MinerU 校验失败",
       agentsSection: "接入 agent", detecting: "检测中…", applyAll: "全部接入",
       test: "连接测试", autosync: "启动时自动同步已安装的客户端",
       installSkill: "安装 skill", undoSkill: "撤销 skill",
       manualTitle: "未在列表中的客户端？手动接入",
-      manualDesc: "复制通用 mcpServers 配置并粘贴到目标客户端的 MCP 设置；沙盒或远程环境可用 npx 方式，也可在数据目录新建 clients.local.json 扩展自动列表。",
+      manualDesc: "复制通用 mcpServers 配置粘贴到客户端；沙盒环境可用 npx。",
       copyNode: "复制本地 node 配置", copyNpx: "复制 npx 配置",
       viewConfig: "查看配置", hideConfig: "收起配置",
       advanced: "高级", advDesc: "权限 · 库白名单 · 审计 · 备份与撤销",
@@ -76,15 +76,15 @@
     "zh-TW": {
       service: "服務", enableService: "啟用服務",
       show: "顯示", hide: "隱藏", copy: "複製",
-      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 不啟用掃描件 OCR",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空則不啟用 OCR",
       testMineru: "測試", mineruModel: "MinerU 模型", mineruLang: "文件語言",
-      mineruOcr: "強制 OCR（防字型層缺字）",
+      mineruOcr: "強制 OCR",
       mineruTesting: "正在驗證 MinerU API Key…", mineruOk: "MinerU API Key 有效", mineruFail: "MinerU 驗證失敗",
       agentsSection: "接入 agent", detecting: "偵測中…", applyAll: "全部接入",
       test: "連線測試", autosync: "啟動時自動同步已安裝的用戶端",
       installSkill: "安裝 skill", undoSkill: "撤銷 skill",
       manualTitle: "未在清單中的用戶端？手動接入",
-      manualDesc: "複製通用 mcpServers 設定並貼到目標用戶端的 MCP 設定；沙盒或遠端環境可用 npx 方式，也可在資料目錄新建 clients.local.json 擴充自動清單。",
+      manualDesc: "複製通用 mcpServers 設定貼到用戶端；沙盒環境可用 npx。",
       copyNode: "複製本機 node 設定", copyNpx: "複製 npx 設定",
       viewConfig: "檢視設定", hideConfig: "收起設定",
       advanced: "進階", advDesc: "權限 · 資料庫白名單 · 稽核 · 備份與撤銷",
@@ -124,15 +124,15 @@
     en: {
       service: "Service", enableService: "Enable service",
       show: "Show", hide: "Hide", copy: "Copy",
-      fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = OCR disabled",
+      fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = OCR off",
       testMineru: "Test", mineruModel: "MinerU model", mineruLang: "Document language",
-      mineruOcr: "Force OCR (prevent missing glyphs in CJK PDFs)",
+      mineruOcr: "Force OCR",
       mineruTesting: "Checking MinerU API Key…", mineruOk: "MinerU API Key is valid", mineruFail: "MinerU check failed",
       agentsSection: "Connect agents", detecting: "Detecting…", applyAll: "Connect all",
       test: "Test connection", autosync: "Auto-sync installed clients at startup",
       installSkill: "Install skill", undoSkill: "Remove skill",
       manualTitle: "Client not listed? Connect manually",
-      manualDesc: "Copy the generic mcpServers config into the target client's MCP settings. Sandboxed or remote setups can use npx; you can also add clients.local.json in the data directory to extend the registry.",
+      manualDesc: "Copy the mcpServers config into your client settings; use npx for sandboxed setups.",
       copyNode: "Copy local node config", copyNpx: "Copy npx config",
       viewConfig: "View config", hideConfig: "Hide config",
       advanced: "Advanced", advDesc: "Scopes · library allowlist · audit · backup & undo",
@@ -172,15 +172,15 @@
     ja: {
       service: "サービス", enableService: "サービスを有効化",
       show: "表示", hide: "隠す", copy: "コピー",
-      fulltextSection: "全文解析", mineruPlaceholder: "空欄 = スキャン PDF の OCR 無効",
+      fulltextSection: "全文解析", mineruPlaceholder: "空欄 = OCR オフ",
       testMineru: "テスト", mineruModel: "MinerU モデル", mineruLang: "文書言語",
-      mineruOcr: "強制 OCR（文字欠落防止）",
+      mineruOcr: "強制 OCR",
       mineruTesting: "MinerU API Key を確認中…", mineruOk: "MinerU API Key は有効です", mineruFail: "MinerU 確認に失敗",
       agentsSection: "エージェント接続", detecting: "検出中…", applyAll: "すべて接続",
       test: "接続テスト", autosync: "起動時にインストール済みクライアントを自動同期",
       installSkill: "スキルをインストール", undoSkill: "スキルを削除",
       manualTitle: "一覧にないクライアント？手動接続",
-      manualDesc: "汎用の mcpServers 設定をコピーして対象クライアントの MCP 設定に貼り付けてください。サンドボックスやリモート環境では npx 方式を使えます。データディレクトリに clients.local.json を置いて一覧を拡張することもできます。",
+      manualDesc: "汎用 mcpServers 設定をクライアントへ貼り付けてください。サンドボックス環境は npx 可。",
       copyNode: "ローカル node 設定をコピー", copyNpx: "npx 設定をコピー",
       viewConfig: "設定を表示", hideConfig: "設定を隠す",
       advanced: "詳細設定", advDesc: "権限 · ライブラリ許可リスト · 監査 · バックアップと取り消し",
@@ -267,13 +267,15 @@
   }
 
   function applyI18n() {
-    for (let el of window.document.querySelectorAll("[data-i18n]")) {
+    let root = $("zotero-agent-mcp-prefs");
+    if (!root) return;
+    for (let el of root.querySelectorAll("[data-i18n]")) {
       let val = t(el.getAttribute("data-i18n"));
       if (el.hasAttribute("label")) el.setAttribute("label", val);
       else if (el.hasAttribute("value")) el.setAttribute("value", val);
       else el.textContent = val;
     }
-    for (let el of window.document.querySelectorAll("[data-i18n-ph]")) {
+    for (let el of root.querySelectorAll("[data-i18n-ph]")) {
       el.setAttribute("placeholder", t(el.getAttribute("data-i18n-ph")));
     }
   }

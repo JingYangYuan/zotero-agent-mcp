@@ -1933,10 +1933,137 @@
         await Exporter.saveChildNote(parent, title, body, { citeIndex });
         notify("Agent-Zotero", "已保存为 Zotero 子笔记");
       },
+      async attachToPDF(msg, color = "#ffd400") {
+        const item = state.activeAgentItem;
+        if (!item || !msg || !msg.text) return null;
+        const { parent, attachment } = resolveRegularAndAttachment(item);
+        if (!parent) return null;
+        const doc = state.docMemory.get(parent.key) || (await Cache.readJSON(parent.key, "doc.json", null));
+        const citeIndex = await getCiteIndex(parent.key);
+        const cleanComment =
+          MD && typeof MD.formatCitationsAsText === "function"
+            ? MD.formatCitationsAsText(msg.text, citeIndex).text
+            : String(msg.text || "");
+        const res = await attachNoteToPDF({
+          parent,
+          attachment,
+          doc,
+          quote: String(msg.quote || ""),
+          comment: cleanComment,
+          page: Number(msg.page) || 0,
+          blockId: String(msg.blockId || ""),
+          color,
+        });
+        notify("Agent-Zotero", `已通过 Zotero-Agent 挂回 PDF 第 ${res.page} 页`);
+        return res;
+      },
       closePanel() {
         closeAgentPanel(win);
       },
     };
+  }
+
+  async function findPdfHighlightRects(pdfPath, pageNum, quote, sourceText, prefs) {
+    if (!pdfPath) return null;
+    try {
+      const py = await Runner.resolveExecutable((prefs && prefs.pythonPath) || "python3");
+      if (!py) return null;
+      const pageIndex = Math.max(0, (parseInt(pageNum, 10) || 1) - 1);
+      const pyCode = [
+        "import json, re, sys",
+        "import fitz",
+        "pdf_path, idx_s, quote, src = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]",
+        "doc = fitz.open(pdf_path)",
+        "idx = int(idx_s)",
+        "if idx < 0 or idx >= len(doc):",
+        "    print('')",
+        "    raise SystemExit(0)",
+        "page = doc[idx]",
+        "h = float(page.rect.height)",
+        "def find_hits(txt):",
+        "    t = re.sub(r'\\s+', ' ', txt or '').strip()",
+        "    if len(t) < 4: return []",
+        "    hits = page.search_for(t[:160])",
+        "    if hits: return hits",
+        "    out = []",
+        "    for i in range(0, min(len(t), 240), 55):",
+        "        seg = t[i:i+60].strip()",
+        "        if len(seg) >= 8:",
+        "            out.extend(page.search_for(seg))",
+        "        if len(out) >= 12: break",
+        "    return out",
+        "rects = find_hits(quote)",
+        "if not rects and src:",
+        "    rects = find_hits(src)",
+        "seen = set()",
+        "pdf_rects = []",
+        "top_y = None",
+        "for r in rects[:20]:",
+        "    key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))",
+        "    if key in seen: continue",
+        "    seen.add(key)",
+        "    if top_y is None or r.y0 < top_y: top_y = r.y0",
+        "    pdf_rects.append([round(float(r.x0), 2), round(h - float(r.y1), 2), round(float(r.x1), 2), round(h - float(r.y0), 2)])",
+        "print(json.dumps({'rects': pdf_rects, 'topOffset': int(top_y or 0)}) if pdf_rects else '')",
+      ].join("\n");
+      const res = await Runner.runRawProcess({
+        command: py,
+        args: [pyCode.length ? "-c" : "-c", pyCode, pdfPath, String(pageIndex), String(quote || "").slice(0, 1000), String(sourceText || "").slice(0, 1500)],
+        timeoutMs: 4500,
+      });
+      if (res.exitCode !== 0) return null;
+      const raw = String(res.stdout || "").trim();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && Array.isArray(parsed.rects) && parsed.rects.length ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function attachNoteToPDF({ parent, attachment, doc, quote = "", comment = "", page = 0, blockId = "", color = "#ffd400" }) {
+    if (!parent) throw new Error("未找到对应文献条目");
+    const block = doc && Array.isArray(doc.blocks) && blockId ? doc.blocks.find((b) => b && b.id === blockId) : null;
+    const effPage = Number(page) || (block && Number(block.page)) || 1;
+    const sourceText = block ? String(block.text || "") : "";
+    let pdfPath = (doc && doc.pdfPath) || "";
+    if (!pdfPath && attachment && typeof attachment.getFilePathAsync === "function") {
+      try {
+        pdfPath = await attachment.getFilePathAsync();
+      } catch (e) {}
+    }
+    const loc = await findPdfHighlightRects(pdfPath, effPage, quote, sourceText, Prefs.getAll());
+    const textForAnn = String(quote || sourceText.slice(0, 300) || "").trim();
+    const mcp = global.Zotero && global.Zotero.AgentMCP;
+    if (mcp && typeof mcp.createPDFAnnotation === "function") {
+      return await mcp.createPDFAnnotation({
+        itemKey: parent.key,
+        attachmentKey: attachment ? attachment.key : "",
+        libraryID: parent.libraryID,
+        page: effPage,
+        text: textForAnn,
+        comment: String(comment || "").trim(),
+        color,
+        rects: loc ? loc.rects : null,
+        topOffset: loc ? loc.topOffset : 0,
+      });
+    }
+    if (!attachment) throw new Error("未找到 PDF 附件");
+    const pageIndex = Math.max(0, effPage - 1);
+    const hasRects = Boolean(loc && Array.isArray(loc.rects) && loc.rects.length);
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? String(color).toLowerCase() : "#ffd400";
+    const ann = new global.Zotero.Item("annotation");
+    ann.libraryID = attachment.libraryID;
+    ann.parentItemID = attachment.id;
+    ann.annotationType = hasRects ? "highlight" : "note";
+    ann.annotationColor = safeColor;
+    ann.annotationText = textForAnn.slice(0, 4000);
+    ann.annotationComment = String(comment || "").trim();
+    ann.annotationPageLabel = String(pageIndex + 1);
+    ann.annotationPosition = JSON.stringify({ pageIndex, rects: hasRects ? loc.rects : [[48, 720, 72, 744]] });
+    ann.annotationSortIndex = `${String(pageIndex).padStart(5, "0")}|${String(Math.max(0, Math.round(Number(loc && loc.topOffset) || 0))).padStart(6, "0")}|00000`;
+    await ann.saveTx();
+    return { key: ann.key, attachmentKey: attachment.key, type: ann.annotationType, page: pageIndex + 1, color: safeColor };
   }
 
   function getActiveReaderOrSelectedItem(win) {
@@ -2821,6 +2948,41 @@
         const note = await Exporter.saveChildNote(parent, title, markdown);
         notify("CLI 伴读", "已保存为 Zotero 子笔记");
         return { id: note.id };
+      },
+
+      async addPDFAnnotation({ quote = "", comment = "", page = 1, blockId = "", color = "#ffd400" } = {}) {
+        if (!cachedDoc) cachedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+        const res = await attachNoteToPDF({
+          parent,
+          attachment,
+          doc: cachedDoc,
+          quote,
+          comment,
+          page,
+          blockId,
+          color,
+        });
+        notify("Agent-Zotero", `已通过 Zotero-Agent 挂回 PDF 第 ${res.page} 页`);
+        return res;
+      },
+
+      async getLastAgentReply() {
+        try {
+          const store = await Cache.readJSON(itemKey, "chat-sessions.json", null);
+          const sessions = store && Array.isArray(store.sessions) ? store.sessions : [];
+          const active = sessions.find((s) => s && s.id === store.activeId) || sessions[0];
+          const msgs = active && Array.isArray(active.messages) ? active.messages : [];
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (m && m.role === "assistant" && String(m.text || "").trim()) {
+              const citeIndex = await getCiteIndex(itemKey);
+              return MD && typeof MD.formatCitationsAsText === "function"
+                ? MD.formatCitationsAsText(m.text, citeIndex).text
+                : String(m.text).trim();
+            }
+          }
+        } catch (e) {}
+        return "";
       },
 
       setPref(key, value) {

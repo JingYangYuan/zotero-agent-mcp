@@ -746,6 +746,15 @@ body.mode-side-by-side .cc-block-code .cc-block-grid {
   padding-left: 1.8em;
   text-indent: -1.8em;
 }
+.cc-block-reference .cc-col-src ol,
+.cc-block-reference .cc-col-src ul {
+  margin: 0;
+  padding-left: 0.6em;
+  text-indent: 0;
+}
+.cc-block-reference .cc-col-src li {
+  text-indent: 0;
+}
 
 .cc-figure { margin: 10px 0; text-align: center; }
 .cc-figure img, .cc-md-img { max-width: 100%; border-radius: 4px; }
@@ -1052,6 +1061,90 @@ html[data-align="justify"] .cc-author-ref {
 .zr-ref-return:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+/* PDF Note Composer Popover */
+.zr-note-popover {
+  position: fixed;
+  z-index: 88;
+  width: min(420px, calc(100vw - 24px));
+  background: var(--chrome-elev);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-ui);
+}
+.zr-note-popover[hidden] { display: none; }
+.zr-note-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.zr-note-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.zr-note-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+}
+.zr-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 0, 0, 0.22);
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.zr-color-dot.active {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 2px var(--chrome-elev), 0 0 0 3.5px var(--ink);
+}
+.zr-note-quote {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  border-left: 3px solid #ffd400;
+  padding: 3px 8px;
+  background: var(--hairline-soft);
+  border-radius: 0 4px 4px 0;
+  max-height: 58px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.zr-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 82px;
+  max-height: 280px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--page-bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  outline: none;
+}
+.zr-note-input:focus {
+  border-color: var(--accent);
+}
+.zr-note-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 @media (max-width: 900px) {

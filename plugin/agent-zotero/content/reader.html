@@ -218,6 +218,7 @@
     <button id="btn-sel-explain">解释</button>
     <button id="btn-sel-translate">精翻</button>
     <button id="btn-sel-quote">引用</button>
+    <button id="btn-sel-note">笔记</button>
   </div>
 
   <!-- Footnote Popover -->
@@ -230,6 +231,30 @@
       </div>
     </div>
     <div id="fn-pop-body" class="zr-fn-pop-body"></div>
+  </div>
+
+  <!-- PDF Note Composer Popover -->
+  <div id="note-popover" class="zr-note-popover" role="dialog" aria-label="PDF 笔记" hidden>
+    <div class="zr-note-head">
+      <span class="zr-note-title">批注笔记</span>
+      <div class="zr-note-colors" id="note-color-row">
+        <button type="button" class="zr-color-dot active" data-note-color="#ffd400" style="background:#ffd400" title="黄"></button>
+        <button type="button" class="zr-color-dot" data-note-color="#ff6666" style="background:#ff6666" title="红"></button>
+        <button type="button" class="zr-color-dot" data-note-color="#5fb236" style="background:#5fb236" title="绿"></button>
+        <button type="button" class="zr-color-dot" data-note-color="#2ea8e5" style="background:#2ea8e5" title="蓝"></button>
+        <button type="button" class="zr-color-dot" data-note-color="#a28ae5" style="background:#a28ae5" title="紫"></button>
+      </div>
+      <span id="note-pop-page" class="cc-page-ref">p.1</span>
+      <button id="note-pop-close" type="button" class="zr-icon-btn" title="关闭">✕</button>
+    </div>
+    <div id="note-pop-quote" class="zr-note-quote"></div>
+    <textarea id="note-pop-input" class="zr-note-input" rows="4" placeholder="写下你的笔记，或点击下方填入右侧回答…"></textarea>
+    <div class="zr-note-foot">
+      <button id="note-pop-ask" type="button" class="zr-btn zr-btn-sm">右侧提问</button>
+      <button id="note-pop-fill-ai" type="button" class="zr-btn zr-btn-sm">填入回答</button>
+      <span style="flex:1"></span>
+      <button id="note-pop-save" type="button" class="zr-btn zr-btn-sm zr-btn-accent">挂回 PDF</button>
+    </div>
   </div>
 
   <!-- Floating Return Pill after jumping to a reference -->

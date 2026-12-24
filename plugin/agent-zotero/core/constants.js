@@ -223,7 +223,7 @@
     cliPath: "",
     cliModel: "",
     cliExtraArgs: "",
-    customTemplate: "ollama run qwen2.5:14b",
+    customTemplate: 'claude -p "{{prompt}}"',
     customUseStdin: true,
     useProxyFromEnv: true,
     proxyUrl: "",

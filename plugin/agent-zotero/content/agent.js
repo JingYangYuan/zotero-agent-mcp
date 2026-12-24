@@ -304,8 +304,10 @@
     box.textContent = "";
     if (!hasMsgs) return;
 
+    let lastUserMsg = null;
     for (const m of state.messages) {
       if (m.role === "user") {
+        lastUserMsg = m;
         const el = document.createElement("div");
         el.className = "az-msg-user";
         if (m.quote) {
@@ -376,8 +378,35 @@
               toast("保存失败");
             }
           });
+          const pdfBtn = document.createElement("button");
+          pdfBtn.type = "button";
+          pdfBtn.className = "az-micro-btn";
+          pdfBtn.textContent = "挂回 PDF";
+          const ctxQuote = m.quote || (lastUserMsg && lastUserMsg.quote) || "";
+          const ctxBlockId = m.blockId || (lastUserMsg && lastUserMsg.blockId) || "";
+          const ctxPage = m.page || (lastUserMsg && lastUserMsg.page) || 0;
+          pdfBtn.addEventListener("click", async () => {
+            if (!state.bridge || typeof state.bridge.attachToPDF !== "function") return;
+            pdfBtn.disabled = true;
+            pdfBtn.textContent = "挂载中…";
+            try {
+              const res = await state.bridge.attachToPDF({
+                text: m.text,
+                quote: ctxQuote,
+                blockId: ctxBlockId,
+                page: ctxPage,
+              });
+              pdfBtn.textContent = "已挂 PDF";
+              toast(res ? `已挂回 PDF 第 ${res.page} 页` : "已挂回 PDF");
+            } catch (e) {
+              pdfBtn.disabled = false;
+              pdfBtn.textContent = "挂回 PDF";
+              toast("挂回 PDF 失败");
+            }
+          });
           acts.appendChild(copyBtn);
           acts.appendChild(saveBtn);
+          acts.appendChild(pdfBtn);
           meta.appendChild(acts);
         }
         el.appendChild(meta);

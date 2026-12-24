@@ -2207,6 +2207,134 @@
       });
     });
 
+    // PDF Note Composer Popover
+    const notePop = $("note-popover");
+    const noteQuoteEl = $("note-pop-quote");
+    const notePageEl = $("note-pop-page");
+    const noteInputEl = $("note-pop-input");
+    const noteSaveBtn = $("note-pop-save");
+    let noteDraft = { quote: "", blockId: "", page: 1, color: "#ffd400" };
+
+    const closeNotePopover = () => {
+      if (notePop) notePop.hidden = true;
+    };
+
+    const setNoteColor = (col) => {
+      noteDraft.color = col || "#ffd400";
+      document.querySelectorAll("#note-color-row .zr-color-dot").forEach((d) => {
+        d.classList.toggle("active", d.dataset.noteColor === noteDraft.color);
+      });
+      if (noteQuoteEl) noteQuoteEl.style.borderLeftColor = noteDraft.color;
+    };
+
+    document.querySelectorAll("#note-color-row .zr-color-dot").forEach((dot) => {
+      dot.addEventListener("click", () => setNoteColor(dot.dataset.noteColor));
+    });
+
+    $("btn-sel-note")?.addEventListener("click", () => {
+      if (!notePop) return;
+      const txt = pill.dataset.text || "";
+      const blockId = pill.dataset.blockId || "";
+      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : 1;
+      const pillRect = pill.getBoundingClientRect();
+      pill.hidden = true;
+      if (!txt) return;
+      noteDraft = { quote: txt, blockId, page, color: noteDraft.color || "#ffd400" };
+      if (noteQuoteEl) noteQuoteEl.textContent = txt.slice(0, 320) + (txt.length > 320 ? "…" : "");
+      if (notePageEl) notePageEl.textContent = `p.${page}`;
+      if (noteInputEl) noteInputEl.value = "";
+      setNoteColor(noteDraft.color);
+      notePop.hidden = false;
+      const popW = notePop.offsetWidth || 400;
+      const popH = notePop.offsetHeight || 220;
+      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, pillRect.left + pillRect.width / 2 - popW / 2));
+      const top =
+        pillRect.bottom + 10 + popH < window.innerHeight - 12
+          ? pillRect.bottom + 10
+          : Math.max(48, pillRect.top - popH - 10);
+      notePop.style.left = `${left}px`;
+      notePop.style.top = `${top}px`;
+      setTimeout(() => noteInputEl?.focus(), 20);
+    });
+
+    $("note-pop-close")?.addEventListener("click", closeNotePopover);
+    document.addEventListener("click", (ev) => {
+      if (!notePop || notePop.hidden) return;
+      if (notePop.contains(ev.target) || ev.target.closest("#btn-sel-note")) return;
+      closeNotePopover();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && notePop && !notePop.hidden) closeNotePopover();
+    });
+
+    $("note-pop-ask")?.addEventListener("click", () => {
+      if (!noteDraft.quote || !state.bridge || typeof state.bridge.openAgentPanel !== "function") return;
+      state.bridge.openAgentPanel({
+        toggle: false,
+        quote: noteDraft.quote,
+        blockId: noteDraft.blockId,
+        page: noteDraft.page,
+      });
+    });
+
+    $("note-pop-fill-ai")?.addEventListener("click", async () => {
+      if (!state.bridge || typeof state.bridge.getLastAgentReply !== "function") return;
+      try {
+        const reply = await state.bridge.getLastAgentReply();
+        if (!reply) {
+          showToast("右侧伴读暂无回复");
+          return;
+        }
+        if (noteInputEl) {
+          noteInputEl.value = noteInputEl.value.trim()
+            ? `${noteInputEl.value.trim()}\n\n${reply}`
+            : reply;
+          noteInputEl.focus();
+        }
+      } catch (e) {
+        showToast("读取右侧回复失败");
+      }
+    });
+
+    const submitNoteToPDF = async () => {
+      if (!state.bridge || typeof state.bridge.addPDFAnnotation !== "function") return;
+      const comment = String((noteInputEl && noteInputEl.value) || "").trim();
+      if (noteSaveBtn) {
+        noteSaveBtn.disabled = true;
+        noteSaveBtn.textContent = "保存中…";
+      }
+      try {
+        const res = await state.bridge.addPDFAnnotation({
+          quote: noteDraft.quote,
+          comment,
+          page: noteDraft.page,
+          blockId: noteDraft.blockId,
+          color: noteDraft.color,
+        });
+        closeNotePopover();
+        showToast(
+          res && res.type === "highlight"
+            ? `已挂回 PDF 第 ${res.page} 页（高亮批注）`
+            : `已挂回 PDF 第 ${(res && res.page) || noteDraft.page} 页（页面批注）`,
+        );
+      } catch (e) {
+        showToast(`挂回 PDF 失败：${e.message || e}`, 4000);
+      } finally {
+        if (noteSaveBtn) {
+          noteSaveBtn.disabled = false;
+          noteSaveBtn.textContent = "挂回 PDF";
+        }
+      }
+    };
+
+    noteSaveBtn?.addEventListener("click", submitNoteToPDF);
+    noteInputEl?.addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        submitNoteToPDF();
+      }
+    });
+
     window.addEventListener("message", (ev) => {
       if (ev.data && ev.data.type === "cc-auto-translate") {
         startTranslateAll(false);

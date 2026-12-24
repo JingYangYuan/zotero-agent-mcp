@@ -29,101 +29,85 @@
 
   const STRINGS = {
     "zh-CN": {
-      service: "服务", enableService: "启用服务", autosaveItem: "原文与译文自动同步为条目笔记（兼容 Zotero-Agent）",
-      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 自动回退本地 PyMuPDF",
+      service: "服务", enableService: "启用服务", autosaveItem: "自动同步条目笔记",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空则本地解析",
       show: "显示", hide: "隐藏", test: "测试",
       parserEngine: "解析引擎", extractImages: "提取图片", mineruOcr: "强制 OCR",
       mineruModel: "MinerU 模型", mineruLang: "文档语言",
-      autoClean: "自动净化与 AI 精校原文（去页眉/接断句/补参考文献）",
+      autoClean: "自动净化与精校",
       agentSection: "Agent 伴读", detecting: "检测中…", detect: "检测", testConn: "连接测试",
-      customTitle: "未在列表中的客户端？自定义命令",
-      customDesc: "填写任意本地 CLI 命令模板（支持 {{prompt}} / {{model}} 占位符，留空占位符时通过 stdin 传入）。",
+      customTitle: "自定义命令",
+      customDesc: "支持 {{prompt}} / {{model}}，留空则用 stdin",
       useDefault: "设为默认",
       readingSection: "阅读与联动", defaultView: "默认视图", libScope: "检索范围",
-      targetLang: "目标语言", glossaryFirst: "翻译前自动提取术语表", includeCtx: "伴读自动附带正文上下文",
-      advanced: "高级", advDesc: "语言 · 路径 · 超时 · 代理 · 提示词 · 缓存",
+      targetLang: "目标语言", glossaryFirst: "自动提取术语表", includeCtx: "附带正文上下文",
+      advanced: "高级", advDesc: "语言 · 提示词 · 缓存",
       expand: "展开", collapse: "收起", uiLang: "界面语言",
-      cliPath: "CLI 路径", autoDetectPh: "留空 = 自动检测",
-      cliModel: "指定模型", defaultModelPh: "留空 = 使用 CLI 默认模型",
-      timeoutSec: "超时（秒）", maxCtx: "上下文上限", extraArgs: "附加参数", httpProxy: "HTTP 代理",
       trPrompt: "翻译 Prompt", exPrompt: "伴读 Prompt", sumPrompt: "全文导读 Prompt",
       qpPrompt: "快捷指令 Prompt", qpReset: "恢复此条默认",
-      qpHint: "点击侧栏快捷按钮或划词操作时，对话气泡仅显示指令名，并与此处提示词保持一致。",
       openDir: "打开目录", clearCache: "清理缓存", resetAll: "恢复默认",
       running: "运行中", stopped: "已停用", notReady: "未就绪",
       targetLangSynced: "已切换目标语言为 {lang}（默认提示词已同步适配）",
     },
     "zh-TW": {
-      service: "服務", enableService: "啟用服務", autosaveItem: "原文與譯文自動同步為條目筆記（相容 Zotero-Agent）",
-      fulltextSection: "全文解析", mineruPlaceholder: "留空 = 自動回退本機 PyMuPDF",
+      service: "服務", enableService: "啟用服務", autosaveItem: "自動同步條目筆記",
+      fulltextSection: "全文解析", mineruPlaceholder: "留空則本機解析",
       show: "顯示", hide: "隱藏", test: "測試",
       parserEngine: "解析引擎", extractImages: "擷取圖片", mineruOcr: "強制 OCR",
       mineruModel: "MinerU 模型", mineruLang: "文件語言",
-      autoClean: "自動淨化與 AI 精校原文（去頁首/接斷句/補參考文獻）",
+      autoClean: "自動淨化與精校",
       agentSection: "Agent 伴讀", detecting: "偵測中…", detect: "偵測", testConn: "連線測試",
-      customTitle: "未在清單中的用戶端？自訂指令",
-      customDesc: "填寫任意本機 CLI 指令範本（支援 {{prompt}} / {{model}} 預留位置，留空時透過 stdin 傳入）。",
+      customTitle: "自訂指令",
+      customDesc: "支援 {{prompt}} / {{model}}，留空則用 stdin",
       useDefault: "設為預設",
       readingSection: "閱讀與聯動", defaultView: "預設檢視", libScope: "檢索範圍",
-      targetLang: "目標語言", glossaryFirst: "翻譯前自動擷取術語表", includeCtx: "伴讀自動附帶正文上下文",
-      advanced: "進階", advDesc: "語言 · 路徑 · 逾時 · 代理 · 提示詞 · 快取",
+      targetLang: "目標語言", glossaryFirst: "自動擷取術語表", includeCtx: "附帶正文上下文",
+      advanced: "進階", advDesc: "語言 · 提示詞 · 快取",
       expand: "展開", collapse: "收起", uiLang: "介面語言",
-      cliPath: "CLI 路徑", autoDetectPh: "留空 = 自動偵測",
-      cliModel: "指定模型", defaultModelPh: "留空 = 使用 CLI 預設模型",
-      timeoutSec: "逾時（秒）", maxCtx: "上下文上限", extraArgs: "附加參數", httpProxy: "HTTP 代理",
       trPrompt: "翻譯 Prompt", exPrompt: "伴讀 Prompt", sumPrompt: "全文導讀 Prompt",
       qpPrompt: "快捷指令 Prompt", qpReset: "恢復此條預設",
-      qpHint: "點擊側欄快捷按鈕或劃詞操作時，對話氣泡僅顯示指令名稱，並與此處提示詞保持一致。",
       openDir: "開啟目錄", clearCache: "清理快取", resetAll: "恢復預設",
       running: "執行中", stopped: "已停用", notReady: "未就緒",
       targetLangSynced: "已切換目標語言為 {lang}（預設提示詞已同步適配）",
     },
     en: {
-      service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync original & translation as item note (Zotero-Agent compatible)",
-      fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = fallback to local PyMuPDF",
+      service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync item note",
+      fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = local parse",
       show: "Show", hide: "Hide", test: "Test",
-      parserEngine: "Parser engine", extractImages: "Extract images", mineruOcr: "Force OCR",
+      parserEngine: "Parser", extractImages: "Extract images", mineruOcr: "Force OCR",
       mineruModel: "MinerU model", mineruLang: "Document language",
-      autoClean: "Auto-clean & AI-proofread text (headers / split lines / references)",
-      agentSection: "Agent companion", detecting: "Detecting…", detect: "Detect", testConn: "Test connection",
-      customTitle: "Client not listed? Custom command",
-      customDesc: "Enter any local CLI command template (supports {{prompt}} / {{model}}; uses stdin when omitted).",
-      useDefault: "Use as default",
-      readingSection: "Reading & sync", defaultView: "Default view", libScope: "Search scope",
-      targetLang: "Target language", glossaryFirst: "Extract glossary before translating", includeCtx: "Include full-text context",
-      advanced: "Advanced", advDesc: "Language · Paths · Timeout · Proxy · Prompts · Cache",
-      expand: "Expand", collapse: "Collapse", uiLang: "UI language",
-      cliPath: "CLI path", autoDetectPh: "Empty = auto-detect",
-      cliModel: "Model override", defaultModelPh: "Empty = CLI default model",
-      timeoutSec: "Timeout (s)", maxCtx: "Context limit", extraArgs: "Extra args", httpProxy: "HTTP proxy",
+      autoClean: "Auto-clean & proofread",
+      agentSection: "Agent companion", detecting: "Detecting…", detect: "Detect", testConn: "Test",
+      customTitle: "Custom command",
+      customDesc: "Supports {{prompt}} / {{model}}, or stdin when omitted",
+      useDefault: "Use default",
+      readingSection: "Reading & sync", defaultView: "Default view", libScope: "Scope",
+      targetLang: "Target language", glossaryFirst: "Auto-extract glossary", includeCtx: "Attach full text",
+      advanced: "Advanced", advDesc: "Language · Prompts · Cache",
+      expand: "Expand", collapse: "Collapse", uiLang: "Language",
       trPrompt: "Translation Prompt", exPrompt: "Companion Prompt", sumPrompt: "Summary Prompt",
-      qpPrompt: "Quick Prompt", qpReset: "Reset this prompt",
-      qpHint: "Quick buttons and selection actions show only the short label and use the prompt defined here.",
+      qpPrompt: "Quick Prompt", qpReset: "Reset prompt",
       openDir: "Open folder", clearCache: "Clear cache", resetAll: "Reset defaults",
       running: "Running", stopped: "Disabled", notReady: "Not ready",
       targetLangSynced: "Target language switched to {lang} (default prompts synced)",
     },
     ja: {
-      service: "サービス", enableService: "サービスを有効化", autosaveItem: "原文と訳文をアイテムノートへ自動同期（Zotero-Agent 互換）",
-      fulltextSection: "全文解析", mineruPlaceholder: "空欄 = ローカル PyMuPDF へ自動フォールバック",
+      service: "サービス", enableService: "サービスを有効化", autosaveItem: "ノートを自動同期",
+      fulltextSection: "全文解析", mineruPlaceholder: "空欄でローカル解析",
       show: "表示", hide: "隠す", test: "テスト",
-      parserEngine: "解析エンジン", extractImages: "画像を抽出", mineruOcr: "強制 OCR",
+      parserEngine: "エンジン", extractImages: "画像抽出", mineruOcr: "強制 OCR",
       mineruModel: "MinerU モデル", mineruLang: "文書言語",
-      autoClean: "自動クリーン＆AI 校正（ヘッダー除去／段落結合／参考文献補完）",
+      autoClean: "自動クリーン・校正",
       agentSection: "Agent 伴読", detecting: "検出中…", detect: "検出", testConn: "接続テスト",
-      customTitle: "一覧にないクライアント？カスタムコマンド",
-      customDesc: "任意のローカル CLI コマンドテンプレート（{{prompt}} / {{model}} 対応、省略時は stdin）。",
-      useDefault: "デフォルトにする",
-      readingSection: "閲覧と連携", defaultView: "デフォルト表示", libScope: "検索範囲",
-      targetLang: "翻訳先言語", glossaryFirst: "翻訳前に用語集を自動抽出", includeCtx: "本文コンテキストを自動添付",
-      advanced: "詳細", advDesc: "言語 · パス · タイムアウト · プロキシ · プロンプト · キャッシュ",
-      expand: "展開", collapse: "折りたたむ", uiLang: "UI 言語",
-      cliPath: "CLI パス", autoDetectPh: "空欄 = 自動検出",
-      cliModel: "モデル指定", defaultModelPh: "空欄 = CLI デフォルト",
-      timeoutSec: "タイムアウト（秒）", maxCtx: "コンテキスト上限", extraArgs: "追加引数", httpProxy: "HTTP プロキシ",
+      customTitle: "カスタムコマンド",
+      customDesc: "{{prompt}} / {{model}} 対応（省略時は stdin）",
+      useDefault: "既定にする",
+      readingSection: "閲覧と連携", defaultView: "表示モード", libScope: "検索範囲",
+      targetLang: "翻訳先言語", glossaryFirst: "用語集を自動抽出", includeCtx: "本文を自動添付",
+      advanced: "詳細", advDesc: "言語 · プロンプト · キャッシュ",
+      expand: "展開", collapse: "折りたたむ", uiLang: "表示言語",
       trPrompt: "翻訳プロンプト", exPrompt: "伴読プロンプト", sumPrompt: "要約プロンプト",
-      qpPrompt: "クイックプロンプト", qpReset: "この項目を初期化",
-      qpHint: "サイドバーや選択メニューでは短いラベルのみ表示され、ここのプロンプトが使用されます。",
+      qpPrompt: "クイックプロンプト", qpReset: "初期値に戻す",
       openDir: "フォルダを開く", clearCache: "キャッシュ削除", resetAll: "デフォルトに戻す",
       running: "実行中", stopped: "停止中", notReady: "未準備",
       targetLangSynced: "翻訳先言語を {lang} に切り替えました（デフォルトプロンプトを同期済み）",
@@ -172,13 +156,15 @@
   }
 
   function applyI18n() {
-    for (let elNode of window.document.querySelectorAll("[data-i18n]")) {
+    let root = $("agent-zotero-prefs");
+    if (!root) return;
+    for (let elNode of root.querySelectorAll("[data-i18n]")) {
       let val = t(elNode.getAttribute("data-i18n"));
       if (elNode.hasAttribute("label")) elNode.setAttribute("label", val);
       else if (elNode.hasAttribute("value")) elNode.setAttribute("value", val);
       else elNode.textContent = val;
     }
-    for (let elNode of window.document.querySelectorAll("[data-i18n-ph]")) {
+    for (let elNode of root.querySelectorAll("[data-i18n-ph]")) {
       elNode.setAttribute("placeholder", t(elNode.getAttribute("data-i18n-ph")));
     }
   }
@@ -569,14 +555,6 @@
     if ($("az-extract-img")) $("az-extract-img").checked = !!P("extractImages");
     if ($("az-glossary-first")) $("az-glossary-first").checked = P("translateGlossaryFirst") !== false;
     if ($("az-include-ctx")) $("az-include-ctx").checked = P("includeFulltextContext") !== false;
-    if ($("az-cli-path")) $("az-cli-path").value = String(P("cliPath") || "");
-    if ($("az-cli-model")) $("az-cli-model").value = String(P("cliModel") || "");
-    if ($("az-timeout")) $("az-timeout").value = String(P("timeoutSeconds") ?? 900);
-    if ($("az-max-ctx")) $("az-max-ctx").value = String(P("maxContextChars") ?? 0);
-    if ($("az-extra-args")) $("az-extra-args").value = String(P("cliExtraArgs") || "");
-    if ($("az-proxy")) $("az-proxy").value = String(P("proxyUrl") || "");
-    if ($("az-python")) $("az-python").value = String(P("pythonPath") || "");
-    if ($("az-mineru-url")) $("az-mineru-url").value = String(P("mineruApiUrl") || "https://mineru.net/api/v4");
     if ($("az-tr-sys")) $("az-tr-sys").value = String(P("translateSystemPrompt") || "");
     if ($("az-ex-sys")) $("az-ex-sys").value = String(P("explainSystemPrompt") || "");
     let defPrompts = h && typeof h.getDefaultPrompts === "function" ? h.getDefaultPrompts() : { summaryPrompt: "" };
@@ -739,22 +717,6 @@
       if (show) refreshAdvancedInfo();
     });
 
-    bindInput("az-cli-path", "cliPath", false);
-    bindInput("az-cli-model", "cliModel", false);
-    bindInput("az-timeout", "timeoutSeconds", true);
-    bindInput("az-max-ctx", "maxContextChars", true);
-    bindInput("az-extra-args", "cliExtraArgs", false);
-    bindInput("az-proxy", "proxyUrl", false);
-    bindInput("az-python", "pythonPath", false);
-    bindInput("az-mineru-url", "mineruApiUrl", false);
-    $("az-mineru-url")?.addEventListener("change", () => {
-      try {
-        let v = String($("az-mineru-url")?.value || "").trim();
-        if (typeof Zotero !== "undefined" && Zotero.AgentMCP && typeof Zotero.AgentMCP.syncMineruOption === "function") {
-          Zotero.AgentMCP.syncMineruOption("mineruApiUrl", v);
-        }
-      } catch (e) {}
-    });
     bindInput("az-tr-sys", "translateSystemPrompt", false);
     bindInput("az-ex-sys", "explainSystemPrompt", false);
     bindInput("az-sum-prompt", "summaryPrompt", false);

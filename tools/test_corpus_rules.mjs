@@ -474,4 +474,38 @@ test("Target-language prompt adaptation, language-scoped cache, and uiLang align
   assert.ok(zamPrefsJs.includes('Zotero.Prefs.set("extensions.agent-zotero.uiLang", v, true)'), "Zotero-Agent prefs must sync uiLang to Agent-Zotero");
 });
 
+test("Settings i18n isolation, concise labels, custom example, and PDF note attachment wiring", () => {
+  const zamPrefsJs = fs.readFileSync(path.join(rootDir, "plugin/prefs.js"), "utf8");
+  const azPrefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  const azXhtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const mcpJs = fs.readFileSync(path.join(rootDir, "plugin/zotero-agent-mcp.js"), "utf8");
+  const constantsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/constants.js"), "utf8");
+
+  // 1. Scoped i18n (no cross-pane DOM collisions)
+  assert.ok(zamPrefsJs.includes('let root = $("zotero-agent-mcp-prefs");'), "Zotero-Agent applyI18n must be scoped to its root");
+  assert.ok(azPrefsJs.includes('let root = $("agent-zotero-prefs");'), "Agent-Zotero applyI18n must be scoped to its root");
+  assert.ok(!zamPrefsJs.includes('window.document.querySelectorAll("[data-i18n]")'));
+  assert.ok(!azPrefsJs.includes('window.document.querySelectorAll("[data-i18n]")'));
+
+  // 2. Removed redundant advanced fields & updated custom CLI example
+  for (const removedId of ["az-cli-path", "az-cli-model", "az-timeout", "az-max-ctx", "az-extra-args", "az-proxy", "az-python", "az-mineru-url"]) {
+    assert.ok(!azXhtml.includes(`id="${removedId}"`), `removed redundant setting ${removedId} must not remain in preferences.xhtml`);
+  }
+  assert.ok(constantsJs.includes(`customTemplate: 'claude -p "{{prompt}}"'`), "customTemplate default should use popular claude CLI example");
+  assert.ok(!azXhtml.includes("防知网/华光字体层缺字") && !azXhtml.includes("去页眉/接断句/补参考文献") && !azXhtml.includes("兼容 Zotero-Agent"), "concise labels should not have verbose parenthetical notes");
+
+  // 3. PDF note composer + sidebar attach button + Zotero-Agent createPDFAnnotation
+  assert.ok(readerHtml.includes('id="btn-sel-note"') && readerHtml.includes('id="note-popover"'), "reader.html must include note button & popover");
+  assert.ok(readerJs.includes("state.bridge.addPDFAnnotation(") && readerJs.includes("state.bridge.getLastAgentReply("), "reader.js must wire note saving & AI reply fill");
+  assert.ok(agentJs.includes("state.bridge.attachToPDF(") && agentJs.includes('pdfBtn.textContent = "挂回 PDF"'), "agent.js must include 挂回 PDF button");
+  assert.ok(mcpJs.includes("this.createPDFAnnotation = createPDFAnnotation;") && mcpJs.includes("hAnnotationsDispatch"), "zotero-agent-mcp.js must expose createPDFAnnotation & POST annotations route");
+
+  // 4. Numbered reference <ol><li> must reset inherited text-indent so numbers never overlap text
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  assert.ok(readerCss.includes(".cc-block-reference .cc-col-src ol") && readerCss.includes("text-indent: 0;"), "reader.css must reset text-indent for numbered references");
+});
+
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);
