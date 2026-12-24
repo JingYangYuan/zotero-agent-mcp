@@ -352,6 +352,7 @@
         if (totalApplied > 0) {
           emitToTab(itemKey, "doc-ready", nextDoc);
           emitToTab(itemKey, "status", { text: `AI 精校完成（修复 ${totalApplied} 处）` });
+          broadcastAnnotationsForItem(parent, resolveRegularAndAttachment(parent).attachment).catch(() => {});
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             pushAgentPanelUpdate(parent, null, { citeIndex });
           }
@@ -524,6 +525,7 @@
           const finalDoc = await maybeRepairCachedDoc(parent, itemKey, parsed);
           const citeIndex = cacheDocAndIndex(itemKey, finalDoc);
           emitToTab(itemKey, "doc-ready", finalDoc);
+          broadcastAnnotationsForItem(parent, attachment).catch(() => {});
           syncFulltextNoteIfEnabled(parent, itemKey, finalDoc).catch(() => {});
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             const patch = { citeIndex };
@@ -2049,47 +2051,128 @@
     if (fallbackPool.length) {
       return { blockId: fallbackPool[0].id, translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
     }
-    return { blockId: "", translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+    const exactPageAny = blocks.filter((b) => b && b.page === annPage);
+    if (exactPageAny.length) {
+      return { blockId: exactPageAny[0].id, translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+    }
+    let closest = blocks[0];
+    let bestDiff = Math.abs(((closest && closest.page) || 1) - annPage);
+    for (let i = 1; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (!b) continue;
+      const diff = Math.abs((b.page || 1) - annPage);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        closest = b;
+      }
+    }
+    return { blockId: (closest && closest.id) || "", translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+  }
+
+  function readAnnProp(ann, prop) {
+    if (!ann) return null;
+    try {
+      if (ann[prop] !== undefined && ann[prop] !== null) return ann[prop];
+    } catch (e) {}
+    if (typeof ann.getField === "function") {
+      try {
+        const v = ann.getField(prop);
+        if (v !== undefined && v !== null && v !== "") return v;
+      } catch (e) {}
+    }
+    return null;
   }
 
   async function loadMappedAnnotations(parent, attachment, doc) {
     if (!parent) return [];
     let raw = [];
+    let fetched = false;
     const mcp = global.Zotero && global.Zotero.AgentMCP;
     if (mcp && typeof mcp.getPDFAnnotations === "function") {
       try {
-        raw = await mcp.getPDFAnnotations({
+        const res = await mcp.getPDFAnnotations({
           itemKey: parent.key,
           attachmentKey: attachment ? attachment.key : "",
           libraryID: parent.libraryID,
         });
-      } catch (e) {}
-    } else if (attachment && typeof attachment.getAnnotations === "function") {
+        if (Array.isArray(res)) {
+          raw = res;
+          fetched = true;
+        }
+      } catch (e) {
+        try {
+          global.Zotero.logError(e);
+        } catch (_) {}
+      }
+    }
+    if (!fetched) {
       try {
-        const ids = attachment.getAnnotations() || [];
-        const items = await global.Zotero.Items.getAsync(ids);
-        raw = items
-          .filter((a) => a && !a.deleted)
-          .map((a) => {
+        let targetAtts = [];
+        if (attachment && !attachment.deleted) {
+          targetAtts = [attachment];
+        } else if (typeof parent.getAttachments === "function") {
+          const attIDs = parent.getAttachments() || [];
+          if (attIDs.length) {
+            const attItems = await global.Zotero.Items.getAsync(attIDs);
+            targetAtts = (attItems || []).filter(
+              (a) => a && !a.deleted && (typeof a.isFileAttachment !== "function" || a.isFileAttachment()),
+            );
+          }
+        }
+        const seen = new Set();
+        for (const att of targetAtts) {
+          if (typeof att.loadAllData === "function") {
+            try {
+              await att.loadAllData();
+            } catch (_) {}
+          }
+          const rawList = (typeof att.getAnnotations === "function" ? att.getAnnotations() : []) || [];
+          const items = [];
+          const needIDs = [];
+          for (const x of rawList) {
+            if (x && typeof x === "object" && (x.key || x.id !== undefined)) {
+              items.push(x);
+            } else if (typeof x === "number" || (typeof x === "string" && /^\d+$/.test(x))) {
+              needIDs.push(Number(x));
+            }
+          }
+          if (needIDs.length) {
+            const loaded = await global.Zotero.Items.getAsync(needIDs);
+            if (Array.isArray(loaded)) items.push(...loaded);
+          }
+          for (const a of items) {
+            if (!a || a.deleted || seen.has(a.key)) continue;
+            seen.add(a.key);
+            if (typeof a.loadAllData === "function" && a.annotationType == null) {
+              try {
+                await a.loadAllData();
+              } catch (_) {}
+            }
             let pos = null;
             try {
-              const pr = a.getField("annotationPosition");
-              pos = pr ? JSON.parse(pr) : null;
+              const pr = readAnnProp(a, "annotationPosition");
+              pos = typeof pr === "string" ? JSON.parse(pr) : pr && typeof pr === "object" ? pr : null;
             } catch (e) {}
-            return {
+            raw.push({
               key: a.key,
-              attachmentKey: attachment.key,
-              type: a.getField("annotationType") || "note",
-              text: a.getField("annotationText") || "",
-              comment: a.getField("annotationComment") || "",
-              color: a.getField("annotationColor") || "#ffd400",
-              pageLabel: a.getField("annotationPageLabel") || "",
-              pageIndex: pos ? pos.pageIndex : null,
-              sortIndex: a.getField("annotationSortIndex") || "",
+              attachmentKey: att.key,
+              type: readAnnProp(a, "annotationType") || "note",
+              text: readAnnProp(a, "annotationText") || "",
+              comment: readAnnProp(a, "annotationComment") || "",
+              color: readAnnProp(a, "annotationColor") || "#ffd400",
+              pageLabel: readAnnProp(a, "annotationPageLabel") || "",
+              pageIndex: pos && pos.pageIndex !== undefined ? pos.pageIndex : null,
+              sortIndex: readAnnProp(a, "annotationSortIndex") || "",
               dateModified: a.dateModified,
-            };
-          });
-      } catch (e) {}
+            });
+          }
+        }
+        raw.sort((a, b) => String(a.sortIndex || "").localeCompare(String(b.sortIndex || "")));
+      } catch (e) {
+        try {
+          global.Zotero.logError(e);
+        } catch (_) {}
+      }
     }
     const map = (await Cache.readJSON(parent.key, "annotations-map.json", {})) || {};
     return (raw || []).map((ann) => {
@@ -3033,6 +3116,7 @@
         await Cache.writeJSON(itemKey, "doc.json", cleaned);
         cacheDocAndIndex(itemKey, cleaned);
         emitToTab(itemKey, "doc-ready", cleaned);
+        broadcastAnnotationsForItem(parent, attachment).catch(() => {});
         syncFulltextNoteIfEnabled(parent, itemKey, cleaned, cachedTranslations, cachedGlossary).catch(() => {});
         return { doc: cleaned, stats: cleaned.cleanStats || {} };
       },
@@ -3079,6 +3163,7 @@
           await Cache.writeJSON(itemKey, "doc.json", updated);
           cacheDocAndIndex(itemKey, updated);
           emitToTab(itemKey, "doc-ready", updated);
+          broadcastAnnotationsForItem(parent, attachment).catch(() => {});
         }
         return { doc: cachedDoc, applied };
       },

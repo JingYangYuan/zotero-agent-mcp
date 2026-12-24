@@ -1254,4 +1254,157 @@ await test("MinerU markdownToBlocks parses headings, math, tables, and images", 
   assert.equal(rCtx.R.lookupReference(rm, "Carl Frey and Michael Osborne", "2013")?.id, "r8", "must match full-name co-authors");
 });
 
+await test("PDF annotations read Zotero 7-11 Item[] objects, direct properties, regular items, and numeric IDs", async () => {
+  const mcpCode = fs.readFileSync(path.join(rootDir, "plugin/zotero-agent-mcp.js"), "utf8");
+  const companionCode = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+
+  // 1. Verify Zotero-Agent annotationsJSON + getPDFAnnotations inside a mock Zotero 7-11 runtime
+  const makeAnnItem = ({ key, parentItemID, type, text, comment, color, pageLabel, position, sortIndex }) => ({
+    key,
+    id: Math.floor(Math.random() * 100000) + 1000,
+    deleted: false,
+    parentItemID,
+    annotationType: type,
+    annotationText: text,
+    annotationComment: comment,
+    annotationColor: color,
+    annotationPageLabel: pageLabel,
+    annotationPosition: position,
+    annotationSortIndex: sortIndex,
+    dateModified: "2026-12-24 13:50:00",
+    getField() {
+      throw new Error("Invalid field 'annotationType'");
+    },
+  });
+  const ann1 = makeAnnItem({
+    key: "FHPABLLZ",
+    parentItemID: 7516,
+    type: "highlight",
+    text: "合作社是农业产业化经营的重要组织形式，但因固有的集体产权特征，社员搭便车激励始终存在。",
+    comment: "核心观点",
+    color: "#ffd400",
+    pageLabel: "6",
+    position: '{"pageIndex":5,"rects":[[81.9,225.76,286.93,237.57]]}',
+    sortIndex: "00005|000604|00000",
+  });
+  const ann2 = makeAnnItem({
+    key: "XK84BQFR",
+    parentItemID: 7516,
+    type: "highlight",
+    text: "合作社是农业产业化经营的重要组织形式，但因固有的集体产权特征，社员搭便车激励始终存在。",
+    comment: "1",
+    color: "#ffd400",
+    pageLabel: "6",
+    position: '{"pageIndex":5,"rects":[[81.9,225.76,286.93,237.57]]}',
+    sortIndex: "00005|000604|00001",
+  });
+  const attObj = {
+    key: "ATT7516X",
+    id: 7516,
+    deleted: false,
+    isRegularItem: () => false,
+    isAttachment: () => true,
+    isFileAttachment: () => true,
+    loadAllData: async () => {},
+    getAnnotations: () => [ann1, ann2], // Zotero 7-11 returns Zotero.Item[] objects by default!
+  };
+  const attLegacy = {
+    key: "ATTLEGA1",
+    id: 8888,
+    deleted: false,
+    isRegularItem: () => false,
+    isAttachment: () => true,
+    isFileAttachment: () => true,
+    loadAllData: async () => {},
+    getAnnotations: () => [ann1.id], // Legacy numeric-ID return shape
+  };
+  const parentObj = {
+    key: "FLR9ZEBD",
+    id: 7226,
+    libraryID: 1,
+    deleted: false,
+    isRegularItem: () => true,
+    isAttachment: () => false,
+    getAttachments: () => [7516],
+    getAnnotations: () => {
+      throw new Error("getAnnotations() can only be called on file attachments");
+    },
+  };
+  const itemMap = new Map([
+    [7226, parentObj],
+    [7516, attObj],
+    [8888, attLegacy],
+    [ann1.id, ann1],
+    [ann2.id, ann2],
+  ]);
+  const keyMap = new Map([
+    ["FLR9ZEBD", parentObj],
+    ["ATT7516X", attObj],
+    ["ATTLEGA1", attLegacy],
+  ]);
+  const zMock = {
+    Libraries: { userLibraryID: 1 },
+    Items: {
+      get: (id) => itemMap.get(id) || null,
+      getAsync: async (ids) => {
+        if (!Array.isArray(ids) || ids.some((x) => typeof x === "object")) {
+          throw new Error("ids must be numbers");
+        }
+        return ids.map((id) => itemMap.get(id)).filter(Boolean);
+      },
+      getByLibraryAndKeyAsync: async (_lib, key) => keyMap.get(key) || null,
+    },
+    logError: () => {},
+  };
+
+  // Extract readAnnotationField + annotationsJSON directly from plugin/zotero-agent-mcp.js
+  const startIdx = mcpCode.indexOf("  function readAnnotationField(ann, prop)");
+  const endIdx = mcpCode.indexOf("  async function createPDFAnnotation");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "annotationsJSON block must exist in zotero-agent-mcp.js");
+  const annSlice = mcpCode.slice(startIdx, endIdx);
+  const fn = new Function("Zotero", `${annSlice}\nreturn { readAnnotationField, annotationsJSON };`);
+  const { annotationsJSON } = fn(zMock);
+
+  // Regular parent item (must NOT throw on getAnnotations())
+  const fromParent = await annotationsJSON(parentObj);
+  assert.equal(fromParent.length, 2, "annotationsJSON on regular item must load child PDF annotations");
+  assert.equal(fromParent[0].key, "FHPABLLZ");
+  assert.equal(fromParent[0].type, "highlight");
+  assert.equal(fromParent[0].pageIndex, 5);
+  assert.equal(fromParent[0].comment, "核心观点");
+  assert.equal(fromParent[1].key, "XK84BQFR");
+
+  // Legacy numeric ID return shape
+  const fromLegacy = await annotationsJSON(attLegacy);
+  assert.equal(fromLegacy.length, 1);
+  assert.equal(fromLegacy[0].key, "FHPABLLZ");
+
+  // 2. Verify companion.js matchAnnotationToBlock & readAnnProp fallback
+  const mStart = companionCode.indexOf("  function isChineseHeavy(str)");
+  const mEnd = companionCode.indexOf("  async function loadMappedAnnotations");
+  assert.ok(mStart > 0 && mEnd > mStart, "matchAnnotationToBlock block must exist in companion.js");
+  const mFn = new Function(`${companionCode.slice(mStart, mEnd)}\nreturn { matchAnnotationToBlock, readAnnProp };`);
+  const { matchAnnotationToBlock, readAnnProp } = mFn();
+
+  assert.equal(readAnnProp(ann1, "annotationType"), "highlight", "readAnnProp must prefer direct property");
+  const docFLR = {
+    blocks: [
+      { id: "b0044", page: 5, type: "paragraph", text: "其他段落" },
+      { id: "b0045", page: 6, type: "paragraph", text: "合作社是农业产业化经营的重要组织形式，但因固有的集体产权特征，社员搭便车激励始终存在。" },
+      { id: "b0060", page: 9, type: "figure", text: "图1" },
+    ],
+  };
+  const matched = matchAnnotationToBlock(fromParent[0], docFLR, null);
+  assert.equal(matched.blockId, "b0045", "FLR9ZEBD annotation must match b0045 even without annotations-map.json");
+  const fallbackRef = matchAnnotationToBlock({ pageIndex: 8, text: "" }, docFLR, null);
+  assert.equal(fallbackRef.blockId, "b0060", "figure-only page annotation must still attach to a visible block instead of empty blockId");
+
+  // 3. Static safety checks for reader.js and companion.js
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  assert.ok(readerJs.includes("state.bridge.refreshAnnotations"), "reader.js must refresh annotations after async parse/doc-ready");
+  assert.ok(companionCode.includes("broadcastAnnotationsForItem(parent, attachment)"), "companion.js must broadcast annotations after doc-ready");
+  const focusChecks = readerJs.match(/if \(type === "focus-block" && payload\)/g) || [];
+  assert.equal(focusChecks.length, 1, "duplicate focus-block handler in reader.js must be removed");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

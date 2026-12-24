@@ -454,10 +454,6 @@ var AgentMCP = new function () {
       let nNotes = item.getNotes().length;
       if (nAtt) out.numAttachments = nAtt;
       if (nNotes) out.numNotes = nNotes;
-      try {
-        let annIDs = item.getAnnotations();
-        if (annIDs && annIDs.length) out.numAnnotations = annIDs.length;
-      } catch (e) {}
     }
     if (item.isFileAttachment() && opts.detail) {
       out.contentType = item.attachmentContentType;
@@ -1675,42 +1671,119 @@ var AgentMCP = new function () {
   }
 
   // ---------- annotations ----------
-  async function annotationsJSON(item) {
-    let ids = [];
+  function readAnnotationField(ann, prop) {
+    if (!ann) return null;
     try {
-      ids = item.getAnnotations() || [];
+      if (ann[prop] !== undefined && ann[prop] !== null) return ann[prop];
     } catch (e) {}
-    if (!ids.length) return [];
-    let anns = await Zotero.Items.getAsync(ids);
-    let out = [];
-    for (let ann of anns) {
-      if (ann.deleted) continue;
-      let pos = null;
-      let posRaw = ann.getField("annotationPosition");
+    if (typeof ann.getField === "function") {
       try {
-        pos = posRaw ? JSON.parse(posRaw) : null;
+        let v = ann.getField(prop);
+        if (v !== undefined && v !== null && v !== "") return v;
       } catch (e) {}
-      let parentKey = null;
-      try {
-        let p = Zotero.Items.get(ann.parentItemID);
-        if (p) parentKey = p.key;
-      } catch (e) {}
-      out.push({
-        key: ann.key,
-        attachmentKey: parentKey,
-        type: ann.getField("annotationType") || null,
-        text: ann.getField("annotationText") || null,
-        comment: ann.getField("annotationComment") || null,
-        color: ann.getField("annotationColor") || null,
-        pageLabel: ann.getField("annotationPageLabel") || null,
-        pageName: ann.getField("annotationPageName") || null,
-        pageIndex: pos ? pos.pageIndex : null,
-        sortIndex: ann.getField("annotationSortIndex") || null,
-        author: ann.getField("annotationAuthorName") || null,
-        dateModified: ann.dateModified,
-      });
     }
-    out.sort((a, b) => String(a.sortIndex).localeCompare(String(b.sortIndex)));
+    return null;
+  }
+
+  async function annotationsJSON(item) {
+    if (!item || item.deleted) return [];
+    let targetAtts = [];
+    if (typeof item.isRegularItem === "function" && item.isRegularItem()) {
+      let attIDs = [];
+      try {
+        attIDs = item.getAttachments() || [];
+      } catch (e) {}
+      if (attIDs.length) {
+        let attItems = await Zotero.Items.getAsync(attIDs);
+        targetAtts = (attItems || []).filter(
+          (a) => a && !a.deleted && (typeof a.isFileAttachment !== "function" || a.isFileAttachment()),
+        );
+      }
+    } else {
+      targetAtts = [item];
+    }
+    if (!targetAtts.length) return [];
+
+    let out = [];
+    let seen = new Set();
+    for (let att of targetAtts) {
+      if (typeof att.loadAllData === "function") {
+        try {
+          await att.loadAllData();
+        } catch (e) {}
+      }
+      let rawList = [];
+      try {
+        rawList = (typeof att.getAnnotations === "function" ? att.getAnnotations() : []) || [];
+      } catch (e) {
+        try {
+          Zotero.logError(e);
+        } catch (_) {}
+      }
+      if (!rawList.length) continue;
+
+      let anns = [];
+      let needIDs = [];
+      for (let x of rawList) {
+        if (x && typeof x === "object" && (x.key || x.id !== undefined)) {
+          anns.push(x);
+        } else if (typeof x === "number" || (typeof x === "string" && /^\d+$/.test(x))) {
+          needIDs.push(Number(x));
+        }
+      }
+      if (needIDs.length) {
+        try {
+          let loaded = await Zotero.Items.getAsync(needIDs);
+          if (Array.isArray(loaded)) anns.push(...loaded);
+        } catch (e) {
+          try {
+            Zotero.logError(e);
+          } catch (_) {}
+        }
+      }
+
+      for (let ann of anns) {
+        if (!ann || ann.deleted || seen.has(ann.key)) continue;
+        seen.add(ann.key);
+        if (typeof ann.loadAllData === "function" && ann.annotationType == null) {
+          try {
+            await ann.loadAllData();
+          } catch (e) {}
+        }
+        let pos = null;
+        let posRaw = readAnnotationField(ann, "annotationPosition");
+        try {
+          pos =
+            typeof posRaw === "string"
+              ? JSON.parse(posRaw)
+              : posRaw && typeof posRaw === "object"
+              ? posRaw
+              : null;
+        } catch (e) {}
+        let parentKey = att.key || null;
+        if (!parentKey) {
+          try {
+            let p = Zotero.Items.get(ann.parentItemID);
+            if (p) parentKey = p.key;
+          } catch (e) {}
+        }
+        out.push({
+          key: ann.key,
+          attachmentKey: parentKey,
+          type: readAnnotationField(ann, "annotationType") || null,
+          text: readAnnotationField(ann, "annotationText") || null,
+          comment: readAnnotationField(ann, "annotationComment") || null,
+          color: readAnnotationField(ann, "annotationColor") || null,
+          pageLabel: readAnnotationField(ann, "annotationPageLabel") || null,
+          pageName: readAnnotationField(ann, "annotationPageName") || null,
+          pageIndex: pos && pos.pageIndex !== undefined ? pos.pageIndex : null,
+          sortIndex: readAnnotationField(ann, "annotationSortIndex") || null,
+          author: readAnnotationField(ann, "annotationAuthorName") || null,
+          dateModified: ann.dateModified,
+        });
+      }
+    }
+    out.sort((a, b) => String(a.sortIndex || "").localeCompare(String(b.sortIndex || "")));
     return out;
   }
 
@@ -1777,19 +1850,18 @@ var AgentMCP = new function () {
 
   this.getPDFAnnotations = async function (opts = {}) {
     let libID = opts.libraryID !== undefined && opts.libraryID !== null ? Number(opts.libraryID) : Zotero.Libraries.userLibraryID;
-    let att = null;
     if (opts.attachmentKey) {
       try {
-        att = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(opts.attachmentKey).trim());
+        let att = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(opts.attachmentKey).trim());
+        if (att && !att.deleted) return await annotationsJSON(att);
       } catch (e) {}
     }
-    if (!att && opts.itemKey) {
+    if (opts.itemKey) {
       let item = await findItem(libID, String(opts.itemKey).trim());
       let parent = await resolveParentRegularItem(item);
-      att = await resolveAttachment(parent || item);
+      return await annotationsJSON(parent || item);
     }
-    if (!att) return [];
-    return await annotationsJSON(att);
+    return [];
   };
 
   this.updatePDFAnnotation = async function ({ key, libraryID, comment, color } = {}) {

@@ -1504,6 +1504,8 @@
       dst.classList.add("is-empty");
       dst.textContent = "尚未翻译 · 点击「翻译全文」或右上角「重译」";
     }
+    const bRef = (state.doc?.blocks || []).find((x) => x.id === blockId);
+    if (bRef) renderBlockAnnotations(card, bRef);
   }
 
   function renderBlocks() {
@@ -1719,27 +1721,34 @@
     if (!root) return false;
     const raw = String(snippet || "").replace(/\s+/g, " ").trim();
     if (raw.length < 4) return false;
-    const needle = raw.slice(0, Math.min(80, raw.length)).toLowerCase();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      const p = node.parentElement;
-      if (!p || p.closest("button, code, pre, mark.cc-pdf-hl, .cc-fn-sup, .cc-math-inline, .cc-math-block")) continue;
-      const val = node.nodeValue || "";
-      const idx = val.toLowerCase().indexOf(needle);
-      if (idx === -1) continue;
-      const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, Math.min(val.length, idx + needle.length));
-      const mark = document.createElement("mark");
-      mark.className = "cc-pdf-hl";
-      mark.dataset.annKey = annKey || "";
-      mark.style.setProperty("--hl-color", color || "#ffd400");
-      try {
-        range.surroundContents(mark);
-        return true;
-      } catch (e) {
-        return false;
+    const lens = [80, 40, 20, 12];
+    const candidates = [];
+    for (const n of lens) {
+      const c = raw.slice(0, Math.min(n, raw.length)).toLowerCase();
+      if (c.length >= 4 && !candidates.includes(c)) candidates.push(c);
+    }
+    for (const needle of candidates) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const p = node.parentElement;
+        if (!p || p.closest("button, code, pre, mark.cc-pdf-hl, .cc-fn-sup, .cc-math-inline, .cc-math-block")) continue;
+        const val = node.nodeValue || "";
+        const idx = val.toLowerCase().indexOf(needle);
+        if (idx === -1) continue;
+        const range = document.createRange();
+        range.setStart(node, idx);
+        range.setEnd(node, Math.min(val.length, idx + needle.length));
+        const mark = document.createElement("mark");
+        mark.className = "cc-pdf-hl";
+        mark.dataset.annKey = annKey || "";
+        mark.style.setProperty("--hl-color", color || "#ffd400");
+        try {
+          range.surroundContents(mark);
+          return true;
+        } catch (e) {
+          return false;
+        }
       }
     }
     return false;
@@ -2045,6 +2054,17 @@
         $("progress-text").textContent = "";
       }
       renderBlocks();
+      if (state.bridge && typeof state.bridge.refreshAnnotations === "function") {
+        state.bridge
+          .refreshAnnotations()
+          .then((anns) => {
+            if (Array.isArray(anns)) {
+              state.annotations = anns;
+              refreshAllBlockAnnotations();
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
     if (type === "translate-done" && payload && payload.translations) {
@@ -2101,10 +2121,6 @@
     if (type === "annotations-updated") {
       state.annotations = Array.isArray(payload) ? payload : [];
       refreshAllBlockAnnotations();
-      return;
-    }
-    if (type === "focus-block" && payload) {
-      focusBlockInReader(payload.blockId, payload.page);
       return;
     }
     if (type === "target-lang-changed" && payload) {
@@ -2568,6 +2584,12 @@
       : `正在解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）并重排为 Markdown…`;
     try {
       state.doc = await state.bridge.parsePDF({ force, extractImages });
+      if (typeof state.bridge.refreshAnnotations === "function") {
+        try {
+          const anns = await state.bridge.refreshAnnotations();
+          if (Array.isArray(anns)) state.annotations = anns;
+        } catch (e) {}
+      }
       $("loading-state").hidden = true;
       renderBlocks();
       if (state.doc.warnings && state.doc.warnings.length) {

@@ -1149,6 +1149,7 @@ html[data-align="justify"] .cc-author-ref {
 
 /* Synced PDF Annotations & Inline Highlights inside Reader */
 mark.cc-pdf-hl {
+  background: rgba(255, 212, 0, 0.28);
   background: color-mix(in srgb, var(--hl-color, #ffd400) 28%, transparent);
   color: inherit;
   border-radius: 2px;
