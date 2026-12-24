@@ -333,10 +333,36 @@
   function parseFootnoteLead(text) {
     const t = unescapeMdChars(String(text || "").trim());
     if (!t) return null;
+    // 1. HTML <sup>...</sup> or LaTeX $^{...}$ footnote lead (e.g. "<sup>1</sup> https://...", "<sup>1</sup>Frey...")
+    const supLead = t.match(/^(?:<sup>\s*([①-⑳]|\d{1,3}|[*＊∗\uf02a†‡])\s*<\/sup>|\$\^\{([①-⑳]|\d{1,3}|[*＊∗\uf02a†‡])\}\$)\s*([\s\S]+)$/i);
+    if (supLead) {
+      const tok = String(supLead[1] || supLead[2] || "").replace("\uf02a", "*").trim();
+      const rest = supLead[3].trim();
+      if (CIRCLED_DIGITS.includes(tok)) {
+        return { num: circledToNum(tok), label: tok, text: rest || t };
+      }
+      if (/^\d{1,3}$/.test(tok)) {
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 250) {
+          return { num: String(n), label: String(n), text: rest || t };
+        }
+      }
+      return { num: "*", label: "*", text: rest || t };
+    }
     if (CIRCLED_DIGITS.includes(t[0])) {
       return { num: circledToNum(t[0]), label: t[0], text: t.slice(1).trim() || t };
     }
-    const nm = t.match(/^(\d{1,3})(?:\s+|\.\s*)(?=[A-Za-z\u3400-\u9fff'“"(\[])([\s\S]+)$/);
+    // 2. Bracketed / parenthesized numeric lead: "[1] ...", "(1) ...", "1) ..."
+    const brk = t.match(/^(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})\))\s+([\s\S]+)$/);
+    if (brk) {
+      const n = parseInt(brk[1] || brk[2] || brk[3], 10);
+      const rest = brk[4].trim();
+      if (n >= 1 && n <= 250 && !/^(?:年|月|日|%|％|—|-)/.test(rest)) {
+        return { num: String(n), label: String(n), text: rest };
+      }
+    }
+    // 3. Plain numeric lead: "1 ...", "1. ..." (also allows URLs like https:// or www.)
+    const nm = t.match(/^(\d{1,3})(?:\s+|\.\s*)(?=[A-Za-z\u3400-\u9fff'“"(\[]|https?:\/\/|www\.)([\s\S]+)$/i);
     if (nm) {
       const n = parseInt(nm[1], 10);
       const rest = nm[2].trim();
@@ -344,7 +370,7 @@
         return { num: String(n), label: String(n), text: rest };
       }
     }
-    const sm = t.match(/^(?:\\?\*|＊|†)\s*([\s\S]+)$/);
+    const sm = t.match(/^(?:\\?\*|＊|∗|\uf02a|†|‡)\s*([\s\S]+)$/);
     if (sm) {
       return { num: "*", label: "*", text: sm[1].trim() || t };
     }
@@ -362,6 +388,24 @@
     const list = [];
     let lastFn = null;
 
+    const pushEntry = (id, page, lead) => {
+      const entry = {
+        id,
+        extraIds: [],
+        page: page || 1,
+        num: lead.num,
+        label: lead.label,
+        text: lead.text,
+      };
+      byId.set(id, entry);
+      if (entry.num) {
+        byPage.set(`${entry.page}:${entry.num}`, entry);
+        if (!byGlobal.has(entry.num)) byGlobal.set(entry.num, entry);
+      }
+      list.push(entry);
+      return entry;
+    };
+
     for (let i = 0; i < (blocks || []).length; i++) {
       const b = blocks[i];
       if (!b || (b.type !== "footnote" && b.type !== "quote")) {
@@ -370,6 +414,30 @@
       }
       const txt = String(b.text || "").trim();
       if (!txt) continue;
+
+      // Split merged multi-footnote block (e.g. "<sup>1</sup> url1\n<sup>2</sup> url2")
+      if (b.type === "footnote" && txt.includes("\n")) {
+        const lines = txt.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+        const parsedLeads = lines.map((l) => parseFootnoteLead(l));
+        const leadCount = parsedLeads.filter((p) => p && p.num).length;
+        if (leadCount >= 2) {
+          hiddenIds.add(b.id);
+          let idx = 0;
+          for (let li = 0; li < lines.length; li++) {
+            const pLead = parsedLeads[li];
+            if (pLead && pLead.num) {
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, pLead);
+              idx++;
+            } else if (lastFn) {
+              lastFn.text = `${lastFn.text} ${lines[li]}`.trim();
+            } else {
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, { num: "", label: "注", text: lines[li] });
+              idx++;
+            }
+          }
+          continue;
+        }
+      }
 
       // Continuation of previous footnote on the same page (e.g. broken across columns)
       if (lastFn && lastFn.page === b.page && /^[a-z]/.test(txt) && !parseFootnoteLead(txt)) {
@@ -398,22 +466,8 @@
         continue;
       }
 
-      const entry = {
-        id: b.id,
-        extraIds: [],
-        page: b.page || 1,
-        num: lead.num,
-        label: lead.label,
-        text: lead.text,
-      };
       hiddenIds.add(b.id);
-      byId.set(b.id, entry);
-      if (entry.num) {
-        byPage.set(`${entry.page}:${entry.num}`, entry);
-        if (!byGlobal.has(entry.num)) byGlobal.set(entry.num, entry);
-      }
-      list.push(entry);
-      lastFn = entry;
+      lastFn = pushEntry(b.id, b.page, lead);
     }
 
     return { byId, byPage, byGlobal, hiddenIds, list };
@@ -436,7 +490,8 @@
       btn.className = "cc-fn-ref";
       btn.dataset.fnId = entry.id;
       btn.textContent = label;
-      btn.title = entry.text.slice(0, 90) + (entry.text.length > 90 ? "…" : "");
+      const plainTip = String(entry.text || "").replace(/<[^>]+>/g, "");
+      btn.title = plainTip.slice(0, 90) + (plainTip.length > 90 ? "…" : "");
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -560,13 +615,13 @@
     body.textContent = "";
     const srcDiv = document.createElement("div");
     srcDiv.className = "zr-fn-pop-src";
-    srcDiv.textContent = entry.text;
+    srcDiv.innerHTML = MD ? MD.renderMarkdown(entry.text) : entry.text;
     body.appendChild(srcDiv);
     const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])].filter(Boolean);
     if (trParts.length && !shouldSkipTranslation(state.doc)) {
       const trDiv = document.createElement("div");
       trDiv.className = "zr-fn-pop-tr";
-      trDiv.textContent = trParts.join(" ");
+      trDiv.innerHTML = MD ? MD.renderMarkdown(trParts.join("\n\n")) : trParts.join(" ");
       body.appendChild(trDiv);
     }
 
@@ -918,24 +973,42 @@
     refEl.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function enhanceNumericRefsInEl(root, blockId, refMap) {
-    if (!root || !refMap || !refMap.byNum || refMap.byNum.size === 0) return;
-
-    const makeNumBtn = (label, refEntry, isSup = false) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "cc-author-ref cc-num-ref" + (isSup ? " cc-num-ref-inline-sup" : "");
-      btn.dataset.refId = refEntry.id;
-      btn.dataset.originId = blockId;
-      btn.textContent = label;
-      btn.title = `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
-      btn.addEventListener("click", (ev) => {
+  // Use inline <span role="button"> instead of <button> so Gecko allows wrapping mid-citation in justified text
+  function createInlineRefEl(className, label, refEntry, blockId, titleText) {
+    const el = document.createElement("span");
+    el.setAttribute("role", "button");
+    el.setAttribute("tabindex", "0");
+    el.className = className;
+    el.dataset.refId = refEntry.id;
+    el.dataset.originId = blockId;
+    el.textContent = label;
+    el.title = titleText;
+    el.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      jumpToReferenceBlock(refEntry.id, blockId);
+    });
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
         ev.stopPropagation();
         jumpToReferenceBlock(refEntry.id, blockId);
-      });
-      return btn;
-    };
+      }
+    });
+    return el;
+  }
+
+  function enhanceNumericRefsInEl(root, blockId, refMap) {
+    if (!root || !refMap || !refMap.byNum || refMap.byNum.size === 0) return;
+
+    const makeNumBtn = (label, refEntry, isSup = false) =>
+      createInlineRefEl(
+        "cc-author-ref cc-num-ref" + (isSup ? " cc-num-ref-inline-sup" : ""),
+        label,
+        refEntry,
+        blockId,
+        `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+      );
 
     const buildBracketFrag = (openB, inner, closeB, isSup) => {
       // Single numeric citation like [15] -> make the entire "[15]" one crisp button
@@ -1058,22 +1131,16 @@
 
     const parenRe = /([（(])([^（）()]{1,220})([）)])/g;
     const mkRefBtn = (label, refEntry) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : "");
-      btn.dataset.refId = refEntry.id;
-      btn.dataset.originId = blockId;
-      btn.textContent = label;
       const prefix = refEntry.approximate
         ? `原文标 ${refEntry.citedYear}，参考文献为 ${refEntry.yearBase}（疑为首发/刊期年份差）：`
         : "";
-      btn.title = `${prefix}${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        jumpToReferenceBlock(refEntry.id, blockId);
-      });
-      return btn;
+      return createInlineRefEl(
+        "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : ""),
+        label,
+        refEntry,
+        blockId,
+        `${prefix}${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+      );
     };
 
     const extractNarrativeAuthor = (beforeText) => {
@@ -1233,21 +1300,14 @@
           if (multiCm) {
             const aText = multiCm[1].trim();
             const yrs = multiCm[2].split(/(\s*[,，]\s*)/);
-            const mkBtn = (label, refEntry) => {
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : "");
-              btn.dataset.refId = refEntry.id;
-              btn.dataset.originId = blockId;
-              btn.textContent = label;
-              btn.title = `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
-              btn.addEventListener("click", (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                jumpToReferenceBlock(refEntry.id, blockId);
-              });
-              return btn;
-            };
+            const mkBtn = (label, refEntry) =>
+              createInlineRefEl(
+                "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : ""),
+                label,
+                refEntry,
+                blockId,
+                `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+              );
             let anyHit = false;
             const tempFrag = document.createDocumentFragment();
             if (leadWs) tempFrag.appendChild(document.createTextNode(leadWs));
@@ -1286,21 +1346,16 @@
 
           if (entry) {
             if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "cc-author-ref" + (entry.approximate ? " cc-author-ref-approx" : "");
-            btn.dataset.refId = entry.id;
-            btn.dataset.originId = blockId;
-            btn.textContent = trimmed;
             const prefix = entry.approximate
               ? `原文标 ${entry.citedYear}，参考文献为 ${entry.yearBase}（疑为首发/刊期年份差）：`
               : "";
-            btn.title = `${prefix}${entry.text.slice(0, 140)}${entry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`;
-            btn.addEventListener("click", (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              jumpToReferenceBlock(entry.id, blockId);
-            });
+            const btn = createInlineRefEl(
+              "cc-author-ref" + (entry.approximate ? " cc-author-ref-approx" : ""),
+              trimmed,
+              entry,
+              blockId,
+              `${prefix}${entry.text.slice(0, 140)}${entry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+            );
             segFrag.appendChild(btn);
             if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
             parenChanged = true;
@@ -1453,6 +1508,12 @@
 
       const srcCol = document.createElement("div");
       srcCol.className = "cc-col cc-col-src";
+      {
+        const sampleTxt = String(b.text || "");
+        const latinCnt = (sampleTxt.match(/[A-Za-z]/g) || []).length;
+        const cjkCnt = (sampleTxt.match(/[\u3400-\u9fff]/g) || []).length;
+        srcCol.lang = latinCnt > cjkCnt ? "en" : "zh-CN";
+      }
       srcCol.innerHTML = renderMdSafe(b.md || b.text);
       enhanceFootnotesInEl(srcCol, b.page, state.footnoteMap);
       if (b.type !== "reference") {
@@ -1499,7 +1560,7 @@
         badge.textContent = fn.label;
         const txt = document.createElement("div");
         txt.className = "cc-fn-text";
-        txt.textContent = fn.text;
+        txt.innerHTML = MD ? MD.renderMarkdown(fn.text) : fn.text;
         const pg = document.createElement("button");
         pg.type = "button";
         pg.className = "cc-page-ref";

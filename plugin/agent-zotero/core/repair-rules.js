@@ -91,6 +91,74 @@
     "~": "\u0303",
   };
 
+  const EN_FF_LIGATURE_RE =
+    /\b(?:efects?|efectiv\w*|diferen(?:t|tly|ce|ces|tial|tiate|tiated)|dificult(?:y|ies)?|ofic(?:e|es|ial|ials|ially|er|ers)|eforts?|eficienc(?:y|ies)|eficient(?:ly)?|afect(?:s|ed|ing)?|sufer(?:s|ed|ing|ings)?|ofers?|ofered|ofering|coeficients?|afiliat(?:e|ed|es|ion|ions)|suficient(?:ly)?|insuficient(?:ly)?|difus(?:e|ion|ed)|bufers?)\b/gi;
+
+  const EN_FF_REPLACE_MAP = {
+    efect: "effect",
+    efects: "effects",
+    efective: "effective",
+    efectively: "effectively",
+    efectiveness: "effectiveness",
+    diferent: "different",
+    diferently: "differently",
+    diference: "difference",
+    diferences: "differences",
+    diferential: "differential",
+    diferentiate: "differentiate",
+    diferentiated: "differentiated",
+    dificult: "difficult",
+    dificulty: "difficulty",
+    dificulties: "difficulties",
+    ofice: "office",
+    ofices: "offices",
+    oficial: "official",
+    oficials: "officials",
+    oficially: "officially",
+    oficer: "officer",
+    oficers: "officers",
+    efort: "effort",
+    eforts: "efforts",
+    eficiency: "efficiency",
+    eficiencies: "efficiencies",
+    eficient: "efficient",
+    eficiently: "efficiently",
+    afect: "affect",
+    afects: "affects",
+    afected: "affected",
+    afecting: "affecting",
+    sufer: "suffer",
+    sufered: "suffered",
+    sufering: "suffering",
+    suferings: "sufferings",
+    ofer: "offer",
+    ofers: "offers",
+    ofered: "offered",
+    ofering: "offering",
+    coeficient: "coefficient",
+    coeficients: "coefficients",
+    afiliate: "affiliate",
+    afiliated: "affiliated",
+    afiliates: "affiliates",
+    afiliation: "affiliation",
+    afiliations: "affiliations",
+    suficient: "sufficient",
+    suficiently: "sufficiently",
+    insuficient: "insufficient",
+    insuficiently: "insufficiently",
+    difuse: "diffuse",
+    difusion: "diffusion",
+    difused: "diffused",
+    bufer: "buffer",
+    bufers: "buffers",
+  };
+
+  function matchCase(orig, replacement) {
+    if (orig === orig.toUpperCase() && orig.length > 1) return replacement.toUpperCase();
+    if (orig[0] === orig[0].toUpperCase()) return replacement[0].toUpperCase() + replacement.slice(1);
+    return replacement;
+  }
+
   const TEXT_RULES = [
     {
       id: "R001_strip_publisher_sup_margin",
@@ -120,8 +188,12 @@
       title: "拆解误裹纯标点/引号/圈码的 <sub>/<sup> 伪标签",
       apply(s) {
         return s
-          .replace(/<sub>\s*([：:，,。.;；、（）()—–\-+×=！？?!])\s*<\/sub>/gi, "$1")
-          .replace(/<sup>\s*([“”‘’"'，,。.;；、（）()—–\-①②③④⑤⑥⑦⑧⑨⑩*＊∗\uf02a†‡])\s*<\/sup>/gi, "$1");
+          .replace(/<sub>\s*([：:，,。.;；、（）()—–\-+×=！？?!“”‘’"'①②③④⑤⑥⑦⑧⑨⑩*＊∗\uf02a†‡])\s*<\/sub>/gi, (_, ch) =>
+            ch === "\uf02a" ? "*" : ch,
+          )
+          .replace(/<sup>\s*([：:，,。.;；、（）()—–\-+×=！？?!“”‘’"'①②③④⑤⑥⑦⑧⑨⑩*＊∗\uf02a†‡])\s*<\/sup>/gi, (_, ch) =>
+            ch === "\uf02a" ? "*" : ch,
+          );
       },
     },
     {
@@ -190,6 +262,59 @@
         return s.replace(/(^|[\s(（])<su[bp]>([A-Za-z]{4,}[.,:;!?]?)<\/su[bp]>/gi, "$1$2");
       },
     },
+    {
+      id: "R010_normalize_nbsp_and_pua",
+      addedIn: "0.99.0",
+      category: "encoding",
+      title: "归一化不换行空格（\\u00a0）与常见私有区符号（\\uf02a / \\uf0b7 / \\uf02d）",
+      apply(s) {
+        return s
+          .replace(/\u00a0/g, " ")
+          .replace(/\uf02a/g, "*")
+          .replace(/\uf0b7/g, "•")
+          .replace(/\uf02d/g, "-");
+      },
+    },
+    {
+      id: "R011_decode_stray_html_entities",
+      addedIn: "0.99.0",
+      category: "markup",
+      title: "还原正文中残留的 HTML 实体（&quot; / &apos; / &#39; / &nbsp;）",
+      apply(s) {
+        if (/<table[\s>]/i.test(s)) return s;
+        return s
+          .replace(/&quot;/gi, '"')
+          .replace(/&apos;|&#39;/gi, "'")
+          .replace(/&nbsp;/gi, " ");
+      },
+    },
+    {
+      id: "R012_clean_cjk_punct_spacing",
+      addedIn: "0.99.0",
+      category: "spacing",
+      title: "清理括号内多余空格、中文标点前空格、英文缩写后全角句逗号及中文冒号空格",
+      apply(s) {
+        if (s.includes("$$") || s.includes("```")) return s;
+        return s
+          .replace(/\(\s+([^\s)])/g, "($1")
+          .replace(/([^\s(])\s+\)/g, "$1)")
+          .replace(/([^\s])\s+([，。；：、！？])/g, "$1$2")
+          .replace(/([A-Za-z])[．。]\s*[，,]/g, "$1., ")
+          .replace(/([\u3400-\u9fff]):\s+([\u3400-\u9fff])/g, "$1：$2");
+      },
+    },
+    {
+      id: "R013_fix_en_ff_ligature_drops",
+      addedIn: "0.99.0",
+      category: "encoding",
+      title: "修复英文 PDF 常见的 ff 连字丢失（如 efects → effects、diferent → different）",
+      apply(s) {
+        return s.replace(EN_FF_LIGATURE_RE, (m) => {
+          const rep = EN_FF_REPLACE_MAP[m.toLowerCase()];
+          return rep ? matchCase(m, rep) : m;
+        });
+      },
+    },
   ];
 
   const CORRUPTION_DETECTORS = [
@@ -209,9 +334,9 @@
     },
     {
       id: "D003_bogus_sub_sup_punct",
-      title: "检测到 >=8 处 <sub>/<sup> 误裹标点或引号",
+      title: "检测到 >=8 处 <sub>/<sup> 误裹标点、引号或星号",
       test(body) {
-        return (body.match(/<su[bp]>\s*[：:，,。.;；“”‘’"']\s*<\/su[bp]>/gi) || []).length >= 8;
+        return (body.match(/<su[bp]>\s*[：:，,。.;；“”‘’"'！？?!\uf02a]\s*<\/su[bp]>/gi) || []).length >= 8;
       },
     },
     {
@@ -236,6 +361,34 @@
       title: "检测到连续正文英文字母被 <sub>/<sup> 伪标签拆分",
       test(body) {
         return /(?:<su[bp]>[A-Za-z]{2,}<\/su[bp]>[^<]{0,6}){3,}/i.test(body);
+      },
+    },
+    {
+      id: "D007_cjk_interchar_space_spike",
+      title: "检测到中文正文异常字间空格激增（疑为顿号/句号/分号被字体层吞掉）",
+      test(body) {
+        const cjk = (body.match(/[\u3400-\u9fff]/g) || []).length;
+        if (cjk < 800) return false;
+        const cjkSp = (body.match(/[\u3400-\u9fff][ \t]+[\u3400-\u9fff]/g) || []).length;
+        return cjkSp >= 30 && cjkSp / cjk >= 0.006;
+      },
+    },
+    {
+      id: "D008_cjk_period_collapse",
+      title: "检测到中文句号密度异常崩塌（即使逗号尚存，句号/逗号比或句号密度过低）",
+      test(body) {
+        const cjk = (body.match(/[\u3400-\u9fff]/g) || []).length;
+        if (cjk < 1200) return false;
+        const periods = (body.match(/。/g) || []).length;
+        const commas = (body.match(/，/g) || []).length;
+        return periods / cjk < 0.008 || (commas >= 80 && periods / commas < 0.14);
+      },
+    },
+    {
+      id: "D009_en_ff_ligature_drop",
+      title: "检测到 >=5 处英文 ff 连字丢失（建议开启 OCR 重解析）",
+      test(body) {
+        return (body.match(EN_FF_LIGATURE_RE) || []).length >= 5;
       },
     },
   ];

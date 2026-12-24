@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <defs>
+    <clipPath id="clip-left">
+      <rect x="0" y="0" width="48" height="96"/>
+    </clipPath>
+    <clipPath id="clip-right">
+      <rect x="48" y="0" width="48" height="96"/>
+    </clipPath>
+  </defs>
+  <!-- Left half: Zotero-Agent (solid #cc2936 + white Z) -->
+  <g clip-path="url(#clip-left)">
+    <rect width="96" height="96" rx="21" fill="#cc2936"/>
+    <g fill="#ffffff">
+      <polygon points="22.6,31.2 73.4,31.2 73.4,40.8 22.6,40.8"/>
+      <polygon points="62.9,40.8 73.4,40.8 33.1,55.2 22.6,55.2"/>
+      <polygon points="22.6,55.2 73.4,55.2 73.4,64.8 22.6,64.8"/>
+    </g>
+  </g>
+  <!-- Right half: Agent-Zotero (white + #cc2936 border + A + node cluster) -->
+  <g clip-path="url(#clip-right)">
+    <rect x="3.25" y="3.25" width="89.5" height="89.5" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="6.5"/>
+    <g fill="#cc2936">
+      <polygon points="21.1,69.1 41.3,24.5 49.9,24.5 31.7,69.1"/>
+      <polygon points="41.3,24.5 49.9,24.5 70.1,69.1 59.5,69.1"/>
+      <polygon points="30.7,49.4 60.5,49.4 62.9,57.6 28.3,57.6"/>
+    </g>
+    <g>
+      <circle cx="67.7" cy="75.8" r="6.5" fill="#ffffff"/>
+      <circle cx="76.8" cy="68.6" r="6.5" fill="#ffffff"/>
+      <circle cx="76.0" cy="83.0" r="6.5" fill="#ffffff"/>
+      <path d="M67.7 75.8 L76.8 68.6 M67.7 75.8 L76.0 83.0" stroke="#cc2936" stroke-width="2.0" stroke-linecap="round"/>
+      <circle cx="67.7" cy="75.8" r="4.7" fill="#cc2936"/>
+      <circle cx="76.8" cy="68.6" r="4.7" fill="#cc2936"/>
+      <circle cx="76.0" cy="83.0" r="4.7" fill="#cc2936"/>
+    </g>
+  </g>
+</svg>

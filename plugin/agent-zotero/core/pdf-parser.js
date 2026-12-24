@@ -137,7 +137,7 @@
       if (
         MinerU &&
         typeof MinerU.isDocTextCorrupted === "function" &&
-        (cached.parserSchemaVersion || 0) < (MinerU.PARSER_SCHEMA_VERSION || 2) &&
+        cached.isOcr !== true &&
         MinerU.isDocTextCorrupted(cached)
       ) {
         return false;

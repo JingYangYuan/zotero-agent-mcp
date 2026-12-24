@@ -1050,6 +1050,7 @@ with zipfile.ZipFile(${JSON.stringify(xpiPath)}) as z:
     "clients-source.js",
     "icons/icon-48.png",
     "icons/icon-96.png",
+    "icons/addon-split.svg",
     "icons/prefs-32.png",
     "icons/prefs-64.png",
     "locale/zh-CN/agent-zotero.ftl",

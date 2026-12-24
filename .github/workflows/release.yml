@@ -58,8 +58,10 @@ jobs:
           bash tools/build.sh
           git diff --exit-code plugin/bridge-source.js plugin/skill-source.js plugin/clients-source.js plugin/agent-zotero/core/python-extractor-source.js plugin/agent-zotero/core/popup-css-source.js
 
-      - name: Run Agent-Zotero smoke tests against built XPI
-        run: node tools/test_agent_zotero.mjs
+      - name: Run Agent-Zotero smoke & corpus regression tests
+        run: |
+          node tools/test_agent_zotero.mjs
+          node tools/test_corpus_rules.mjs
 
       - name: Generate update.json and release notes
         run: |

@@ -22,7 +22,7 @@
   const MINERU_MAX_BYTES = 200 * 1024 * 1024;
   const MINERU_DEADLINE_MS = 600 * 1000;
   const MINERU_POLL_MS = 5 * 1000;
-  const PARSER_SCHEMA_VERSION = 2;
+  const PARSER_SCHEMA_VERSION = 3;
 
   function sanitizeMineruText(input) {
     if (RepairRules && typeof RepairRules.applyTextRules === "function") {
@@ -37,7 +37,7 @@
     for (const b of doc.blocks) {
       if (!b || b.type === "figure" || b.type === "code") continue;
       body += "\n" + String(b.text || "");
-      if (body.length > 35000) break;
+      if (body.length > 120000) break;
     }
     if (!body) return false;
     if (RepairRules && typeof RepairRules.detectCorruption === "function") {
@@ -1278,7 +1278,13 @@
         if (!b) continue;
         let rawTxt = String(b.text || "").trim();
         let rawMd = String(b.md || rawTxt).trim();
-        if (b.type !== "code" && b.type !== "figure") {
+        if (b.type === "figure") {
+          const cleanCap = sanitizeMineruText(rawTxt).replace(/\s+/g, " ").trim();
+          if (cleanCap !== rawTxt) {
+            rawTxt = cleanCap;
+            removedWatermarks++;
+          }
+        } else if (b.type !== "code") {
           const cleanT = sanitizeMineruText(rawTxt).replace(/\s+/g, " ").trim();
           const cleanM = sanitizeMineruText(rawMd).trim();
           if (cleanT !== rawTxt.replace(/\s+/g, " ").trim() || cleanM !== rawMd) {
@@ -1421,7 +1427,7 @@
     return Object.assign({}, doc, {
       blocks: finalBlocks,
       hasTables: finalBlocks.some((b) => b.type === "table"),
-      titleGuess: (finalBlocks.find((b) => b.type === "heading" && b.level === 1) || {}).text || doc.titleGuess || "",
+      titleGuess: ((finalBlocks.find((b) => b.type === "heading" && b.level === 1) || {}).text || doc.titleGuess || "").replace(/\\\*/g, "*"),
       cleanStats: {
         removedHeaders,
         mergedSplits,
@@ -1814,8 +1820,8 @@
         try {
           const cachedDoc = JSON.parse(await global.IOUtils.readUTF8(blocksCacheFile));
           if (cachedDoc && Array.isArray(cachedDoc.blocks) && cachedDoc.blocks.length) {
-            const schemaOk = (cachedDoc.parserSchemaVersion || 0) >= PARSER_SCHEMA_VERSION;
-            if (!schemaOk && isDocTextCorrupted(cachedDoc)) {
+            const needsOcrHeal = cachedDoc.isOcr !== true && isDocTextCorrupted(cachedDoc);
+            if (needsOcrHeal) {
               if (onStatus) onStatus("检测到旧缓存文字缺失/乱码，正在自动开启 OCR 重新解析…");
               useOcr = true;
             } else {

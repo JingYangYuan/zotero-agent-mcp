@@ -46,6 +46,17 @@
         }
       } catch (e) {}
     }
+    // One-time migration: turn on MinerU OCR by default for installs that had legacy mineruIsOcr=false
+    try {
+      const migrated = global.Zotero.Prefs.get(PREF_PREFIX + "mineruIsOcrMigratedV1", true);
+      if (!migrated) {
+        global.Zotero.Prefs.set(PREF_PREFIX + "mineruIsOcr", true, true);
+        try {
+          global.Zotero.Prefs.set("zotero-agent-mcp.mineruIsOcr", true);
+        } catch (e) {}
+        global.Zotero.Prefs.set(PREF_PREFIX + "mineruIsOcrMigratedV1", true, true);
+      }
+    } catch (e) {}
   }
 
   function resetAll() {

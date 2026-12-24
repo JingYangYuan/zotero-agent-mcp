@@ -920,6 +920,15 @@ html[data-theme="dark"] .cc-j-bool, html[data-theme="black"] .cc-j-bool { color:
   line-height: 1.6;
   color: var(--ink);
 }
+.zr-fn-pop-src,
+.zr-fn-pop-tr {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.zr-fn-pop-src p,
+.zr-fn-pop-tr p { margin: 0; }
+.zr-fn-pop-src p + p,
+.zr-fn-pop-tr p + p { margin-top: 4px; }
 .zr-fn-pop-tr {
   margin-top: 8px;
   padding-top: 8px;
@@ -961,7 +970,14 @@ html[data-theme="dark"] .cc-j-bool, html[data-theme="black"] .cc-j-bool { color:
   color: var(--brand);
   flex-shrink: 0;
 }
-.cc-fn-text { flex: 1; min-width: 0; }
+.cc-fn-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.cc-fn-text p { margin: 0; }
+.cc-fn-text p + p { margin-top: 4px; }
 
 /* Inline author-year reference jump links & return pill */
 .cc-author-ref {
@@ -971,10 +987,17 @@ html[data-theme="dark"] .cc-j-bool, html[data-theme="black"] .cc-j-bool { color:
   color: var(--accent);
   font: inherit;
   line-height: inherit;
-  padding: 0 1px;
+  padding: 0;
   border-radius: 3px;
   cursor: pointer;
   text-decoration: none;
+  white-space: normal;
+  overflow-wrap: break-word;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+html[data-align="justify"] .cc-author-ref {
+  hyphens: auto;
 }
 .cc-author-ref:hover {
   text-decoration: underline;
