@@ -1409,7 +1409,36 @@
     return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
 
-  function deriveSessionTitle(text, fallback = "新对话") {
+  function nextSessionTitle(sessions = []) {
+    const used = new Set();
+    for (const s of sessions || []) {
+      const m = /^对话\s+(\d+)$/.exec(String((s && s.title) || "").trim());
+      if (m) used.add(parseInt(m[1], 10));
+    }
+    let n = 1;
+    while (used.has(n)) n++;
+    return `对话 ${n}`;
+  }
+
+  function sanitizeSessionTitle(raw, fallback = "对话 1") {
+    const firstLine = String(raw || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) || "";
+    let s = firstLine
+      .replace(/^#+\s*/, "")
+      .replace(/^\d+\s*[.、:：\-\)]\s*/, "")
+      .replace(/[*_`~]/g, "")
+      .replace(/[。.!！?？:：;；,，]+$/g, "")
+      .replace(/^["'“”‘’「」『』《》【】\[\(（]+|["'“”‘’「」『』《》【】\]\)）]+$/g, "")
+      .replace(/[。.!！?？:：;；,，]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return fallback;
+    return s.length > 28 ? s.slice(0, 28) : s;
+  }
+
+  function deriveSessionTitle(text, fallback = "对话 1") {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
     if (!clean) return fallback;
     return clean.length > 12 ? clean.slice(0, 12) + "…" : clean;
@@ -1445,7 +1474,8 @@
       activeId: data.activeId,
       sessions: (data.sessions || []).slice(0, 12).map((s) => ({
         id: s.id,
-        title: s.title || "新对话",
+        title: s.title || "对话 1",
+        customTitle: Boolean(s.customTitle),
         messages: (s.messages || []).slice(-60),
         createdAt: s.createdAt || Date.now(),
         updatedAt: s.updatedAt || Date.now(),
@@ -1460,7 +1490,8 @@
   function buildSessionSummaries(itemKey, data) {
     return (data.sessions || []).map((s) => ({
       id: s.id,
-      title: s.title || "新对话",
+      title: s.title || "对话 1",
+      customTitle: Boolean(s.customTitle),
       streaming: state.activeRuns.has(`sb:${itemKey}:${s.id}`),
       msgCount: Array.isArray(s.messages) ? s.messages.length : 0,
     }));
@@ -1472,7 +1503,8 @@
     if (!sess) {
       sess = {
         id: makeSessionId(),
-        title: "新对话",
+        title: nextSessionTitle(data.sessions),
+        customTitle: false,
         messages: [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -1881,8 +1913,13 @@
 
     abortRun(runKey);
 
-    if (!messages.length || session.title === "新对话" || /^对话 \d+$/.test(session.title)) {
-      session.title = deriveSessionTitle(titleHint || question, session.title || "新对话");
+    if (
+      !session.customTitle &&
+      !isBuiltinPrompt &&
+      !isSummary &&
+      (!messages.length || session.title === "新对话" || /^对话 \d+$/.test(session.title))
+    ) {
+      session.title = deriveSessionTitle(question, session.title || "对话 1");
     }
     session.updatedAt = Date.now();
 
@@ -2206,7 +2243,8 @@
         const { data, session } = await getActiveSessionObj(k);
         abortRun(`sb:${k}:${session.id}`);
         session.messages = [];
-        session.title = "新对话";
+        session.title = "对话 1";
+        session.customTitle = false;
         session.updatedAt = Date.now();
         await saveSessions(k, data);
         pushAgentPanelUpdate(state.activeAgentItem, [], {
@@ -2223,7 +2261,8 @@
         const data = await loadSessions(k);
         const sess = {
           id: makeSessionId(),
-          title: "新对话",
+          title: nextSessionTitle(data.sessions),
+          customTitle: false,
           messages: [],
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -2263,7 +2302,8 @@
         abortRun(`sb:${k}:${sessionId}`);
         if (data.sessions.length <= 1) {
           data.sessions[0].messages = [];
-          data.sessions[0].title = "新对话";
+          data.sessions[0].title = "对话 1";
+          data.sessions[0].customTitle = false;
           data.activeId = data.sessions[0].id;
         } else {
           const idx = data.sessions.findIndex((s) => s.id === sessionId);
@@ -2281,6 +2321,88 @@
           sessions: buildSessionSummaries(k, data),
           activeSessionId: data.activeId,
         });
+      },
+      async renameSession(sessionId, newTitle) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) return { ok: false };
+        const clean = String(newTitle || "").replace(/\s+/g, " ").trim().slice(0, 40);
+        if (!clean) return { ok: false };
+        const k = item.key;
+        const data = await loadSessions(k);
+        const target = data.sessions.find((s) => s.id === (sessionId || data.activeId));
+        if (!target) return { ok: false };
+        target.title = clean;
+        target.customTitle = true;
+        target.updatedAt = Date.now();
+        await saveSessions(k, data);
+        pushAgentPanelUpdate(item, null, {
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+        return { ok: true, title: clean };
+      },
+      async autoNameSession(sessionId) {
+        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        if (!item) throw new Error("未选中任何文献");
+        const k = item.key;
+        const data = await loadSessions(k);
+        const target = data.sessions.find((s) => s.id === (sessionId || data.activeId));
+        if (!target) throw new Error("找不到对应对话页");
+        const msgs = (target.messages || []).filter((m) => m && !m.error && (String(m.text || "").trim() || String(m.quote || "").trim()));
+        if (!msgs.length) throw new Error("当前对话暂无内容，请先提问后再由 Agent 命名");
+        const picked = msgs.length <= 6 ? msgs : msgs.slice(0, 2).concat(msgs.slice(-4));
+        const transcript = picked
+          .map((m) => {
+            const role = m.role === "user" ? "User" : "Assistant";
+            const q = m.quote ? ` [Quote: ${String(m.quote).replace(/\s+/g, " ").trim().slice(0, 160)}]` : "";
+            const txt = String(m.displayLabel || m.text || "").replace(/\s+/g, " ").trim().slice(0, 320);
+            return `${role}${q}: ${txt}`;
+          })
+          .join("\n");
+        const prefs = Prefs.getAll();
+        const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
+        const langKey =
+          typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(promptLang) : "zh";
+        const isTrad =
+          langKey === "zh" &&
+          typeof Constants.isTargetTraditionalChinese === "function" &&
+          Constants.isTargetTraditionalChinese(promptLang);
+        const sys =
+          langKey === "zh"
+            ? isTrad
+              ? "你是對話標題擬定助手。只輸出一個簡短繁體中文標題，不要引號、書名號、序號、句末標點或任何解釋。"
+              : "你是对话标题拟定助手。只输出一个简短中文标题，不要引号、书名号、序号、句末标点或任何解释。"
+            : langKey === "ja"
+            ? "あなたは会話タイトル作成アシスタントです。簡潔な日本語タイトルのみを出力し、引用符・番号・句点・説明は一切含めないでください。"
+            : `You generate short chat tab titles. Output ONLY a concise 2-6 word title in ${promptLang} with no quotes, numbering, trailing punctuation, or explanation.`;
+        const prompt = `Paper: ${getItemTitle(item)}\n\nConversation:\n${transcript}\n\n${
+          langKey === "zh"
+            ? isTrad
+              ? "請為這段對話擬定一個 4–12 字的簡短標題，只輸出標題本身。"
+              : "请为这段对话拟定一个 4–12 字的简短标题，只输出标题本身。"
+            : langKey === "ja"
+            ? "この会話に 4〜14 文字の簡潔なタイトルを付けてください。タイトルのみ出力してください。"
+            : `Generate a concise 2-6 word title in ${promptLang} for this conversation. Output ONLY the title.`
+        }`;
+        const activeBackend = prefs.cliBackend || "claude";
+        const res = await Runner.run({
+          prompt,
+          systemPrompt: sys,
+          prefs,
+          modelOverride: getEffectiveModel(prefs, activeBackend),
+          thinkingOverride: "",
+          enableMcp: false,
+        });
+        const cleanTitle = sanitizeSessionTitle(res && res.text, target.title || "对话 1");
+        target.title = cleanTitle;
+        target.customTitle = true;
+        target.updatedAt = Date.now();
+        await saveSessions(k, data);
+        pushAgentPanelUpdate(item, null, {
+          sessions: buildSessionSummaries(k, data),
+          activeSessionId: data.activeId,
+        });
+        return { ok: true, title: cleanTitle };
       },
       async listModels(backend) {
         const prefs = Prefs.getAll();

@@ -26,6 +26,8 @@
     modelFetchSeq: 0,
     thinkingOptions: [""],
     customTemplate: "",
+    renameTargetId: "",
+    renamingByAi: false,
   };
 
   const THINKING_LABELS = {
@@ -547,6 +549,33 @@
     }
   }
 
+  function openRenameModal(session) {
+    const modal = $("az-rename-modal");
+    const inp = $("az-rename-input");
+    const aiBtn = $("az-rename-ai");
+    if (!modal || !inp || !session) return;
+    state.renameTargetId = session.id;
+    inp.value = session.title || "";
+    if (aiBtn) {
+      aiBtn.disabled = state.renamingByAi || (session.msgCount || 0) === 0;
+      aiBtn.textContent = state.renamingByAi ? "命名中…" : "Agent 命名";
+      aiBtn.title = (session.msgCount || 0) === 0
+        ? "当前对话暂无内容，先提问后再由 Agent 命名"
+        : "由当前 Agent 根据对话内容拟定标题";
+    }
+    modal.hidden = false;
+    setTimeout(() => {
+      inp.focus();
+      inp.select();
+    }, 20);
+  }
+
+  function closeRenameModal() {
+    const modal = $("az-rename-modal");
+    if (modal) modal.hidden = true;
+    state.renameTargetId = "";
+  }
+
   function renderTabs() {
     const bar = $("az-tabs");
     if (!bar) return;
@@ -555,9 +584,18 @@
     for (const s of list) {
       const tab = document.createElement("div");
       tab.className = "az-tab" + (s.id === state.activeSessionId ? " active" : "");
-      tab.title = s.title || "新对话";
+      tab.title = `${s.title || "对话 1"}（双击或点 ✎ 重命名）`;
       tab.addEventListener("click", () => {
         if (s.id !== state.activeSessionId) state.bridge?.switchSession?.(s.id);
+      });
+      tab.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        openRenameModal(s);
+      });
+      tab.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openRenameModal(s);
       });
       if (s.streaming) {
         const dot = document.createElement("span");
@@ -566,8 +604,18 @@
       }
       const lbl = document.createElement("span");
       lbl.className = "az-tab-label";
-      lbl.textContent = s.title || "新对话";
+      lbl.textContent = s.title || "对话 1";
       tab.appendChild(lbl);
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "az-tab-edit";
+      editBtn.textContent = "✎";
+      editBtn.title = "重命名 / Agent 命名";
+      editBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openRenameModal(s);
+      });
+      tab.appendChild(editBtn);
       if (list.length > 1) {
         const x = document.createElement("button");
         x.type = "button";
@@ -961,6 +1009,58 @@
         $("az-model-save")?.click();
       } else if (ev.key === "Escape") {
         $("az-model-cancel")?.click();
+      }
+    });
+    $("az-rename-cancel")?.addEventListener("click", () => closeRenameModal());
+    $("az-rename-modal")?.addEventListener("click", (ev) => {
+      if (ev.target === $("az-rename-modal")) closeRenameModal();
+    });
+    $("az-rename-save")?.addEventListener("click", async () => {
+      const inp = $("az-rename-input");
+      const val = inp ? inp.value.trim() : "";
+      const targetId = state.renameTargetId;
+      if (!val || !targetId) {
+        closeRenameModal();
+        return;
+      }
+      await state.bridge?.renameSession?.(targetId, val);
+      closeRenameModal();
+      toast("已重命名");
+    });
+    $("az-rename-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        $("az-rename-save")?.click();
+      } else if (ev.key === "Escape") {
+        closeRenameModal();
+      }
+    });
+    $("az-rename-ai")?.addEventListener("click", async () => {
+      const targetId = state.renameTargetId;
+      const aiBtn = $("az-rename-ai");
+      const saveBtn = $("az-rename-save");
+      if (!targetId || state.renamingByAi) return;
+      state.renamingByAi = true;
+      if (aiBtn) {
+        aiBtn.disabled = true;
+        aiBtn.textContent = "命名中…";
+      }
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await state.bridge?.autoNameSession?.(targetId);
+        if (res && res.title) {
+          closeRenameModal();
+          toast(`已由 Agent 命名：${res.title}`);
+        }
+      } catch (e) {
+        toast(`Agent 命名失败：${e && e.message ? e.message : e}`);
+      } finally {
+        state.renamingByAi = false;
+        if (aiBtn) {
+          aiBtn.disabled = false;
+          aiBtn.textContent = "Agent 命名";
+        }
+        if (saveBtn) saveBtn.disabled = false;
       }
     });
     $("az-thinking")?.addEventListener("change", (ev) => {

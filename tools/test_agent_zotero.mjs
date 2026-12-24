@@ -1914,4 +1914,48 @@ await test("Switching CLI backend isolates per-backend model and thinking withou
   );
 });
 
+await test("Chat tab renaming supports manual & Agent naming and ignores built-in button labels", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+
+  assert.ok(
+    companionJs.includes("!session.customTitle &&") &&
+      companionJs.includes("!isBuiltinPrompt &&") &&
+      companionJs.includes("!isSummary &&") &&
+      companionJs.includes("deriveSessionTitle(question,") &&
+      !companionJs.includes("deriveSessionTitle(titleHint || question"),
+    "askInSidebar must not name chat tabs after clicked built-in buttons or overwrite custom titles",
+  );
+  assert.ok(
+    companionJs.includes("async renameSession(sessionId, newTitle)") &&
+      companionJs.includes("async autoNameSession(sessionId)") &&
+      companionJs.includes("customTitle: Boolean(s.customTitle)"),
+    "companion.js must expose renameSession/autoNameSession and persist customTitle",
+  );
+  assert.ok(
+    agentHtml.includes('id="az-rename-modal"') &&
+      agentHtml.includes('id="az-rename-ai"') &&
+      agentJs.includes("state.bridge?.renameSession?.(") &&
+      agentJs.includes("state.bridge?.autoNameSession?.(") &&
+      agentJs.includes('"dblclick"') &&
+      agentJs.includes('"contextmenu"') &&
+      agentJs.includes('"az-tab-edit"'),
+    "agent UI must support manual rename and Agent naming via edit icon, double-click, and context menu",
+  );
+
+  // Unit-test nextSessionTitle & sanitizeSessionTitle extracted from companion.js
+  const start = companionJs.indexOf("  function nextSessionTitle(");
+  const end = companionJs.indexOf("\n  function deriveSessionTitle(", start);
+  assert.ok(start > 0 && end > start, "could not slice session title helpers");
+  const helperFn = new Function(
+    `${companionJs.slice(start, end)}\nreturn { nextSessionTitle, sanitizeSessionTitle };`,
+  );
+  const { nextSessionTitle, sanitizeSessionTitle } = helperFn();
+  assert.equal(nextSessionTitle([{ title: "对话 1" }, { title: "对话 3" }]), "对话 2");
+  assert.equal(sanitizeSessionTitle('## 1. 「社会困境的定义与演化」。\n更多说明'), "社会困境的定义与演化");
+  assert.equal(sanitizeSessionTitle('**Reciprocity and Evolution**'), "Reciprocity and Evolution");
+  assert.equal(sanitizeSessionTitle(""), "对话 1");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

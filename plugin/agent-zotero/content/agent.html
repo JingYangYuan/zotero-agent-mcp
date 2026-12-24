@@ -81,6 +81,20 @@
     </div>
   </div>
 
+  <div id="az-rename-modal" class="az-modal-bg" hidden>
+    <div class="az-modal">
+      <div class="az-modal-title">重命名对话</div>
+      <input id="az-rename-input" type="text" class="az-modal-input" maxlength="40" placeholder="输入对话标题…" />
+      <div class="az-modal-btns az-modal-btns-split">
+        <button id="az-rename-ai" type="button" class="az-btn-sm az-btn-ai" title="由当前 Agent 根据对话内容拟定标题">Agent 命名</button>
+        <div class="az-modal-btns-right">
+          <button id="az-rename-cancel" type="button" class="az-btn-sm">取消</button>
+          <button id="az-rename-save" type="button" class="az-btn-sm az-btn-primary">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="az-toast" class="az-toast" hidden></div>
   <script src="agent.js?v=0.99.0"></script>
 </body>
