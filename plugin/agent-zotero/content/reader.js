@@ -102,7 +102,7 @@
       clearTimeout(state.modeAnimTimer);
       state.modeAnimTimer = null;
     }
-    document.querySelectorAll(".cc-col[data-flip-active]").forEach((el) => {
+    document.querySelectorAll(".cc-col[data-flip-active], .zr-ol-src[data-flip-active], .zr-ol-tr[data-flip-active]").forEach((el) => {
       el.style.transition = "";
       el.style.transform = "";
       el.style.opacity = "";
@@ -162,6 +162,16 @@
       }
     }
 
+    const outlinePane = $("outline-pane");
+    const outlineEls =
+      outlinePane && !outlinePane.classList.contains("collapsed")
+        ? Array.from(outlinePane.querySelectorAll(".zr-ol-src, .zr-ol-tr"))
+        : [];
+    for (const el of outlineEls) {
+      const er = el.getBoundingClientRect();
+      if (er.width > 0 && er.height > 0) firstRects.set(el, er);
+    }
+
     // Switch layout class (LAST state)
     document.body.className = `mode-${valid}`;
     document.querySelectorAll(".zr-seg button[data-mode]").forEach((b) => {
@@ -212,6 +222,32 @@
         }
         animated.push(col);
       });
+    }
+
+    for (const el of outlineEls) {
+      const last = el.getBoundingClientRect();
+      if (last.width <= 0 || last.height <= 0) continue;
+      const first = firstRects.get(el);
+      const isSrc = el.classList.contains("zr-ol-src");
+      el.dataset.flipActive = "1";
+      el.style.transition = "none";
+      if (first) {
+        const dx = clampDelta(first.left - last.left, 240);
+        const dy = clampDelta(first.top - last.top, 240);
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+          delete el.dataset.flipActive;
+          el.style.transition = "";
+          continue;
+        }
+        el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        el.style.willChange = "transform";
+      } else {
+        const ex = valid === "side-by-side" ? (isSrc ? -12 : 12) : prevMode === "source" && valid === "target" ? 12 : -12;
+        el.style.opacity = "0";
+        el.style.transform = `translate3d(${ex}px, 0, 0)`;
+        el.style.willChange = "transform, opacity";
+      }
+      animated.push(el);
     }
 
     if (!animated.length) return;
@@ -449,6 +485,40 @@
     }
   }
 
+  function cleanOutlineHeading(raw) {
+    return String(raw || "")
+      .replace(/^#+\s*/, "")
+      .replace(/\\([*_&#%$~[\]+])/g, "$1")
+      .replace(/\*{1,2}/g, "")
+      .replace(/[*＊]+\s*$/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function updateOutlineItemTranslation(blockId) {
+    const btn = document.querySelector(`#outline-list .cc-outline-item[data-block-id="${blockId}"]`);
+    if (!btn) return;
+    const h = (state.doc?.blocks || []).find((b) => b && b.id === blockId);
+    const srcTitle = cleanOutlineHeading(h ? h.text : btn.querySelector(".zr-ol-src")?.textContent || "");
+    const rawTr = !shouldSkipTranslation(state.doc) ? state.translations[blockId] : "";
+    const trTitle = rawTr ? cleanOutlineHeading(rawTr) : "";
+    const showTr = Boolean(trTitle && trTitle !== srcTitle);
+    btn.classList.toggle("has-tr", showTr);
+    let trEl = btn.querySelector(".zr-ol-tr");
+    if (showTr) {
+      if (!trEl) {
+        trEl = document.createElement("span");
+        trEl.className = "zr-ol-tr";
+        btn.appendChild(trEl);
+      }
+      trEl.textContent = trTitle;
+    } else if (trEl) {
+      trEl.remove();
+    }
+    const pg = h ? h.page : "";
+    btn.title = showTr ? `${srcTitle}\n${trTitle}${pg ? ` (p.${pg})` : ""}` : `${srcTitle}${pg ? ` (p.${pg})` : ""}`;
+  }
+
   function renderOutline() {
     const nav = $("outline-list");
     nav.textContent = "";
@@ -461,16 +531,31 @@
       nav.appendChild(p);
       return;
     }
+    const skipDoc = shouldSkipTranslation(state.doc);
     for (const h of headings) {
-      const cleanTitle = String(h.text || "")
-        .replace(/\\([*_&#%$~[\]+])/g, "$1")
-        .replace(/[*＊]+\s*$/, "")
-        .trim();
+      const srcTitle = cleanOutlineHeading(h.text);
+      const rawTr = !skipDoc ? state.translations[h.id] : "";
+      const trTitle = rawTr ? cleanOutlineHeading(rawTr) : "";
+      const showTr = Boolean(trTitle && trTitle !== srcTitle);
+
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `cc-outline-item cc-outline-lvl-${h.level || 2}`;
-      btn.textContent = cleanTitle;
-      btn.title = `${cleanTitle} (p.${h.page})`;
+      btn.dataset.blockId = h.id;
+      btn.className = `cc-outline-item cc-outline-lvl-${h.level || 2}` + (showTr ? " has-tr" : "");
+
+      const srcSpan = document.createElement("span");
+      srcSpan.className = "zr-ol-src";
+      srcSpan.textContent = srcTitle;
+      btn.appendChild(srcSpan);
+
+      if (showTr) {
+        const trSpan = document.createElement("span");
+        trSpan.className = "zr-ol-tr";
+        trSpan.textContent = trTitle;
+        btn.appendChild(trSpan);
+      }
+
+      btn.title = showTr ? `${srcTitle}\n${trTitle} (p.${h.page})` : `${srcTitle} (p.${h.page})`;
       btn.addEventListener("click", () => {
         const el = document.getElementById(`blk-${h.id}`);
         if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1726,6 +1811,7 @@
 
   function updateBlockTranslation(blockId) {
     updateFootnoteRowTranslation(blockId);
+    updateOutlineItemTranslation(blockId);
     const card = document.getElementById(`blk-${blockId}`);
     if (!card) return;
     const dst = card.querySelector(".cc-col-dst");
@@ -2543,6 +2629,7 @@
       $("btn-stop-translate").hidden = true;
       $("progress-wrap").hidden = true;
       $("progress-text").textContent = "";
+      renderOutline();
       updateMetaBar();
       return;
     }

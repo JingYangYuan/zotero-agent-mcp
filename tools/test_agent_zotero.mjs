@@ -1629,6 +1629,26 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
   assert.ok(!readerCss.includes("transition: max-width 0.12s ease;"), "zr-page max-width transition must not fight FLIP");
   assert.ok(readerCss.includes(".zr-seg-thumb") && readerJs.includes("syncSegThumb("));
   assert.ok(readerJs.includes("translate3d(") && readerJs.includes("cubic-bezier(0.22, 1, 0.36, 1)"));
+
+  // 6. 4-mode synchronized outline & unified smooth expand/collapse animations
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(readerJs.includes("updateOutlineItemTranslation(") && readerJs.includes("zr-ol-tr"));
+  assert.ok(
+    readerCss.includes("body.mode-side-by-side .cc-outline-item.has-tr") &&
+      readerCss.includes("body.mode-source .zr-ol-tr") &&
+      readerCss.includes("body.mode-target .cc-outline-item.has-tr .zr-ol-src"),
+    "outline must adapt to all 4 reading modes",
+  );
+  assert.ok(
+    !readerCss.includes(".zr-outline.collapsed { display: none; }") &&
+      readerCss.includes("transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "outline drawer must use smooth 420ms glide instead of instant display:none",
+  );
+  assert.ok(
+    companionJs.includes("azClosing") &&
+      companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "companion sidebar must use smooth 420ms glide with reversal guard",
+  );
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);
