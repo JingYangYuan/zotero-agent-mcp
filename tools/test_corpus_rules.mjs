@@ -292,6 +292,19 @@ if (cacheRoot) {
         assert.equal(refs.length, 38, `JC6BXMFA should have exactly 38 clean references, got ${refs.length}`);
         assert.ok(refs[0].text.startsWith("Aveni, Adrian."), "JC6BXMFA first ref should be Aveni");
         assert.ok(refs[refs.length - 1].text.startsWith("White, Harrison."), "JC6BXMFA last ref should be White");
+        const jcFns = (cleaned.blocks || []).filter((b) => b && b.type === "footnote");
+        assert.equal(jcFns.length, 11, `JC6BXMFA should have 11 footnotes after promotion, got ${jcFns.length}`);
+        assert.equal(cleaned.blocks.find((b) => b.id === "b0083")?.type, "footnote", "JC6BXMFA b0083 (footnote 9) must be promoted to footnote");
+        assert.equal(cleaned.blocks.find((b) => b.id === "b0098")?.type, "footnote", "JC6BXMFA b0098 (footnote 11) must be promoted to footnote");
+        const fnMapScope = {};
+        vm.runInContext(
+          readerJs.slice(readerJs.indexOf("  const CIRCLED_DIGITS ="), readerJs.indexOf("  function createFnButton(")) +
+            "\nthis.buildFootnoteMap = buildFootnoteMap;",
+          vm.createContext(fnMapScope),
+        );
+        const fnMap = fnMapScope.buildFootnoteMap(cleaned.blocks);
+        assert.ok(fnMap.byGlobal.get("9") && fnMap.hiddenIds.has("b0083"), "footnote 9 must be indexed and hidden from body stream");
+        assert.ok(fnMap.byGlobal.get("11") && fnMap.hiddenIds.has("b0098"), "footnote 11 must be indexed and hidden from body stream");
       }
       if (key === "T4PD6SSL") {
         assert.ok(!refs.some((r) => r.text.trim() === "Journal of Economic Perspectives"), "T4PD6SSL running header should be removed");

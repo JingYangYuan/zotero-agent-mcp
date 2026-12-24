@@ -408,7 +408,13 @@
 
     for (let i = 0; i < (blocks || []).length; i++) {
       const b = blocks[i];
-      if (!b || (b.type !== "footnote" && b.type !== "quote")) {
+      const isExplicitSupPara =
+        b &&
+        b.type === "paragraph" &&
+        /^(?:\$\^\s*\{?\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$|<sup[^>]*>\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>)\s*\S/i.test(
+          String(b.text || "").trim(),
+        );
+      if (!b || (b.type !== "footnote" && b.type !== "quote" && !isExplicitSupPara)) {
         lastFn = null;
         continue;
       }
@@ -448,6 +454,10 @@
       }
 
       let lead = parseFootnoteLead(txt);
+      if (isExplicitSupPara && (!lead || !lead.num || /^[=<>+\-×÷\d]/.test(lead.text))) {
+        lastFn = null;
+        continue;
+      }
       // Handle MinerU page_footnote whose leading ① was dropped when next block on same page is ②
       if (!lead && b.type === "quote") {
         const next = blocks[i + 1];
@@ -617,7 +627,13 @@
     srcDiv.className = "zr-fn-pop-src";
     srcDiv.innerHTML = renderMdSafe(entry.text);
     body.appendChild(srcDiv);
-    const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])].filter(Boolean);
+    const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])]
+      .filter(Boolean)
+      .map((part) => {
+        const pLead = parseFootnoteLead(String(part).trim());
+        if (pLead && pLead.num && entry.num && pLead.num === entry.num) return pLead.text;
+        return part;
+      });
     if (trParts.length && !shouldSkipTranslation(state.doc)) {
       const trDiv = document.createElement("div");
       trDiv.className = "zr-fn-pop-tr";

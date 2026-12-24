@@ -468,6 +468,23 @@
     return /(?:18|19|20)\d{2}[a-z]?/.test(String(text || ""));
   }
 
+  function isExplicitSuperscriptFootnoteLine(text) {
+    const t = String(text || "").trim();
+    if (!t) return false;
+    const m =
+      t.match(/^\$\^\s*\{?\s*(\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$\s*([\s\S]+)$/) ||
+      t.match(/^<sup[^>]*>\s*(\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>\s*([\s\S]+)$/i);
+    if (!m) return false;
+    const tok = m[1];
+    const rest = m[2].trim();
+    if (!rest || /^[=<>+\-×÷\d]/.test(rest)) return false;
+    if (/^\d+$/.test(tok)) {
+      const n = parseInt(tok, 10);
+      if (n < 1 || n > 250) return false;
+    }
+    return true;
+  }
+
   function stripTitleFootnoteMarker(raw) {
     return String(raw || "")
       .replace(/(?:\$\^\{[^}]*\}\$|<sup>[^<]*<\/sup>|\\\*|[*†‡]|\[\d{1,2}\])+\s*$/gi, "")
@@ -1366,6 +1383,11 @@
           }
           if (inRefSec) refCountInSec++;
         }
+        if (!inRefSec && b.type === "paragraph" && isExplicitSuperscriptFootnoteLine(rawTxt)) {
+          fixedRefTypes++;
+          expanded.push(Object.assign({}, b, { type: "footnote", text: rawTxt, md: rawMd }));
+          continue;
+        }
         if (inRefSec && b.type !== "figure" && b.type !== "table") {
           const origLinesSrc = String(b.text || "").replace(CNKI_WATERMARK_RE, "").trim();
           const lines = origLinesSrc
@@ -1662,10 +1684,15 @@
             refCountInSec = 0;
           }
           if (inReferences) refCountInSec++;
+          const blockType = inReferences
+            ? "reference"
+            : isExplicitSuperscriptFootnoteLine(txt)
+            ? "footnote"
+            : "paragraph";
           blocks.push({
             id: `b${String(blocks.length + 1).padStart(4, "0")}`,
             page,
-            type: inReferences ? "reference" : "paragraph",
+            type: blockType,
             section: curSection,
             text: txt,
             md: txt,
