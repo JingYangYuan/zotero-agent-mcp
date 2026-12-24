@@ -158,6 +158,20 @@ test("reader.js/reader.css fix justified inline citation wrapping and footnote <
   assert.ok(!/body\.mode-target\s+\.cc-col-src\s*\{/.test(readerCss), "reader.css must not unconditionally hide .cc-col-src in mode-target");
   const exporterJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/exporter.js"), "utf8");
   assert.ok(exporterJs.includes("blk-src-only"), "exporter.js must mark src-only blocks so mode-target preserves references/figures/code");
+  assert.ok(readerJs.includes('renderMarkdown(text || "", { citeMode: "none" })'), "reader.js renderMdSafe must disable AI cite-link rewriting");
+  assert.ok(
+    (exporterJs.match(/const render = \(s\) => md\.renderMarkdown\(s, \{ citeMode: "none" \}\);/g) || []).length === 2,
+    "exporter.js buildBilingualHTML and buildBilingualNoteHTML must pass citeMode: 'none'",
+  );
+
+  // Verify markdown.js preserves paper page citations under citeMode: "none" while keeping AI cite links under "sup"
+  const MD = ctx.CLICompanionMarkdown;
+  const berkTr = "感知收益（p. 364）——来解释结果。“（p. 368）”。（p. 372）。详见 (pp. 415–22)。";
+  const bodyHtml = MD.renderMarkdown(berkTr, { citeMode: "none" });
+  assert.ok(bodyHtml.includes("（p. 364）") && bodyHtml.includes("（p. 368）") && bodyHtml.includes("（p. 372）") && bodyHtml.includes("(pp. 415–22)"), "citeMode: 'none' must keep journal page citations verbatim");
+  assert.ok(!bodyHtml.includes("az-cite-sup") && !bodyHtml.includes("az-cite-ref") && !bodyHtml.includes("[1]"), "citeMode: 'none' must never emit [1] hyperlinks");
+  const aiHtml = MD.renderMarkdown("核心结论[b0003]", { citeMode: "sup", citeIndex: MD.buildCiteIndex({ blocks: [{ id: "b0003", page: 1, type: "paragraph", text: "Test" }] }) });
+  assert.ok(aiHtml.includes("az-cite-ref") && aiHtml.includes(">[1]</a>"), "citeMode: 'sup' must still link [b0003] as [1] for AI chat/summary");
   assert.ok(readerCss.includes("overflow-wrap: anywhere"), "footnotes must wrap long URLs cleanly");
 
   // Extract parseFootnoteLead & buildFootnoteMap directly from reader.js and test real cases

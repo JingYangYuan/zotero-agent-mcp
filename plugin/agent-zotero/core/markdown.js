@@ -483,7 +483,7 @@
   function createCitationState(options = {}) {
     return {
       citeIndex: options.citeIndex || null,
-      citeMode: options.citeMode === "page" ? "page" : "sup",
+      citeMode: options.citeMode === "none" ? "none" : options.citeMode === "page" ? "page" : "sup",
       map: new Map(),
       list: [],
     };
@@ -645,6 +645,7 @@
   }
 
   function applyCitations(s, state, asText = false) {
+    if (!state || state.citeMode === "none") return s;
     if (state.citeMode === "page") {
       return s.replace(/\[p\.?\s*(\d+)\]/gi, (_, p) => {
         const pageNum = parseInt(p, 10);

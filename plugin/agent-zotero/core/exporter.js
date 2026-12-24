@@ -77,7 +77,7 @@
   function buildBilingualHTML(item, doc, translations = {}, glossary = []) {
     const title = getItemTitle(item);
     const esc = md.escapeHtml;
-    const render = md.renderMarkdown;
+    const render = (s) => md.renderMarkdown(s, { citeMode: "none" });
 
     const glossaryHtml =
       Array.isArray(glossary) && glossary.length > 0
@@ -258,7 +258,7 @@
   function buildBilingualNoteHTML(item, doc, translations = {}, glossary = []) {
     const title = getItemTitle(item);
     const esc = md.escapeHtml;
-    const render = md.renderMarkdown;
+    const render = (s) => md.renderMarkdown(s, { citeMode: "none" });
     const blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
     const trMap = translations && typeof translations === "object" ? translations : {};
     const trCount = blocks.filter((b) => b && trMap[b.id] && String(trMap[b.id]).trim()).length;

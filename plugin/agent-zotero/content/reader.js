@@ -62,7 +62,7 @@
 
   function renderMdSafe(text) {
     if (state.md && typeof state.md.renderMarkdown === "function") {
-      return state.md.renderMarkdown(text || "");
+      return state.md.renderMarkdown(text || "", { citeMode: "none" });
     }
     return String(text || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
