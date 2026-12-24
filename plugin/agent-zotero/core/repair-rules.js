@@ -16,9 +16,28 @@
   const CNKI_WATERMARK_RE =
     /(?:\(C\)|©)\s*199\d[-–—. ]*202\d\s*China Academic Journal Electronic Publishing House[\s\S]*$/i;
 
+  const PUBLISHER_DOWNLOAD_WATERMARK_RE =
+    /(?:This\s+content\s+downloaded\s+from\s+\S+\s+on\b|All\s+use\s+subject\s+to\s+[^\n]{0,100}Terms\s+and\s+Conditions\b|Downloaded\s+from\s+https?:\/\/\S+\s+by\b|Downloaded\s+by\s+\[?[^\n]{2,80}\]?\s+at\s+\d{1,2}:\d{2}\b|Wiley\s+Online\s+Library\s+on\s+\[)/i;
+
+  const CNKI_PAGE_JUMP_RE =
+    /^[（(【\[〔]?\s*(?:下转|上接|转第|接第)\s*第?\s*\d{1,4}\s*页\s*[）)】\]〕]?$/;
+
+  function isNoiseFurnitureLine(raw) {
+    const t = String(raw || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!t) return false;
+    if (CNKI_PAGE_JUMP_RE.test(t)) return true;
+    if (t.length < 360 && (CNKI_WATERMARK_RE.test(t) || PUBLISHER_DOWNLOAD_WATERMARK_RE.test(t))) {
+      return true;
+    }
+    return false;
+  }
+
   const REF_SUBHEADING_RE = /^(?:中文文献|英文文献|外文文献|中文|英文|chinese|english|chinese\s+references|english\s+references)\s*[:：]?$/i;
   const REF_TAIL_STOP_RE =
-    /^(?:appendix|附录|acknowledg(?:e)?ments?|致谢|notes?|注释|bio\b|biographical(?:\s+note)?|authors?[’']?\s+biograph(?:y|ies)|about\s+the\s+author|author\s+(?:note|bio|affiliation)|funding|declaration|conflict\s+of\s+interest|correspond(?:ing|ence)|作者简介|作者单位|基金项目|通信作者|通讯作者|责任编辑|校对|收稿日期|修回日期|网络首发)/i;
+    /^(?:appendix|附录|acknowledg(?:e)?ments?|致谢|notes?|注释|bio\b|biographical(?:\s+note)?|authors?[’']?\s+biograph(?:y|ies)|about\s+the\s+author|author\s+(?:note|bio|affiliation)|funding|declaration|conflict\s+of\s+interest|correspond(?:ing|ence)|作者简介|作者单位|基金项目|通信作者|通讯作者|(?:本文)?责任编辑|(?:本文)?校对|收稿日期|修回日期|网络首发)/i;
 
   function normalizeHeadingText(raw) {
     let s = String(raw || "")
@@ -62,10 +81,16 @@
     const t = String(raw || "")
       .replace(/^#{1,6}\s+/, "")
       .replace(/<[^>]+>/g, "")
-      .replace(/^[\s（(【\[]+/, "")
+      .replace(/^[\s（(【\[〔「『]+/, "")
       .trim();
     if (!t) return false;
     if (REF_TAIL_STOP_RE.test(t)) return true;
+    if (/^(?:The\s+)?(?:table|figure)\s+(?:presents|shows|reports|summarizes|plots|displays|contains|provides)\b/i.test(t)) {
+      return true;
+    }
+    if (/^(?:Notes?\s+to\s+(?:Table|Figure)|Table\s+Notes?)\b/i.test(t)) {
+      return true;
+    }
     // Journal table-of-contents lines with dot leaders and trailing page number
     if (/(?:…\s*){3,}|\.{6,}/.test(t) && /\(\s*\d{1,4}\s*\)\s*$/.test(t)) return true;
     return false;
@@ -256,10 +281,12 @@
       id: "R009_unwrap_word_sub_sup",
       addedIn: "0.3.43",
       category: "markup",
-      title: "拆解误裹完整英文单词（≥4 字母）的 <sub>/<sup> 伪标签（如 Labor <sub>Markets.</sub><sup>∗</sup>）",
+      title: "拆解误裹完整英文单词（≥4 字母）或词内断字（如 P<sub>ress</sub>）的 <sub>/<sup> 伪标签",
       apply(s) {
         if (s.includes("$") || /\\(?:frac|sum|int|alpha|beta|sigma|theta)/.test(s)) return s;
-        return s.replace(/(^|[\s(（])<su[bp]>([A-Za-z]{4,}[.,:;!?]?)<\/su[bp]>/gi, "$1$2");
+        return s
+          .replace(/(^|[\s(（])<su[bp]>([A-Za-z]{4,}[.,:;!?]?)<\/su[bp]>/gi, "$1$2")
+          .replace(/([A-Za-z])<su[bp]>([a-z]{3,}[.,:;!?]?)<\/su[bp]>/gi, "$1$2");
       },
     },
     {
@@ -424,11 +451,14 @@
     CORRUPTION_DETECTORS,
     WATERMARK_PATTERNS: {
       cnkiCopyright: CNKI_WATERMARK_RE,
+      publisherDownload: PUBLISHER_DOWNLOAD_WATERMARK_RE,
+      cnkiPageJump: CNKI_PAGE_JUMP_RE,
       publisherSupCluster: PUBLISHER_SUP_CLUSTER_RE,
       publisherSupHint: PUBLISHER_SUP_HINT_RE,
     },
     applyTextRules,
     detectCorruption,
+    isNoiseFurnitureLine,
     normalizeHeadingText,
     isReferenceHeading,
     isReferenceSubheading,

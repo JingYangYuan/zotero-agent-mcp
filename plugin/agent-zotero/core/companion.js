@@ -322,7 +322,8 @@
           st.recoveredMissing > 0 ||
           st.restoredTables > 0 ||
           st.splitRefs > 0 ||
-          st.removedWatermarks > 0),
+          st.removedWatermarks > 0 ||
+          st.fixedRefTypes > 0),
     );
     if (changed) {
       if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {

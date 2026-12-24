@@ -447,6 +447,33 @@
     /(?:\(C\)|©)\s*199\d[-–—. ]*202\d\s*China Academic Journal Electronic Publishing House[\s\S]*$/i;
   const SENTENCE_END_RE = /[.!?:;)"”’\]。！？：；」』）】]$/;
 
+  function isNoiseFurniture(raw) {
+    if (RepairRules && typeof RepairRules.isNoiseFurnitureLine === "function") {
+      return RepairRules.isNoiseFurnitureLine(raw);
+    }
+    const t = String(raw || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!t) return false;
+    if (/^[（(【\[〔]?\s*(?:下转|上接|转第|接第)\s*第?\s*\d{1,4}\s*页\s*[）)】\]〕]?$/.test(t)) return true;
+    return (
+      t.length < 360 &&
+      (CNKI_WATERMARK_RE.test(t) ||
+        /(?:This\s+content\s+downloaded\s+from\s+\S+\s+on\b|All\s+use\s+subject\s+to\s+[^\n]{0,100}Terms\s+and\s+Conditions\b)/i.test(t))
+    );
+  }
+
+  function hasCitationYear(text) {
+    return /(?:18|19|20)\d{2}[a-z]?/.test(String(text || ""));
+  }
+
+  function stripTitleFootnoteMarker(raw) {
+    return String(raw || "")
+      .replace(/(?:\$\^\{[^}]*\}\$|<sup>[^<]*<\/sup>|\\\*|[*†‡]|\[\d{1,2}\])+\s*$/gi, "")
+      .trim();
+  }
+
   function isRefHeading(raw) {
     if (RepairRules && typeof RepairRules.isReferenceHeading === "function") {
       return RepairRules.isReferenceHeading(raw);
@@ -668,6 +695,7 @@
       buf = [];
       if (!entry) return;
       if (isStandalonePageNumber(entry)) return;
+      if (isNoiseFurniture(entry) || isRefHeading(entry)) return;
       if (/^#{1,6}\s+/.test(entry)) return;
       if (entry.length < 8) return;
       refs.push({
@@ -722,7 +750,7 @@
         stoppedAtIndex = refStart + k;
         break;
       }
-      if (CNKI_WATERMARK_RE.test(t) && t.length < 180) {
+      if (isNoiseFurniture(t) || (CNKI_WATERMARK_RE.test(t) && t.length < 180)) {
         flush();
         continue;
       }
@@ -1011,7 +1039,7 @@
         .replace(/\s+/g, " ")
         .trim();
       if (!cleanTxt || isStandalonePageNumber(cleanTxt)) return { missing: false, len: 0, text: "" };
-      if (CNKI_WATERMARK_RE.test(cleanTxt) && cleanTxt.length < 220) return { missing: false, len: 0, text: "" };
+      if (isNoiseFurniture(cleanTxt) || (CNKI_WATERMARK_RE.test(cleanTxt) && cleanTxt.length < 220)) return { missing: false, len: 0, text: "" };
       const norm = normMatchText(cleanTxt);
       if (norm.length < 20) return { missing: false, len: norm.length, text: cleanTxt, tiny: true };
       if (droppedSet.has(norm.slice(0, 64))) return { missing: false, len: 0, text: cleanTxt };
@@ -1266,6 +1294,7 @@
     let working = doc.blocks.slice();
     let splitRefs = 0;
     let removedWatermarks = 0;
+    let fixedRefTypes = 0;
     {
       let maxNum = working.length;
       for (const b of working) {
@@ -1273,6 +1302,7 @@
         if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
       }
       let inRefSec = false;
+      let refCountInSec = 0;
       const expanded = [];
       for (const b of working) {
         if (!b) continue;
@@ -1294,7 +1324,15 @@
           }
         }
         if (b.type === "heading") {
-          inRefSec = isRefHeading(rawTxt);
+          inRefSec = isRefHeading(rawTxt) || (inRefSec && isRefSubheading(rawTxt));
+          if (!inRefSec) refCountInSec = 0;
+          expanded.push(rawTxt === b.text && rawMd === b.md ? b : Object.assign({}, b, { text: rawTxt, md: rawMd }));
+          continue;
+        }
+        if (b.type === "table" || b.type === "figure") {
+          if (inRefSec && refCountInSec >= 3) {
+            inRefSec = false;
+          }
           expanded.push(rawTxt === b.text && rawMd === b.md ? b : Object.assign({}, b, { text: rawTxt, md: rawMd }));
           continue;
         }
@@ -1305,27 +1343,60 @@
           removedWatermarks++;
           continue;
         }
-        if (CNKI_WATERMARK_RE.test(rawTxt) && rawTxt.length < 180) {
+        if (isNoiseFurniture(rawTxt) || (CNKI_WATERMARK_RE.test(rawTxt) && rawTxt.length < 180)) {
           removedWatermarks++;
           continue;
+        }
+        if (b.type === "reference") {
+          if (isRefHeading(rawTxt)) {
+            removedWatermarks++;
+            continue;
+          }
+          if (
+            (!inRefSec && refCountInSec >= 3 && !looksLikeCitationLine(rawTxt)) ||
+            (rawTxt.length > 650 &&
+              !looksLikeCitationLine(rawTxt) &&
+              (isRefStopMarker(rawTxt) ||
+                /\b(?:standard errors|robust against|estimates of the effects|panel [a-z]|regression|column \(\d\))/i.test(rawTxt)))
+          ) {
+            inRefSec = false;
+            fixedRefTypes++;
+            expanded.push(Object.assign({}, b, { type: "paragraph", text: rawTxt, md: rawMd }));
+            continue;
+          }
+          if (inRefSec) refCountInSec++;
         }
         if (inRefSec && b.type !== "figure" && b.type !== "table") {
           const origLinesSrc = String(b.text || "").replace(CNKI_WATERMARK_RE, "").trim();
           const lines = origLinesSrc
             .split(/\r?\n+/)
             .map((l) => sanitizeMineruText(l).replace(CNKI_WATERMARK_RE, "").trim())
-            .filter((l) => l.length >= 6 && !isStandalonePageNumber(l));
+            .filter((l) => l.length >= 6 && !isStandalonePageNumber(l) && !isNoiseFurniture(l) && !isRefHeading(l));
           if (lines.length >= 2) {
             for (const line of lines) {
+              if (isRefStopMarker(line)) {
+                inRefSec = false;
+                maxNum++;
+                expanded.push({
+                  id: `b${String(maxNum).padStart(4, "0")}`,
+                  page: b.page || 1,
+                  type: "paragraph",
+                  section: b.section || "",
+                  text: line,
+                  md: line,
+                });
+                continue;
+              }
               maxNum++;
               expanded.push({
                 id: `b${String(maxNum).padStart(4, "0")}`,
                 page: b.page || 1,
-                type: "reference",
+                type: inRefSec ? "reference" : "paragraph",
                 section: b.section || "参考文献",
                 text: line,
                 md: line,
               });
+              if (inRefSec) refCountInSec++;
             }
             splitRefs += lines.length;
             continue;
@@ -1333,6 +1404,7 @@
           if (b.type === "footnote" || b.type === "quote") {
             expanded.push(Object.assign({}, b, { type: "reference", text: rawTxt, md: rawTxt }));
             splitRefs++;
+            refCountInSec++;
             continue;
           }
         }
@@ -1354,11 +1426,19 @@
     working = miss.blocks;
 
     // 2. Count repeated short headers/lines across the paper to detect running headers/footers
+    const rawTitleForKey =
+      (working.find((b) => b && b.type === "heading" && b.level === 1) || {}).text || doc.titleGuess || "";
+    const titleNorm = normalizeHeaderKey(stripTitleFootnoteMarker(rawTitleForKey));
     const headingCounts = new Map();
     for (const b of working) {
       if (!b || !b.text) continue;
-      if (b.type === "heading" || (b.type === "paragraph" && String(b.text).trim().length < 72)) {
-        const key = normalizeHeaderKey(b.text);
+      const bTxt = String(b.text).trim();
+      if (
+        b.type === "heading" ||
+        (b.type === "paragraph" && bTxt.length < 72) ||
+        (b.type === "reference" && bTxt.length < 72 && !hasCitationYear(bTxt))
+      ) {
+        const key = normalizeHeaderKey(bTxt);
         if (key && key.length >= 4 && key.length <= 72) {
           headingCounts.set(key, (headingCounts.get(key) || 0) + 1);
         }
@@ -1388,14 +1468,26 @@
         txt.length < 90 &&
         i > 0 &&
         (b.type === "heading" || txt.length < 64);
-      if (isRepeated || matchesPubTitle) {
+      const isRefRunningHeader =
+        b.type === "reference" &&
+        txt.length < 85 &&
+        !hasCitationYear(txt) &&
+        !/^(?:\[\d+\]|\d+[.．、])/.test(txt) &&
+        (isRefHeading(txt) ||
+          (Boolean(titleNorm) && titleNorm.length >= 8 && key === titleNorm) ||
+          (Boolean(pubNorm) &&
+            pubNorm.length >= 6 &&
+            (key === pubNorm ||
+              (key.startsWith(pubNorm + " ") && /^[\d#\s().,\-–—:]+$/.test(key.slice(pubNorm.length))))) ||
+          ((headingCounts.get(key) || 0) >= 2 && !/^[A-Z][A-Za-zÀ-ÿ'`-]+,\s+[A-Z]\./.test(txt)));
+      if (isRepeated || matchesPubTitle || isRefRunningHeader) {
         removedHeaders++;
         continue;
       }
       filtered.push(Object.assign({}, b));
     }
 
-    // 3. Merge abnormal mid-sentence paragraph splits (only adjacent/same page)
+    // 3. Merge abnormal mid-sentence paragraph splits & split references (only adjacent/same page)
     const merged = [];
     let mergedSplits = 0;
     for (const b of filtered) {
@@ -1415,6 +1507,34 @@
         prev.md = joinSplitParagraphs(prev.md || prev.text, b.md || b.text);
         mergedSplits++;
         continue;
+      }
+      if (
+        prev &&
+        prev.type === "reference" &&
+        b.type === "reference" &&
+        Math.abs((b.page || 0) - (prev.page || 0)) <= 1
+      ) {
+        const isAuthorStubPlusYear =
+          !hasCitationYear(prevTxt) &&
+          prevTxt.length <= 80 &&
+          /^[A-Z][A-Za-zÀ-ÿ'`-]+,\s+[A-Z]/.test(prevTxt) &&
+          /^(?:18|19|20)\d{2}[a-z]?[\s.,:“"‘'(]/.test(curTxt);
+        const isShortTrailingFragment =
+          curTxt.length <= 45 &&
+          !/^(?:\[\d+\]|\d+[.．、]|——|—{2,}|-{2,}|_{2,})/.test(curTxt) &&
+          !/^[A-Z][A-Za-zÀ-ÿ'`-]+,\s+[A-Z]/.test(curTxt) &&
+          !/^[\u3400-\u9fff]{2,4}[，,、．.]/.test(curTxt) &&
+          !/^(?:van|von|vom|de|del|della|la|le|di|du|da|boyd)\b/i.test(curTxt) &&
+          ((!hasCitationYear(curTxt) && !/[.。?!？”"’'）)\]]$/.test(prevTxt)) ||
+            /^[a-z]/.test(curTxt) ||
+            (/^(?:18|19|20)\d{2}\s*,/.test(curTxt) && !/[.。?!？”"’'）)\]]$/.test(prevTxt)) ||
+            /^(?:[A-Z][a-z]+(?:\s+[A-Z]{2})?\.?|(?:University\s+)?Press\.?)$/.test(curTxt));
+        if (isAuthorStubPlusYear || isShortTrailingFragment) {
+          prev.text = joinSplitParagraphs(prev.text, b.text);
+          prev.md = joinSplitParagraphs(prev.md || prev.text, b.md || b.text);
+          mergedSplits++;
+          continue;
+        }
       }
       merged.push(b);
     }
@@ -1437,6 +1557,7 @@
         restoredTables: tblRec.restoredTables || 0,
         splitRefs,
         removedWatermarks,
+        fixedRefTypes,
       },
     });
   }
@@ -1448,6 +1569,7 @@
     const blocks = [];
     let curSection = "";
     let inReferences = false;
+    let refCountInSec = 0;
     let maxPage = totalPages || 1;
     let hasTables = false;
 
@@ -1463,15 +1585,17 @@
         const peekTxt = sanitizeMineruText(
           Array.isArray(item.list_items) ? item.list_items.join("\n") : item.text || "",
         ).trim();
+        if (!peekTxt || isStandalonePageNumber(peekTxt) || isNoiseFurniture(peekTxt)) continue;
+        if (CNKI_WATERMARK_RE.test(peekTxt) && peekTxt.length < 220) continue;
+        const isDittoOrCite =
+          looksLikeCitationLine(peekTxt) ||
+          /^(?:——|—{1,3}|-{2,}|_{2,})[.,．\s]*(?:18|19|20)\d{2}/.test(peekTxt);
         const isKeepable =
-          peekTxt &&
-          !isStandalonePageNumber(peekTxt) &&
-          !(CNKI_WATERMARK_RE.test(peekTxt) && peekTxt.length < 220) &&
-          (inReferences ||
-            rawType === "discarded" ||
-            rawType === "aside_text"
-              ? peekTxt.length >= 25 && (inReferences || looksLikeCitationLine(peekTxt) || peekTxt.length >= 45)
-              : false);
+          rawType === "discarded" || rawType === "aside_text"
+            ? inReferences
+              ? isDittoOrCite || (peekTxt.length >= 45 && hasCitationYear(peekTxt))
+              : looksLikeCitationLine(peekTxt) || peekTxt.length >= 45
+            : inReferences && isDittoOrCite;
         if (!isKeepable) continue;
         // Fall through to salvage as reference/paragraph instead of silently dropping!
       }
@@ -1484,6 +1608,7 @@
           const hLevel = Math.min(3, lvl);
           curSection = txt;
           inReferences = isRefHeading(txt) || (inReferences && isRefSubheading(txt));
+          if (!inReferences) refCountInSec = 0;
           blocks.push({
             id: `b${String(blocks.length + 1).padStart(4, "0")}`,
             page,
@@ -1497,6 +1622,7 @@
           if (isRefHeading(txt)) {
             curSection = txt;
             inReferences = true;
+            refCountInSec = 0;
             blocks.push({
               id: `b${String(blocks.length + 1).padStart(4, "0")}`,
               page,
@@ -1531,7 +1657,11 @@
             });
             continue;
           }
-          if (inReferences && isRefStopMarker(txt)) inReferences = false;
+          if (inReferences && isRefStopMarker(txt)) {
+            inReferences = false;
+            refCountInSec = 0;
+          }
+          if (inReferences) refCountInSec++;
           blocks.push({
             id: `b${String(blocks.length + 1).padStart(4, "0")}`,
             page,
@@ -1648,6 +1778,10 @@
       }
 
       if (rawType === "table") {
+        if (inReferences && refCountInSec >= 3) {
+          inReferences = false;
+          refCountInSec = 0;
+        }
         hasTables = true;
         const cap = Array.isArray(item.table_caption) ? sanitizeMineruText(item.table_caption.join(" ")).trim() : "";
         const body = sanitizeMineruText(item.table_body || item.text || "").trim();
@@ -1665,6 +1799,10 @@
       }
 
       if (rawType === "image") {
+        if (inReferences && refCountInSec >= 3) {
+          inReferences = false;
+          refCountInSec = 0;
+        }
         const imgPath = String(item.img_path || "").split("/").pop();
         const uri = (imgPath && imageUriMap[imgPath]) || "";
         const cap = Array.isArray(item.image_caption) ? item.image_caption.join(" ").trim() : `Figure (p.${page})`;

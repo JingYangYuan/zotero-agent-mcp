@@ -255,12 +255,120 @@ if (cacheRoot) {
       if (key === "KJAS3UN5") {
         const badFf = (cleaned.blocks || []).filter((b) => /\b(?:efects|diferences|diferent)\b/i.test(String(b.text || ""))).length;
         assert.equal(badFf, 0, "KJAS3UN5 should have zero common ff-ligature drops left after cleaning");
+        const giantRefs = (cleaned.blocks || []).filter((b) => b && b.type === "reference" && String(b.text || "").length > 650);
+        assert.equal(giantRefs.length, 0, `KJAS3UN5 should have zero table-note giant refs, got ${giantRefs.map((r) => r.id)}`);
+      }
+
+      // Universal reference hygiene assertions across ALL cached papers
+      const refs = (cleaned.blocks || []).filter((b) => b && b.type === "reference");
+      for (const r of refs) {
+        assert.equal(Rules.isNoiseFurnitureLine(r.text), false, `${key}/${r.id} noise furniture leaked into reference: ${r.text.slice(0, 80)}`);
+        assert.equal(Rules.isReferenceHeading(r.text), false, `${key}/${r.id} stray ref heading leaked into reference: ${r.text}`);
+      }
+      if (key === "JC6BXMFA") {
+        assert.equal(refs.length, 38, `JC6BXMFA should have exactly 38 clean references, got ${refs.length}`);
+        assert.ok(refs[0].text.startsWith("Aveni, Adrian."), "JC6BXMFA first ref should be Aveni");
+        assert.ok(refs[refs.length - 1].text.startsWith("White, Harrison."), "JC6BXMFA last ref should be White");
+      }
+      if (key === "T4PD6SSL") {
+        assert.ok(!refs.some((r) => r.text.trim() === "Journal of Economic Perspectives"), "T4PD6SSL running header should be removed");
+      }
+      if (key === "UIRL5MER") {
+        assert.ok(!refs.some((r) => r.text.trim() === "Work, Employment and Society 38(4)"), "UIRL5MER running header should be removed");
+      }
+      if (key === "LDSIJWWS") {
+        const orphanStubs = refs.filter((r) => !/(?:18|19|20)\d{2}/.test(r.text) && r.text.length < 40);
+        assert.equal(orphanStubs.length, 0, `LDSIJWWS should have zero orphan author-stub refs, got ${orphanStubs.map((r) => r.text)}`);
+      }
+      if (key === "KHDY6T8Q") {
+        assert.ok(!refs.some((r) => /P(?:<sub>)?ress/i.test(r.text) && r.text.length < 20), "KHDY6T8Q orphan Press fragment should be merged");
+      }
+      if (key === "XVI83NI8") {
+        assert.ok(!refs.some((r) => r.text.trim() === "Stanford CA."), "XVI83NI8 orphan Stanford CA. fragment should be merged");
+        assert.ok(!refs.some((r) => r.text.trim() === "1997, The Fraser Institute."), "XVI83NI8 orphan Fraser fragment should be merged");
+      }
+      if (key === "J4JQ93LI") {
+        assert.ok(!refs.some((r) => /责任编辑/.test(r.text)), "J4JQ93LI refs must stop before editor credit line");
       }
 
       summary.push(`${key}:${corrupted ? "HEAL" : "OK"}(b=${doc.blocks.length}->${cleaned.blocks.length})`);
     }
     console.log(`    Corpus scanned: ${items.length} papers, <sup> footnotes parsed: ${supFootnotesParsed}`);
     console.log(`    Status: ${summary.join(", ")}`);
+  });
+
+  test("JC6BXMFA & Q94DKPN3 citation lookup resolves dual-year, ditto, signal-phrase & particle refs", () => {
+    const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+    const start = readerJs.indexOf("function extractLeadingRefNums");
+    const end = readerJs.indexOf("function clearRefTargetHighlight");
+    assert.ok(start !== -1 && end > start, "could not slice reference lookup helpers");
+    const refScope = {};
+    vm.runInContext(
+      readerJs.slice(start, end) + "\nthis.buildReferenceMap = buildReferenceMap;\nthis.lookupReference = lookupReference;",
+      vm.createContext(refScope),
+    );
+
+    const jcPath = path.join(cacheRoot, "JC6BXMFA", "doc.json");
+    if (fs.existsSync(jcPath)) {
+      const jcDoc = MinerU.cleanParsedDoc(JSON.parse(fs.readFileSync(jcPath, "utf8")), { reindex: false });
+      const refMap = refScope.buildReferenceMap(jcDoc.blocks);
+      const cases = [
+        ["Turner and Killian", "1957"],
+        ["Smelser", "1963"],
+        ["see, e.g., Berk", "1974"],
+        ["for a review see Wheeler", "1966"],
+        ["as in Bailey", "1976"],
+        ["Bartholomew", "1967"],
+        ["Hamblin, Jacobsen, and Miller", "1973"],
+        ["Coleman", "1965"],
+        ["Schelling", "1971a"],
+        ["Schelling", "1971b"],
+        ["Schelling", "1972"],
+        ["Schelling", "1973"],
+        ["see Rogers", "1975"],
+        ["Dozier", "1977"],
+        ["see, e.g., Berg", "1970"],
+        ["MacDonald and MacDonald", "1964"],
+        ["Asch", "1956"],
+        ["Milgram, Bickman, and Berkowitz", "1969"],
+        ["see Pruitt and Teger", "1971"],
+        ["an exception is Aveni", "1977"],
+        ["Stark et al.", "1974"],
+        ["White", "1962"],
+        ["Cohen", "1971"],
+        ["Spilerman", "1970"],
+        ["Spilerman", "1971"],
+        ["Spilerman", "1976"],
+        ["Tilly", "1975"],
+        ["Banfield", "1970"],
+        ["see Luce and Raiffa", "1957"],
+        ["see Samuelson", "1967"],
+        ["Olson", "1965"],
+        ["see Rapoport", "1970"],
+        ["Max Weber [1921]", "1968"],
+        ["Weber", "1968"],
+        ["Weber", "1921"],
+        ["Miller", "1956"],
+        ["These data are described more fully in Park et al.", "1974"],
+        ["see Dozier", "1977"],
+        ["see Berger and Luckmann", "1968"],
+      ];
+      for (const [author, yr] of cases) {
+        assert.ok(refScope.lookupReference(refMap, author, yr), `JC6BXMFA failed to resolve ${author} (${yr})`);
+      }
+    }
+
+    // Synthetic unit checks for OCR-degraded ditto ("-. 1973.", ". 1971.") & "vom" particle
+    const synthBlocks = [
+      { id: "r1", type: "reference", text: "Schelling, Thomas. 1971a. Dynamic Models." },
+      { id: "r2", type: "reference", text: ". 1971b. On the Ecology of Micromotives." },
+      { id: "r3", type: "reference", text: "-. 1973. Hockey Helmets." },
+      { id: "r4", type: "reference", text: "vom Lehn, Christian. 2018. Understanding the Decline." },
+    ];
+    const synthMap = refScope.buildReferenceMap(synthBlocks);
+    assert.equal(refScope.lookupReference(synthMap, "Schelling", "1971b")?.id, "r2");
+    assert.equal(refScope.lookupReference(synthMap, "Schelling", "1973")?.id, "r3");
+    assert.equal(refScope.lookupReference(synthMap, "vom Lehn", "2018")?.id, "r4");
   });
 }
 
