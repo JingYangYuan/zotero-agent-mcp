@@ -25,8 +25,6 @@
 | **夹心 · 中枢** | **Local CLI & Parser** | 直连本机 CLI（Claude Code / Codex / Antigravity / Gemini / Pi / ZCode 等）与 MinerU v4 / PyMuPDF 解析管线 |
 | **下层 · 向内** | **Agent-Zotero** | Zotero 内置 PDF → Markdown 双语对照阅读器、全文高亮检索、批注双向挂回与原生流式伴读侧栏 |
 
-> **单 XPI 统一安装**：插件 ID 保持 `zotero-agent-mcp@yjy.dev`（无缝覆盖升级并保留原有偏好），npm 包名保持 `zotero-agent-mcp`（`npx --prefer-offline -y zotero-agent-mcp` 照常可用）。
-
 ---
 
 ## 核心能力
@@ -80,17 +78,13 @@
 | **Node.js ≥ 18** | **MCP 必需** | 运行零依赖 MCP 桥接器 `zotero-agent-mcp` | `node -v` |
 | **本机 AI CLI** | **伴读/翻译必需其一** | 调用 Claude Code / Codex / Antigravity / Gemini / Pi / ZCode 或自定义命令 | 在设置页点击「检测」确认 |
 | **MinerU v4 Token** | **推荐** | 云端高精度 PDF→Markdown（公式/表格/强制 OCR），零本地 Python 依赖，两侧插件共享 | [mineru.net/apiManage](https://mineru.net/apiManage) |
-| **Python 3 + PyMuPDF (`fitz`)** | 可选（本地离线解析） | 支持双栏排序、页眉去重、断词修复与图片提取；未安装时自动回退 | `pip install pymupdf` |
-| **`pdftotext`（Poppler）** | 可选（纯文本回退） | 本地纯文本提取回退；未安装时继续回退到 Zotero 内置全文索引 | macOS: `brew install poppler`<br>Linux: `sudo apt install poppler-utils` |
+| **Python 3 + PyMuPDF (`fitz`)** | 可选（本地离线解析） | 支持双栏排序、页眉去重、断词修复与图片提取 | `pip install pymupdf` |
+| **`pdftotext`（Poppler）** | 可选（纯文本回退） | 本地纯文本提取 | macOS: `brew install poppler`<br>Linux: `sudo apt install poppler-utils` |
 | **`python3` + `zip`** | 开发者构建可选 | 仅运行 `bash tools/build.sh` 打包 `.xpi` 时需要 | 系统包管理器 |
 | **Pillow (`PIL`)** | 开发者重绘图标可选 | 仅运行 `tools/make-icons.py` / `tools/make-az-icons.py` 时需要 | `pip install pillow` |
 
-> **自动降级说明**：PDF 解析默认按 `MinerU → PyMuPDF → pdftotext → Zotero 内置索引` 顺序自动回退；开发者运行 `node tools/test_agent_zotero.mjs` 时，若当前环境未安装 `fitz`（PyMuPDF），会自动改为 `py_compile` 语法检查并跳过双栏 PDF 实跑（CI 环境已支持）。
-
 ### 2. 安装插件
 从 [GitHub Releases](https://github.com/JingYangYuan/zotero-agent-zotero/releases/tag/release) 下载最新 `zotero-agent-zotero.xpi`，在 Zotero 中依次打开 **工具 → 插件 → 齿轮图标 → Install Plugin From File…** 安装并重启。
-
-> 如先前单独安装过旧版 `Agent-Zotero`，请先卸载旧版；本地运行 `bash tools/install.sh` 会自动清理旧版 `agent-zotero@yjy.dev.xpi`。
 
 ### 3. 开启 Zotero 本地通讯
 进入 Zotero 设置（Windows：**编辑 → 设置 → 高级 → 杂项**；macOS：**Zotero → 设置 → 高级 → 杂项**），勾选 **「允许此计算机上的其他应用程序与 Zotero 通讯」**：
