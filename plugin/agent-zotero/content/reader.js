@@ -9,6 +9,7 @@
     doc: null,
     translations: {},
     glossary: [],
+    annotations: [],
     prefs: {},
     presets: {},
     quickPrompts: [],
@@ -1650,6 +1651,7 @@
       }
 
       card.appendChild(grid);
+      renderBlockAnnotations(card, b);
       wrap.appendChild(card);
     }
 
@@ -1710,6 +1712,161 @@
     if (block) {
       const card = document.getElementById(`blk-${block.id}`);
       if (card) card.classList.add("active-block");
+    }
+  }
+
+  function highlightTextInEl(root, snippet, color, annKey) {
+    if (!root) return false;
+    const raw = String(snippet || "").replace(/\s+/g, " ").trim();
+    if (raw.length < 4) return false;
+    const needle = raw.slice(0, Math.min(80, raw.length)).toLowerCase();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const p = node.parentElement;
+      if (!p || p.closest("button, code, pre, mark.cc-pdf-hl, .cc-fn-sup, .cc-math-inline, .cc-math-block")) continue;
+      const val = node.nodeValue || "";
+      const idx = val.toLowerCase().indexOf(needle);
+      if (idx === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, Math.min(val.length, idx + needle.length));
+      const mark = document.createElement("mark");
+      mark.className = "cc-pdf-hl";
+      mark.dataset.annKey = annKey || "";
+      mark.style.setProperty("--hl-color", color || "#ffd400");
+      try {
+        range.surroundContents(mark);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function clearBlockHighlights(card) {
+    if (!card) return;
+    card.querySelectorAll("mark.cc-pdf-hl").forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+  }
+
+  let openEditNoteForAnn = null;
+
+  function renderBlockAnnotations(card, block) {
+    if (!card || !block) return;
+    const oldNotes = card.querySelector(".cc-block-notes");
+    if (oldNotes) oldNotes.remove();
+    clearBlockHighlights(card);
+
+    const anns = (state.annotations || []).filter((a) => a && a.blockId === block.id);
+    if (!anns.length) return;
+
+    const srcCol = card.querySelector(".cc-col-src");
+    const dstCol = card.querySelector(".cc-col-dst");
+    const wrap = document.createElement("div");
+    wrap.className = "cc-block-notes";
+
+    for (const ann of anns) {
+      if (srcCol && ann.text) highlightTextInEl(srcCol, ann.text, ann.color, ann.key);
+      if (dstCol && ann.translatedQuote) highlightTextInEl(dstCol, ann.translatedQuote, ann.color, ann.key);
+
+      const noteCard = document.createElement("div");
+      noteCard.className = "cc-note-card";
+      noteCard.dataset.annKey = ann.key;
+      noteCard.style.setProperty("--note-color", ann.color || "#ffd400");
+
+      const head = document.createElement("div");
+      head.className = "cc-note-card-head";
+      const dot = document.createElement("span");
+      dot.className = "cc-note-dot";
+      dot.style.background = ann.color || "#ffd400";
+      head.appendChild(dot);
+
+      const lbl = document.createElement("span");
+      lbl.className = "cc-note-card-label";
+      lbl.textContent = ann.type === "highlight" ? "PDF 高亮" : "PDF 笔记";
+      head.appendChild(lbl);
+
+      const spacer = document.createElement("span");
+      spacer.style.flex = "1";
+      head.appendChild(spacer);
+
+      const pgBtn = document.createElement("button");
+      pgBtn.type = "button";
+      pgBtn.className = "cc-page-ref";
+      pgBtn.dataset.page = String(ann.page || block.page || 1);
+      pgBtn.textContent = `p.${ann.page || block.page || 1}`;
+      pgBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        state.bridge?.jumpToPDF?.(ann.page || block.page || 1);
+      });
+      head.appendChild(pgBtn);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "cc-mini-btn";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof openEditNoteForAnn === "function") openEditNoteForAnn(ann, noteCard);
+      });
+      head.appendChild(editBtn);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "cc-mini-btn";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!state.bridge || typeof state.bridge.deletePDFAnnotation !== "function") return;
+        delBtn.disabled = true;
+        try {
+          const res = await state.bridge.deletePDFAnnotation({ key: ann.key });
+          if (res && Array.isArray(res.annotations)) {
+            state.annotations = res.annotations;
+            refreshAllBlockAnnotations();
+          }
+          showToast("已删除 PDF 批注");
+        } catch (e) {
+          delBtn.disabled = false;
+          showToast(`删除失败：${e.message || e}`, 3500);
+        }
+      });
+      head.appendChild(delBtn);
+
+      noteCard.appendChild(head);
+
+      const quoteDisplay = ann.translatedQuote || ann.text || "";
+      if (quoteDisplay && quoteDisplay.trim() !== String(ann.comment || "").trim()) {
+        const qEl = document.createElement("div");
+        qEl.className = "cc-note-card-quote";
+        qEl.textContent = quoteDisplay.slice(0, 180) + (quoteDisplay.length > 180 ? "…" : "");
+        noteCard.appendChild(qEl);
+      }
+
+      if (ann.comment && String(ann.comment).trim()) {
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "cc-note-card-body";
+        bodyEl.innerHTML = renderMdSafe(ann.comment);
+        noteCard.appendChild(bodyEl);
+      }
+
+      wrap.appendChild(noteCard);
+    }
+
+    card.appendChild(wrap);
+  }
+
+  function refreshAllBlockAnnotations() {
+    for (const b of state.doc?.blocks || []) {
+      const card = document.getElementById(`blk-${b.id}`);
+      if (card) renderBlockAnnotations(card, b);
     }
   }
 
@@ -1941,6 +2098,15 @@
       state.quickPrompts = payload.quickPrompts;
       return;
     }
+    if (type === "annotations-updated") {
+      state.annotations = Array.isArray(payload) ? payload : [];
+      refreshAllBlockAnnotations();
+      return;
+    }
+    if (type === "focus-block" && payload) {
+      focusBlockInReader(payload.blockId, payload.page);
+      return;
+    }
     if (type === "target-lang-changed" && payload) {
       state.prefs.targetLang = payload.targetLang || "简体中文";
       state.translations = payload.translations || {};
@@ -2151,11 +2317,13 @@
         const blkId = (blkEl && blkEl.dataset && blkEl.dataset.blockId) || "";
         const pgBtn = blkEl ? blkEl.querySelector(".cc-page-ref") : null;
         const pg = (pgBtn && pgBtn.dataset && parseInt(pgBtn.dataset.page, 10)) || "";
-        pill.style.left = `${Math.max(10, Math.min(window.innerWidth - 210, rect.left + rect.width / 2 - 90))}px`;
+        const isTr = Boolean(anchorEl && anchorEl.closest && anchorEl.closest(".cc-col-dst"));
+        pill.style.left = `${Math.max(10, Math.min(window.innerWidth - 240, rect.left + rect.width / 2 - 110))}px`;
         pill.style.top = `${Math.max(54, rect.top - 38)}px`;
         pill.dataset.text = txt;
         pill.dataset.blockId = blkId;
         pill.dataset.page = String(pg || "");
+        pill.dataset.isTranslation = isTr ? "1" : "";
         pill.hidden = false;
       }, 10);
     });
@@ -2213,10 +2381,23 @@
     const notePageEl = $("note-pop-page");
     const noteInputEl = $("note-pop-input");
     const noteSaveBtn = $("note-pop-save");
-    let noteDraft = { quote: "", blockId: "", page: 1, color: "#ffd400" };
+    let noteDraft = { editKey: "", quote: "", blockId: "", page: 1, color: "#ffd400", isTranslation: false };
 
     const closeNotePopover = () => {
       if (notePop) notePop.hidden = true;
+      noteDraft.editKey = "";
+    };
+
+    const positionNotePopover = (rect) => {
+      const popW = notePop.offsetWidth || 400;
+      const popH = notePop.offsetHeight || 220;
+      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left + rect.width / 2 - popW / 2));
+      const top =
+        rect.bottom + 10 + popH < window.innerHeight - 12
+          ? rect.bottom + 10
+          : Math.max(48, rect.top - popH - 10);
+      notePop.style.left = `${left}px`;
+      notePop.style.top = `${top}px`;
     };
 
     const setNoteColor = (col) => {
@@ -2225,6 +2406,29 @@
         d.classList.toggle("active", d.dataset.noteColor === noteDraft.color);
       });
       if (noteQuoteEl) noteQuoteEl.style.borderLeftColor = noteDraft.color;
+    };
+
+    openEditNoteForAnn = (ann, anchorEl) => {
+      if (!notePop || !ann) return;
+      noteDraft = {
+        editKey: ann.key,
+        quote: ann.translatedQuote || ann.text || "",
+        blockId: ann.blockId || "",
+        page: ann.page || 1,
+        color: ann.color || "#ffd400",
+        isTranslation: Boolean(ann.translatedQuote),
+      };
+      if (noteQuoteEl) {
+        const qd = noteDraft.quote;
+        noteQuoteEl.textContent = qd ? qd.slice(0, 320) + (qd.length > 320 ? "…" : "") : "（页面笔记）";
+      }
+      if (notePageEl) notePageEl.textContent = `p.${noteDraft.page}`;
+      if (noteInputEl) noteInputEl.value = String(ann.comment || "");
+      if (noteSaveBtn) noteSaveBtn.textContent = "保存修改";
+      setNoteColor(noteDraft.color);
+      notePop.hidden = false;
+      if (anchorEl && anchorEl.getBoundingClientRect) positionNotePopover(anchorEl.getBoundingClientRect());
+      setTimeout(() => noteInputEl?.focus(), 20);
     };
 
     document.querySelectorAll("#note-color-row .zr-color-dot").forEach((dot) => {
@@ -2236,24 +2440,18 @@
       const txt = pill.dataset.text || "";
       const blockId = pill.dataset.blockId || "";
       const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : 1;
+      const isTranslation = pill.dataset.isTranslation === "1";
       const pillRect = pill.getBoundingClientRect();
       pill.hidden = true;
       if (!txt) return;
-      noteDraft = { quote: txt, blockId, page, color: noteDraft.color || "#ffd400" };
+      noteDraft = { editKey: "", quote: txt, blockId, page, color: noteDraft.color || "#ffd400", isTranslation };
       if (noteQuoteEl) noteQuoteEl.textContent = txt.slice(0, 320) + (txt.length > 320 ? "…" : "");
       if (notePageEl) notePageEl.textContent = `p.${page}`;
       if (noteInputEl) noteInputEl.value = "";
+      if (noteSaveBtn) noteSaveBtn.textContent = "挂回 PDF";
       setNoteColor(noteDraft.color);
       notePop.hidden = false;
-      const popW = notePop.offsetWidth || 400;
-      const popH = notePop.offsetHeight || 220;
-      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, pillRect.left + pillRect.width / 2 - popW / 2));
-      const top =
-        pillRect.bottom + 10 + popH < window.innerHeight - 12
-          ? pillRect.bottom + 10
-          : Math.max(48, pillRect.top - popH - 10);
-      notePop.style.left = `${left}px`;
-      notePop.style.top = `${top}px`;
+      positionNotePopover(pillRect);
       setTimeout(() => noteInputEl?.focus(), 20);
     });
 
@@ -2297,32 +2495,52 @@
     });
 
     const submitNoteToPDF = async () => {
-      if (!state.bridge || typeof state.bridge.addPDFAnnotation !== "function") return;
+      if (!state.bridge) return;
       const comment = String((noteInputEl && noteInputEl.value) || "").trim();
+      const isEdit = Boolean(noteDraft.editKey);
       if (noteSaveBtn) {
         noteSaveBtn.disabled = true;
         noteSaveBtn.textContent = "保存中…";
       }
       try {
-        const res = await state.bridge.addPDFAnnotation({
-          quote: noteDraft.quote,
-          comment,
-          page: noteDraft.page,
-          blockId: noteDraft.blockId,
-          color: noteDraft.color,
-        });
-        closeNotePopover();
-        showToast(
-          res && res.type === "highlight"
-            ? `已挂回 PDF 第 ${res.page} 页（高亮批注）`
-            : `已挂回 PDF 第 ${(res && res.page) || noteDraft.page} 页（页面批注）`,
-        );
+        if (isEdit && typeof state.bridge.updatePDFAnnotation === "function") {
+          const res = await state.bridge.updatePDFAnnotation({
+            key: noteDraft.editKey,
+            comment,
+            color: noteDraft.color,
+          });
+          if (res && Array.isArray(res.annotations)) {
+            state.annotations = res.annotations;
+            refreshAllBlockAnnotations();
+          }
+          closeNotePopover();
+          showToast("已更新 PDF 批注");
+        } else if (typeof state.bridge.addPDFAnnotation === "function") {
+          const res = await state.bridge.addPDFAnnotation({
+            quote: noteDraft.quote,
+            isTranslation: noteDraft.isTranslation,
+            comment,
+            page: noteDraft.page,
+            blockId: noteDraft.blockId,
+            color: noteDraft.color,
+          });
+          if (res && Array.isArray(res.annotations)) {
+            state.annotations = res.annotations;
+            refreshAllBlockAnnotations();
+          }
+          closeNotePopover();
+          showToast(
+            res && res.type === "highlight"
+              ? `已挂回 PDF 第 ${res.page} 页（高亮批注）`
+              : `已挂回 PDF 第 ${(res && res.page) || noteDraft.page} 页（页面批注）`,
+          );
+        }
       } catch (e) {
         showToast(`挂回 PDF 失败：${e.message || e}`, 4000);
       } finally {
         if (noteSaveBtn) {
           noteSaveBtn.disabled = false;
-          noteSaveBtn.textContent = "挂回 PDF";
+          noteSaveBtn.textContent = isEdit ? "保存修改" : "挂回 PDF";
         }
       }
     };
@@ -2389,6 +2607,7 @@
       state.doc = init.doc || null;
       state.translations = init.translations || {};
       state.glossary = init.glossary || [];
+      state.annotations = Array.isArray(init.annotations) ? init.annotations : [];
       state.prefs = init.prefs || {};
       state.presets = init.presets || {};
       state.quickPrompts = init.quickPrompts || [];

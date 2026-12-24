@@ -30,6 +30,8 @@
     chromeReady: false,
     registeredPaneID: null,
     tabNotifierID: null,
+    annNotifierID: null,
+    annSyncTimer: null,
     activeAgentItem: null,
     activeAgentWin: null,
     agentPanelReady: false,
@@ -1949,18 +1951,177 @@
           attachment,
           doc,
           quote: String(msg.quote || ""),
+          isTranslation: Boolean(msg.isTranslation),
           comment: cleanComment,
           page: Number(msg.page) || 0,
           blockId: String(msg.blockId || ""),
           color,
         });
-        notify("Agent-Zotero", `已通过 Zotero-Agent 挂回 PDF 第 ${res.page} 页`);
+        if (state.openTabs.has(parent.key) && res.blockId) {
+          emitToTab(parent.key, "focus-block", { blockId: res.blockId, page: res.page });
+        }
+        notify("Agent-Zotero", `已存至阅读页并挂回 PDF 第 ${res.page} 页`);
         return res;
       },
       closePanel() {
         closeAgentPanel(win);
       },
     };
+  }
+
+  function isChineseHeavy(str) {
+    const s = String(str || "");
+    const cjk = (s.match(/[\u3400-\u9fff]/g) || []).length;
+    const lat = (s.match(/[a-zA-Z]/g) || []).length;
+    return cjk >= 4 && cjk / Math.max(1, cjk + lat) >= 0.45;
+  }
+
+  function normalizeAnnMatch(str) {
+    return String(str || "")
+      .replace(/^>\s*/gm, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\u3400-\u9fff]+/g, "");
+  }
+
+  function stripQuotePrefix(comment) {
+    const m = String(comment || "").match(/^>\s*([^\n]+)/);
+    return m ? m[1].trim() : "";
+  }
+
+  function makeNgrams(s, n) {
+    const out = new Set();
+    if (!s || s.length < n) {
+      if (s) out.add(s);
+      return out;
+    }
+    for (let i = 0; i <= s.length - n; i++) out.add(s.slice(i, i + n));
+    return out;
+  }
+
+  function matchAnnotationToBlock(ann, doc, mapEntry) {
+    const blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
+    if (!blocks.length) return { blockId: "", translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+    if (mapEntry && mapEntry.blockId && blocks.some((b) => b && b.id === mapEntry.blockId)) {
+      return { blockId: mapEntry.blockId, translatedQuote: mapEntry.translatedQuote || "" };
+    }
+    const annPage =
+      ann.pageIndex !== null && ann.pageIndex !== undefined
+        ? Number(ann.pageIndex) + 1
+        : parseInt(ann.pageLabel, 10) || 1;
+    const rawNeedle = String(ann.text || stripQuotePrefix(ann.comment) || "").trim();
+    const needle = normalizeAnnMatch(rawNeedle);
+
+    const samePage = blocks.filter((b) => b && b.page === annPage && b.type !== "figure" && b.type !== "reference");
+    const nearPage = blocks.filter(
+      (b) => b && Math.abs((b.page || 0) - annPage) <= 1 && b.type !== "figure" && b.type !== "reference",
+    );
+    const pool = samePage.length ? samePage : nearPage.length ? nearPage : blocks.filter((b) => b && b.page === annPage);
+
+    if (needle.length >= 4 && pool.length) {
+      const gramN = isChineseHeavy(rawNeedle) ? 4 : 6;
+      const needleGrams = makeNgrams(needle.slice(0, 260), gramN);
+      const shortProbe = needle.slice(0, Math.min(28, needle.length));
+      let bestId = "";
+      let bestScore = 0;
+      for (const b of pool) {
+        const bn = normalizeAnnMatch(b.text);
+        if (!bn) continue;
+        let score = 0;
+        if (bn.includes(shortProbe)) score += 100;
+        if (needle.length >= 12 && bn.includes(needle.slice(-Math.min(24, needle.length)))) score += 40;
+        let hits = 0;
+        for (const g of needleGrams) {
+          if (bn.includes(g)) hits++;
+        }
+        score += (hits / Math.max(1, needleGrams.size)) * 80;
+        if (b.page === annPage) score += 8;
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = b.id;
+        }
+      }
+      if (bestId && bestScore >= 18) {
+        return { blockId: bestId, translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+      }
+    }
+
+    const fallbackPool = samePage.length ? samePage : nearPage;
+    if (fallbackPool.length) {
+      return { blockId: fallbackPool[0].id, translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+    }
+    return { blockId: "", translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
+  }
+
+  async function loadMappedAnnotations(parent, attachment, doc) {
+    if (!parent) return [];
+    let raw = [];
+    const mcp = global.Zotero && global.Zotero.AgentMCP;
+    if (mcp && typeof mcp.getPDFAnnotations === "function") {
+      try {
+        raw = await mcp.getPDFAnnotations({
+          itemKey: parent.key,
+          attachmentKey: attachment ? attachment.key : "",
+          libraryID: parent.libraryID,
+        });
+      } catch (e) {}
+    } else if (attachment && typeof attachment.getAnnotations === "function") {
+      try {
+        const ids = attachment.getAnnotations() || [];
+        const items = await global.Zotero.Items.getAsync(ids);
+        raw = items
+          .filter((a) => a && !a.deleted)
+          .map((a) => {
+            let pos = null;
+            try {
+              const pr = a.getField("annotationPosition");
+              pos = pr ? JSON.parse(pr) : null;
+            } catch (e) {}
+            return {
+              key: a.key,
+              attachmentKey: attachment.key,
+              type: a.getField("annotationType") || "note",
+              text: a.getField("annotationText") || "",
+              comment: a.getField("annotationComment") || "",
+              color: a.getField("annotationColor") || "#ffd400",
+              pageLabel: a.getField("annotationPageLabel") || "",
+              pageIndex: pos ? pos.pageIndex : null,
+              sortIndex: a.getField("annotationSortIndex") || "",
+              dateModified: a.dateModified,
+            };
+          });
+      } catch (e) {}
+    }
+    const map = (await Cache.readJSON(parent.key, "annotations-map.json", {})) || {};
+    return (raw || []).map((ann) => {
+      const m = map[ann.key] || null;
+      const mapped = matchAnnotationToBlock(ann, doc, m);
+      const page =
+        ann.pageIndex !== null && ann.pageIndex !== undefined
+          ? Number(ann.pageIndex) + 1
+          : parseInt(ann.pageLabel, 10) || (m && Number(m.page)) || 1;
+      return {
+        key: ann.key,
+        attachmentKey: ann.attachmentKey || (attachment ? attachment.key : ""),
+        type: ann.type || "note",
+        text: ann.text || "",
+        comment: ann.comment || "",
+        color: ann.color || "#ffd400",
+        page,
+        blockId: mapped.blockId,
+        translatedQuote: mapped.translatedQuote || "",
+        dateModified: ann.dateModified || "",
+      };
+    });
+  }
+
+  async function broadcastAnnotationsForItem(parent, attachment) {
+    if (!parent || !parent.key) return [];
+    const entry = state.openTabs.get(parent.key);
+    if (!entry) return [];
+    const doc = state.docMemory.get(parent.key) || (await Cache.readJSON(parent.key, "doc.json", null));
+    const list = await loadMappedAnnotations(parent, attachment, doc);
+    emitToTab(parent.key, "annotations-updated", list);
+    return list;
   }
 
   async function findPdfHighlightRects(pdfPath, pageNum, quote, sourceText, prefs) {
@@ -1980,36 +2141,88 @@
         "    raise SystemExit(0)",
         "page = doc[idx]",
         "h = float(page.rect.height)",
-        "def find_hits(txt):",
-        "    t = re.sub(r'\\s+', ' ', txt or '').strip()",
-        "    if len(t) < 4: return []",
-        "    hits = page.search_for(t[:160])",
-        "    if hits: return hits",
-        "    out = []",
-        "    for i in range(0, min(len(t), 240), 55):",
-        "        seg = t[i:i+60].strip()",
-        "        if len(seg) >= 8:",
-        "            out.extend(page.search_for(seg))",
-        "        if len(out) >= 12: break",
-        "    return out",
-        "rects = find_hits(quote)",
-        "if not rects and src:",
-        "    rects = find_hits(src)",
-        "seen = set()",
-        "pdf_rects = []",
-        "top_y = None",
-        "for r in rects[:20]:",
-        "    key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))",
-        "    if key in seen: continue",
-        "    seen.add(key)",
-        "    if top_y is None or r.y0 < top_y: top_y = r.y0",
-        "    pdf_rects.append([round(float(r.x0), 2), round(h - float(r.y1), 2), round(float(r.x1), 2), round(h - float(r.y0), 2)])",
-        "print(json.dumps({'rects': pdf_rects, 'topOffset': int(top_y or 0)}) if pdf_rects else '')",
+        "NORM_RE = re.compile(r'[a-z0-9\\u3400-\\u9fff]')",
+        "def norm_str(s):",
+        "    return ''.join(NORM_RE.findall((s or '').lower()))",
+        "rd = page.get_text('rawdict')",
+        "chars = []",
+        "boxes = []",
+        "for blk in rd.get('blocks', []):",
+        "    if blk.get('type') != 0: continue",
+        "    for line in blk.get('lines', []):",
+        "        for span in line.get('spans', []):",
+        "            for ch in span.get('chars', []):",
+        "                c = (ch.get('c') or '').lower()",
+        "                bb = ch.get('bbox')",
+        "                if not bb or not NORM_RE.match(c): continue",
+        "                chars.append(c)",
+        "                boxes.append(bb)",
+        "full = ''.join(chars)",
+        "def match_span(target):",
+        "    nt = norm_str(target)",
+        "    if len(nt) < 4 or not full: return None",
+        "    pos = full.find(nt)",
+        "    if pos != -1: return (pos, pos + len(nt))",
+        "    for k in (20, 14, 10, 7):",
+        "        if len(nt) < k: continue",
+        "        head = nt[:k]",
+        "        tail = nt[-k:]",
+        "        sp = full.find(head)",
+        "        if sp != -1:",
+        "            lim = min(len(full), sp + int(len(nt) * 1.45) + 45)",
+        "            ep = full.find(tail, sp + k // 2, lim)",
+        "            if ep != -1: return (sp, ep + k)",
+        "            return (sp, min(len(full), sp + len(nt)))",
+        "    step = 8",
+        "    for i in range(0, max(1, len(nt) - 10), step):",
+        "        seg = nt[i:i+12]",
+        "        if len(seg) < 6: continue",
+        "        sp = full.find(seg)",
+        "        if sp != -1: return (sp, min(len(full), sp + max(len(seg), min(len(nt), 80))))",
+        "    return None",
+        "def boxes_to_lines(sub_boxes):",
+        "    lines = []",
+        "    for bb in sub_boxes:",
+        "        x0, y0, x1, y1 = map(float, bb)",
+        "        cy = (y0 + y1) / 2.0",
+        "        if lines and abs(cy - lines[-1][4]) <= 6.5 and x0 >= lines[-1][0] - 25:",
+        "            l = lines[-1]",
+        "            l[0] = min(l[0], x0); l[1] = min(l[1], y0); l[2] = max(l[2], x1); l[3] = max(l[3], y1)",
+        "            l[4] = (l[1] + l[3]) / 2.0",
+        "        else:",
+        "            lines.append([x0, y0, x1, y1, cy])",
+        "    return lines",
+        "lines = []",
+        "span = match_span(quote) or (match_span(src) if src else None)",
+        "if span:",
+        "    lines = boxes_to_lines(boxes[span[0]:span[1]])",
+        "if not lines:",
+        "    hits = []",
+        "    for cand in (quote, src):",
+        "        if not cand: continue",
+        "        for cl in re.split(r'[，。；！？,.;\\n]+', cand):",
+        "            cl = cl.strip()",
+        "            if len(cl) >= 6:",
+        "                hits.extend(page.search_for(cl[:32]))",
+        "            if len(hits) >= 14: break",
+        "        if hits: break",
+        "    seen = set()",
+        "    for r in hits[:20]:",
+        "        key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))",
+        "        if key in seen: continue",
+        "        seen.add(key)",
+        "        lines.append([float(r.x0), float(r.y0), float(r.x1), float(r.y1), (float(r.y0)+float(r.y1))/2.0])",
+        "if not lines:",
+        "    print('')",
+        "    raise SystemExit(0)",
+        "pdf_rects = [[round(l[0], 2), round(h - l[3], 2), round(l[2], 2), round(h - l[1], 2)] for l in lines[:32]]",
+        "top_y = int(min(l[1] for l in lines))",
+        "print(json.dumps({'rects': pdf_rects, 'topOffset': top_y}))",
       ].join("\n");
       const res = await Runner.runRawProcess({
         command: py,
-        args: [pyCode.length ? "-c" : "-c", pyCode, pdfPath, String(pageIndex), String(quote || "").slice(0, 1000), String(sourceText || "").slice(0, 1500)],
-        timeoutMs: 4500,
+        args: ["-c", pyCode, pdfPath, String(pageIndex), String(quote || "").slice(0, 1200), String(sourceText || "").slice(0, 1800)],
+        timeoutMs: 5500,
       });
       if (res.exitCode !== 0) return null;
       const raw = String(res.stdout || "").trim();
@@ -2021,22 +2234,41 @@
     }
   }
 
-  async function attachNoteToPDF({ parent, attachment, doc, quote = "", comment = "", page = 0, blockId = "", color = "#ffd400" }) {
+  async function attachNoteToPDF({
+    parent,
+    attachment,
+    doc,
+    quote = "",
+    translatedQuote = "",
+    isTranslation = false,
+    comment = "",
+    page = 0,
+    blockId = "",
+    color = "#ffd400",
+  }) {
     if (!parent) throw new Error("未找到对应文献条目");
     const block = doc && Array.isArray(doc.blocks) && blockId ? doc.blocks.find((b) => b && b.id === blockId) : null;
     const effPage = Number(page) || (block && Number(block.page)) || 1;
-    const sourceText = block ? String(block.text || "") : "";
+    const sourceText = block ? String(block.text || "").trim() : "";
+    const treatAsTranslation =
+      Boolean(isTranslation) || (Boolean(sourceText) && Boolean(quote) && !isChineseHeavy(sourceText) && isChineseHeavy(quote));
+
+    // Translated selections always map back to the corresponding original paragraph for PDF highlighting
+    const targetForPdf = treatAsTranslation ? sourceText || quote : quote || sourceText;
+    const effTranslatedQuote = translatedQuote || (treatAsTranslation ? quote : "");
+
     let pdfPath = (doc && doc.pdfPath) || "";
     if (!pdfPath && attachment && typeof attachment.getFilePathAsync === "function") {
       try {
         pdfPath = await attachment.getFilePathAsync();
       } catch (e) {}
     }
-    const loc = await findPdfHighlightRects(pdfPath, effPage, quote, sourceText, Prefs.getAll());
-    const textForAnn = String(quote || sourceText.slice(0, 300) || "").trim();
+    const loc = await findPdfHighlightRects(pdfPath, effPage, targetForPdf, sourceText, Prefs.getAll());
+    const textForAnn = String(targetForPdf || sourceText.slice(0, 300) || "").trim();
     const mcp = global.Zotero && global.Zotero.AgentMCP;
+    let res = null;
     if (mcp && typeof mcp.createPDFAnnotation === "function") {
-      return await mcp.createPDFAnnotation({
+      res = await mcp.createPDFAnnotation({
         itemKey: parent.key,
         attachmentKey: attachment ? attachment.key : "",
         libraryID: parent.libraryID,
@@ -2047,23 +2279,52 @@
         rects: loc ? loc.rects : null,
         topOffset: loc ? loc.topOffset : 0,
       });
+    } else {
+      if (!attachment) throw new Error("未找到 PDF 附件");
+      const pageIndex = Math.max(0, effPage - 1);
+      const hasRects = Boolean(loc && Array.isArray(loc.rects) && loc.rects.length);
+      const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? String(color).toLowerCase() : "#ffd400";
+      const ann = new global.Zotero.Item("annotation");
+      ann.libraryID = attachment.libraryID;
+      ann.parentItemID = attachment.id;
+      ann.annotationType = hasRects ? "highlight" : "note";
+      ann.annotationColor = safeColor;
+      const rawText = textForAnn.slice(0, 4000);
+      const rawComment = String(comment || "").trim();
+      if (hasRects) {
+        ann.annotationText = rawText;
+        ann.annotationComment = rawComment;
+      } else {
+        ann.annotationComment = rawText && rawComment ? `> ${rawText}\n\n${rawComment}` : rawComment || rawText;
+      }
+      ann.annotationPageLabel = String(pageIndex + 1);
+      ann.annotationPosition = JSON.stringify({ pageIndex, rects: hasRects ? loc.rects : [[48, 720, 72, 744]] });
+      ann.annotationSortIndex = `${String(pageIndex).padStart(5, "0")}|${String(Math.max(0, Math.round(Number(loc && loc.topOffset) || 0))).padStart(6, "0")}|00000`;
+      await ann.saveTx();
+      res = {
+        key: ann.key,
+        attachmentKey: attachment.key,
+        type: ann.annotationType,
+        page: pageIndex + 1,
+        color: safeColor,
+        text: hasRects ? rawText : "",
+        comment: ann.annotationComment,
+      };
     }
-    if (!attachment) throw new Error("未找到 PDF 附件");
-    const pageIndex = Math.max(0, effPage - 1);
-    const hasRects = Boolean(loc && Array.isArray(loc.rects) && loc.rects.length);
-    const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? String(color).toLowerCase() : "#ffd400";
-    const ann = new global.Zotero.Item("annotation");
-    ann.libraryID = attachment.libraryID;
-    ann.parentItemID = attachment.id;
-    ann.annotationType = hasRects ? "highlight" : "note";
-    ann.annotationColor = safeColor;
-    ann.annotationText = textForAnn.slice(0, 4000);
-    ann.annotationComment = String(comment || "").trim();
-    ann.annotationPageLabel = String(pageIndex + 1);
-    ann.annotationPosition = JSON.stringify({ pageIndex, rects: hasRects ? loc.rects : [[48, 720, 72, 744]] });
-    ann.annotationSortIndex = `${String(pageIndex).padStart(5, "0")}|${String(Math.max(0, Math.round(Number(loc && loc.topOffset) || 0))).padStart(6, "0")}|00000`;
-    await ann.saveTx();
-    return { key: ann.key, attachmentKey: attachment.key, type: ann.annotationType, page: pageIndex + 1, color: safeColor };
+
+    const effBlockId = (block && block.id) || blockId || "";
+    try {
+      const map = (await Cache.readJSON(parent.key, "annotations-map.json", {})) || {};
+      map[res.key] = {
+        blockId: effBlockId,
+        translatedQuote: effTranslatedQuote,
+        page: res.page,
+      };
+      await Cache.writeJSON(parent.key, "annotations-map.json", map);
+    } catch (e) {}
+
+    const list = await broadcastAnnotationsForItem(parent, attachment);
+    return Object.assign({}, res, { blockId: effBlockId, annotations: list });
   }
 
   function getActiveReaderOrSelectedItem(win) {
@@ -2732,6 +2993,7 @@
           doc: cachedDoc,
           translations: cachedTranslations,
           glossary: cachedGlossary,
+          annotations: await loadMappedAnnotations(parent, attachment, cachedDoc),
           prefs,
           presets: Constants.CLI_PRESETS,
           quickPrompts: getEffectiveQuickPrompts(),
@@ -2950,13 +3212,14 @@
         return { id: note.id };
       },
 
-      async addPDFAnnotation({ quote = "", comment = "", page = 1, blockId = "", color = "#ffd400" } = {}) {
+      async addPDFAnnotation({ quote = "", isTranslation = false, comment = "", page = 1, blockId = "", color = "#ffd400" } = {}) {
         if (!cachedDoc) cachedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
         const res = await attachNoteToPDF({
           parent,
           attachment,
           doc: cachedDoc,
           quote,
+          isTranslation,
           comment,
           page,
           blockId,
@@ -2964,6 +3227,50 @@
         });
         notify("Agent-Zotero", `已通过 Zotero-Agent 挂回 PDF 第 ${res.page} 页`);
         return res;
+      },
+
+      async updatePDFAnnotation({ key, comment, color } = {}) {
+        const mcp = global.Zotero && global.Zotero.AgentMCP;
+        if (mcp && typeof mcp.updatePDFAnnotation === "function") {
+          await mcp.updatePDFAnnotation({ key, libraryID: parent.libraryID, comment, color });
+        } else {
+          const ann = await global.Zotero.Items.getByLibraryAndKeyAsync(parent.libraryID, String(key || ""));
+          if (ann && !ann.deleted) {
+            if (comment !== undefined) ann.annotationComment = String(comment || "").trim();
+            if (color && /^#[0-9a-fA-F]{6}$/.test(String(color))) ann.annotationColor = String(color).toLowerCase();
+            await ann.saveTx();
+          }
+        }
+        return { annotations: await broadcastAnnotationsForItem(parent, attachment) };
+      },
+
+      async deletePDFAnnotation({ key } = {}) {
+        const mcp = global.Zotero && global.Zotero.AgentMCP;
+        if (mcp && typeof mcp.deletePDFAnnotation === "function") {
+          await mcp.deletePDFAnnotation({ key, libraryID: parent.libraryID });
+        } else {
+          const ann = await global.Zotero.Items.getByLibraryAndKeyAsync(parent.libraryID, String(key || ""));
+          if (ann && !ann.deleted) {
+            if (typeof ann.eraseTx === "function") await ann.eraseTx();
+            else {
+              ann.deleted = true;
+              await ann.saveTx();
+            }
+          }
+        }
+        try {
+          const map = (await Cache.readJSON(itemKey, "annotations-map.json", {})) || {};
+          if (key && Object.prototype.hasOwnProperty.call(map, key)) {
+            delete map[key];
+            await Cache.writeJSON(itemKey, "annotations-map.json", map);
+          }
+        } catch (e) {}
+        return { annotations: await broadcastAnnotationsForItem(parent, attachment) };
+      },
+
+      async refreshAnnotations() {
+        if (!cachedDoc) cachedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+        return await loadMappedAnnotations(parent, attachment, cachedDoc);
       },
 
       async getLastAgentReply() {
@@ -3145,6 +3452,25 @@
           ["tab"],
           "agent-zotero-panel",
         );
+        state.annNotifierID = global.Zotero.Notifier.registerObserver(
+          {
+            notify(event, type) {
+              if (type !== "item" || !["add", "modify", "delete", "trash"].includes(event)) return;
+              if (!state.openTabs.size) return;
+              if (state.annSyncTimer) global.clearTimeout(state.annSyncTimer);
+              state.annSyncTimer = global.setTimeout(() => {
+                state.annSyncTimer = null;
+                for (const [, entry] of state.openTabs.entries()) {
+                  if (!entry || !entry.parent) continue;
+                  const { parent: p, attachment: a } = resolveRegularAndAttachment(entry.parent);
+                  if (p) broadcastAnnotationsForItem(p, a).catch(() => {});
+                }
+              }, 260);
+            },
+          },
+          ["item"],
+          "agent-zotero-annotations",
+        );
       } catch (e) {}
     }
   }
@@ -3152,6 +3478,20 @@
   function shutdown() {
     for (const key of Array.from(state.activeRuns.keys())) {
       abortRun(key);
+    }
+
+    if (state.annSyncTimer) {
+      try {
+        global.clearTimeout(state.annSyncTimer);
+      } catch (e) {}
+      state.annSyncTimer = null;
+    }
+
+    if (state.annNotifierID && global.Zotero.Notifier && typeof global.Zotero.Notifier.unregisterObserver === "function") {
+      try {
+        global.Zotero.Notifier.unregisterObserver(state.annNotifierID);
+      } catch (e) {}
+      state.annNotifierID = null;
     }
 
     if (state.tabNotifierID && global.Zotero.Notifier && typeof global.Zotero.Notifier.unregisterObserver === "function") {

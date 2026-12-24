@@ -1147,6 +1147,62 @@ html[data-align="justify"] .cc-author-ref {
   gap: 6px;
 }
 
+/* Synced PDF Annotations & Inline Highlights inside Reader */
+mark.cc-pdf-hl {
+  background: color-mix(in srgb, var(--hl-color, #ffd400) 28%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.cc-block-notes {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--font-ui);
+}
+.cc-note-card {
+  border: 1px solid var(--hairline-soft);
+  border-left: 3px solid var(--note-color, #ffd400);
+  border-radius: 6px;
+  background: var(--hairline-soft);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.cc-note-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.cc-note-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.cc-note-card-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.cc-note-card-quote {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin: 2px 0 4px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cc-note-card-body {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cc-note-card-body p { margin: 0 0 4px; }
+.cc-note-card-body p:last-child { margin-bottom: 0; }
+
 @media (max-width: 900px) {
   body.mode-side-by-side .zr-page { max-width: 100%; }
   body.mode-side-by-side .cc-block-grid { grid-template-columns: 1fr; gap: var(--stack-gap); }

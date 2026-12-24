@@ -364,11 +364,36 @@
                 : m.text;
             navigator.clipboard?.writeText(outText).then(() => toast("已复制"));
           });
+          const ctxQuote = m.quote || (lastUserMsg && lastUserMsg.quote) || "";
+          const ctxBlockId = m.blockId || (lastUserMsg && lastUserMsg.blockId) || "";
+          const ctxPage = m.page || (lastUserMsg && lastUserMsg.page) || 0;
+          const ctxIsTr = Boolean(m.isTranslation || (lastUserMsg && lastUserMsg.isTranslation));
+
           const saveBtn = document.createElement("button");
           saveBtn.type = "button";
           saveBtn.className = "az-micro-btn";
           saveBtn.textContent = "存笔记";
           saveBtn.addEventListener("click", async () => {
+            if (state.bridge && typeof state.bridge.attachToPDF === "function") {
+              saveBtn.disabled = true;
+              saveBtn.textContent = "保存中…";
+              try {
+                const res = await state.bridge.attachToPDF({
+                  text: m.text,
+                  quote: ctxQuote,
+                  blockId: ctxBlockId,
+                  page: ctxPage,
+                  isTranslation: ctxIsTr,
+                });
+                saveBtn.textContent = "已存笔记";
+                toast(res ? `已存至阅读页并挂回 PDF 第 ${res.page} 页` : "已存至阅读页并挂回 PDF");
+              } catch (e) {
+                saveBtn.disabled = false;
+                saveBtn.textContent = "存笔记";
+                toast(`保存失败：${(e && e.message) || "请重试"}`);
+              }
+              return;
+            }
             try {
               await state.bridge.saveNote(m);
               saveBtn.textContent = "已存";
@@ -378,35 +403,23 @@
               toast("保存失败");
             }
           });
-          const pdfBtn = document.createElement("button");
-          pdfBtn.type = "button";
-          pdfBtn.className = "az-micro-btn";
-          pdfBtn.textContent = "挂回 PDF";
-          const ctxQuote = m.quote || (lastUserMsg && lastUserMsg.quote) || "";
-          const ctxBlockId = m.blockId || (lastUserMsg && lastUserMsg.blockId) || "";
-          const ctxPage = m.page || (lastUserMsg && lastUserMsg.page) || 0;
-          pdfBtn.addEventListener("click", async () => {
-            if (!state.bridge || typeof state.bridge.attachToPDF !== "function") return;
-            pdfBtn.disabled = true;
-            pdfBtn.textContent = "挂载中…";
+          const childBtn = document.createElement("button");
+          childBtn.type = "button";
+          childBtn.className = "az-micro-btn";
+          childBtn.textContent = "子笔记";
+          childBtn.addEventListener("click", async () => {
             try {
-              const res = await state.bridge.attachToPDF({
-                text: m.text,
-                quote: ctxQuote,
-                blockId: ctxBlockId,
-                page: ctxPage,
-              });
-              pdfBtn.textContent = "已挂 PDF";
-              toast(res ? `已挂回 PDF 第 ${res.page} 页` : "已挂回 PDF");
+              await state.bridge.saveNote(m);
+              childBtn.textContent = "已存";
+              childBtn.disabled = true;
+              toast("已存为 Zotero 子笔记");
             } catch (e) {
-              pdfBtn.disabled = false;
-              pdfBtn.textContent = "挂回 PDF";
-              toast("挂回 PDF 失败");
+              toast("保存失败");
             }
           });
           acts.appendChild(copyBtn);
           acts.appendChild(saveBtn);
-          acts.appendChild(pdfBtn);
+          acts.appendChild(childBtn);
           meta.appendChild(acts);
         }
         el.appendChild(meta);

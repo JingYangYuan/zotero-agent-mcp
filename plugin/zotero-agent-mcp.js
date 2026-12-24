@@ -1743,13 +1743,20 @@ var AgentMCP = new function () {
     let offsetY = Math.max(0, Math.min(999999, Math.round(Number(opts.topOffset) || 0)));
     let sortIndex = `${String(pageIndex).padStart(5, "0")}|${String(offsetY).padStart(6, "0")}|00000`;
 
+    let rawText = String(opts.text || "").trim().slice(0, 4000);
+    let rawComment = String(opts.comment || "").trim();
     let ann = new Zotero.Item("annotation");
     ann.libraryID = att.libraryID;
     ann.parentItemID = att.id;
     ann.annotationType = annType;
     ann.annotationColor = safeColor;
-    ann.annotationText = String(opts.text || "").trim().slice(0, 4000);
-    ann.annotationComment = String(opts.comment || "").trim();
+    // Zotero forbids setting annotationText on note annotations (only highlight/underline allow it)
+    if (annType === "highlight" || annType === "underline") {
+      ann.annotationText = rawText;
+      ann.annotationComment = rawComment;
+    } else {
+      ann.annotationComment = rawText && rawComment ? `> ${rawText}\n\n${rawComment}` : rawComment || rawText;
+    }
     ann.annotationPageLabel = pageLabel;
     ann.annotationPosition = JSON.stringify({ pageIndex, rects: finalRects });
     ann.annotationSortIndex = sortIndex;
@@ -1760,12 +1767,61 @@ var AgentMCP = new function () {
       attachmentKey: att.key,
       type: annType,
       page: pageIndex + 1,
+      pageIndex,
       color: safeColor,
-      text: ann.annotationText,
+      text: annType === "highlight" || annType === "underline" ? rawText : "",
       comment: ann.annotationComment,
     };
   }
   this.createPDFAnnotation = createPDFAnnotation;
+
+  this.getPDFAnnotations = async function (opts = {}) {
+    let libID = opts.libraryID !== undefined && opts.libraryID !== null ? Number(opts.libraryID) : Zotero.Libraries.userLibraryID;
+    let att = null;
+    if (opts.attachmentKey) {
+      try {
+        att = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(opts.attachmentKey).trim());
+      } catch (e) {}
+    }
+    if (!att && opts.itemKey) {
+      let item = await findItem(libID, String(opts.itemKey).trim());
+      let parent = await resolveParentRegularItem(item);
+      att = await resolveAttachment(parent || item);
+    }
+    if (!att) return [];
+    return await annotationsJSON(att);
+  };
+
+  this.updatePDFAnnotation = async function ({ key, libraryID, comment, color } = {}) {
+    if (!key) throw new ABError(400, "missing_key", "Annotation key required");
+    let libID = libraryID !== undefined && libraryID !== null ? Number(libraryID) : Zotero.Libraries.userLibraryID;
+    let ann = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(key).trim());
+    if (!ann || ann.deleted) throw new ABError(404, "not_found", "Annotation not found");
+    if (comment !== undefined) ann.annotationComment = String(comment || "").trim();
+    if (color && /^#[0-9a-fA-F]{6}$/.test(String(color).trim())) {
+      ann.annotationColor = String(color).trim().toLowerCase();
+    }
+    await ann.saveTx();
+    return {
+      key: ann.key,
+      comment: ann.annotationComment || "",
+      color: ann.annotationColor || "#ffd400",
+    };
+  };
+
+  this.deletePDFAnnotation = async function ({ key, libraryID } = {}) {
+    if (!key) throw new ABError(400, "missing_key", "Annotation key required");
+    let libID = libraryID !== undefined && libraryID !== null ? Number(libraryID) : Zotero.Libraries.userLibraryID;
+    let ann = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(key).trim());
+    if (!ann || ann.deleted) return { deleted: true, key: String(key) };
+    if (typeof ann.eraseTx === "function") {
+      await ann.eraseTx();
+    } else {
+      ann.deleted = true;
+      await ann.saveTx();
+    }
+    return { deleted: true, key: String(key) };
+  };
 
   // ---------- cite ----------
   // Extra export formats beyond bibliography/citation/bibtex, via installed

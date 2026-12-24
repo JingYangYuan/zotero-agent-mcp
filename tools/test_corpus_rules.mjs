@@ -500,8 +500,11 @@ test("Settings i18n isolation, concise labels, custom example, and PDF note atta
   // 3. PDF note composer + sidebar attach button + Zotero-Agent createPDFAnnotation
   assert.ok(readerHtml.includes('id="btn-sel-note"') && readerHtml.includes('id="note-popover"'), "reader.html must include note button & popover");
   assert.ok(readerJs.includes("state.bridge.addPDFAnnotation(") && readerJs.includes("state.bridge.getLastAgentReply("), "reader.js must wire note saving & AI reply fill");
-  assert.ok(agentJs.includes("state.bridge.attachToPDF(") && agentJs.includes('pdfBtn.textContent = "挂回 PDF"'), "agent.js must include 挂回 PDF button");
+  assert.ok(readerJs.includes("renderBlockAnnotations") && readerJs.includes('type === "annotations-updated"') && readerJs.includes("isTranslation"), "reader.js must sync/render PDF annotations & track translation selections");
+  assert.ok(agentJs.includes("state.bridge.attachToPDF(") && agentJs.includes('saveBtn.textContent = "存笔记"') && agentJs.includes('childBtn.textContent = "子笔记"'), "agent.js must wire 存笔记 to attachToPDF and keep 子笔记");
   assert.ok(mcpJs.includes("this.createPDFAnnotation = createPDFAnnotation;") && mcpJs.includes("hAnnotationsDispatch"), "zotero-agent-mcp.js must expose createPDFAnnotation & POST annotations route");
+  assert.ok(mcpJs.includes("this.getPDFAnnotations =") && mcpJs.includes("this.updatePDFAnnotation =") && mcpJs.includes("this.deletePDFAnnotation ="), "zotero-agent-mcp.js must expose annotation CRUD helpers");
+  assert.ok(mcpJs.includes('if (annType === "highlight" || annType === "underline")') && mcpJs.includes("ann.annotationText = rawText;"), "createPDFAnnotation must only set annotationText on highlight/underline");
 
   // 4. Numbered reference <ol><li> must reset inherited text-indent so numbers never overlap text
   const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
