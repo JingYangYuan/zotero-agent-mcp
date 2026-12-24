@@ -40,9 +40,8 @@ def draw_icon(size):
     d = ImageDraw.Draw(img)
 
     r = int(s * 0.22)
-    border = max(SS, int(s * 0.068))
-    # Crisp white body + Zotero-red border matching Zotero-Agent's exact rounded square
-    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=r, fill=WHITE, outline=RED, width=border)
+    # Crisp borderless white rounded square matching Zotero-Agent's exact geometry
+    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=r, fill=WHITE)
 
     def P(x, y):
         return (x * s, y * s)
@@ -78,7 +77,7 @@ def draw_icon(size):
 
 def write_svgs():
     icon_96_svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
-  <rect x="3.25" y="3.25" width="89.5" height="89.5" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="6.5"/>
+  <rect width="96" height="96" rx="21" fill="#ffffff"/>
   <g fill="#cc2936">
     <polygon points="21.1,69.1 41.3,24.5 49.9,24.5 31.7,69.1"/>
     <polygon points="41.3,24.5 49.9,24.5 70.1,69.1 59.5,69.1"/>
@@ -96,7 +95,7 @@ def write_svgs():
 </svg>
 """
     small_svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="{w}" height="{w}">
-  <rect x="4" y="4" width="88" height="88" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="8"/>
+  <rect width="96" height="96" rx="21" fill="#ffffff"/>
   <g fill="#cc2936">
     <polygon points="22.5,70 43.2,23 52.8,23 33.8,70"/>
     <polygon points="43.2,23 52.8,23 73.5,70 62.2,70"/>

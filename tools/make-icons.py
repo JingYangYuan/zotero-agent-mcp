@@ -64,8 +64,7 @@ def draw_a_icon_hi(size):
     d = ImageDraw.Draw(img)
 
     r = int(s * 0.22)
-    border = max(SS, int(s * 0.068))
-    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=r, fill=WHITE, outline=RED, width=border)
+    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=r, fill=WHITE)
 
     def P(x, y):
         return (x * s, y * s)
@@ -163,7 +162,7 @@ def main():
   </g>
   <!-- Right half: Agent-Zotero (white + #cc2936 border + A + node cluster) -->
   <g clip-path="url(#clip-right)">
-    <rect x="3.25" y="3.25" width="89.5" height="89.5" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="6.5"/>
+    <rect width="96" height="96" rx="21" fill="#ffffff"/>
     <g fill="#cc2936">
       <polygon points="21.1,69.1 41.3,24.5 49.9,24.5 31.7,69.1"/>
       <polygon points="41.3,24.5 49.9,24.5 70.1,69.1 59.5,69.1"/>

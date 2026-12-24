@@ -15,7 +15,7 @@
         </svg>
       </button>
       <svg id="az-reader-logo" class="zr-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="18" height="18" aria-hidden="true">
-        <rect x="4" y="4" width="88" height="88" rx="19" fill="#ffffff" stroke="#cc2936" stroke-width="8"/>
+        <rect width="96" height="96" rx="21" fill="#ffffff"/>
         <g fill="#cc2936">
           <polygon points="22.5,70 43.2,23 52.8,23 33.8,70"/>
           <polygon points="43.2,23 52.8,23 73.5,70 62.2,70"/>
@@ -179,19 +179,50 @@
   <div class="zr-workspace">
     <aside id="outline-pane" class="zr-outline collapsed">
       <div class="zr-search-box">
-        <input id="search-input" type="search" placeholder="检索原文或译文…" />
+        <div class="zr-search-input-wrap">
+          <input id="search-input" type="search" placeholder="检索原文或译文…" />
+          <button id="btn-search-clear" class="zr-search-clear" type="button" title="清除检索" hidden>×</button>
+        </div>
+        <div id="search-nav-inline" class="zr-search-nav-inline" hidden>
+          <span id="search-count" class="zr-search-count">0 项</span>
+          <div class="zr-search-nav-btns">
+            <button id="btn-search-first" class="zr-snav-btn" type="button" title="第一个匹配">⇤</button>
+            <button id="btn-search-prev" class="zr-snav-btn" type="button" title="上一个匹配 (Shift+Enter)">↑</button>
+            <button id="btn-search-next" class="zr-snav-btn" type="button" title="下一个匹配 (Enter)">↓</button>
+            <button id="btn-search-last" class="zr-snav-btn" type="button" title="最后一个匹配">⇥</button>
+          </div>
+        </div>
       </div>
-      <div class="zr-outline-heading">目录</div>
+      <div id="search-results" class="zr-search-results" hidden></div>
+      <div id="outline-heading" class="zr-outline-heading">目录</div>
       <nav id="outline-list" class="zr-outline-list"></nav>
     </aside>
 
-    <main id="reader-main" class="zr-main">
-      <div id="loading-state" class="zr-loading">
-        <div class="zr-spinner"></div>
-        <p id="loading-text">正在准备阅读内容…</p>
+    <div class="zr-main-wrap">
+      <main id="reader-main" class="zr-main">
+        <div id="loading-state" class="zr-loading">
+          <div class="zr-spinner"></div>
+          <p id="loading-text">正在准备阅读内容…</p>
+        </div>
+        <article id="blocks-container" class="zr-page"></article>
+      </main>
+      <div id="reader-bottom-nav" class="zr-bottom-nav" role="navigation" aria-label="页面与检索导航">
+        <button id="btn-nav-first" class="zr-bnav-btn" type="button" title="最前 / 首个匹配">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.5v9M11.5 3.5L6.5 8l5 4.5"/></svg>
+        </button>
+        <button id="btn-nav-prev" class="zr-bnav-btn" type="button" title="后退 / 上一个匹配">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>
+        </button>
+        <span id="nav-counter" class="zr-bnav-counter">p.1</span>
+        <button id="btn-nav-clear-search" class="zr-bnav-clear" type="button" title="退出检索高亮" hidden>×</button>
+        <button id="btn-nav-next" class="zr-bnav-btn" type="button" title="前进 / 下一个匹配">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+        </button>
+        <button id="btn-nav-last" class="zr-bnav-btn" type="button" title="最后 / 末个匹配">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5v9M4.5 3.5L9.5 8l-5 4.5"/></svg>
+        </button>
       </div>
-      <article id="blocks-container" class="zr-page"></article>
-    </main>
+    </div>
   </div>
 
   <!-- Glossary Modal -->

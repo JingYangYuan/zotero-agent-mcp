@@ -1958,4 +1958,44 @@ await test("Chat tab renaming supports manual & Agent naming and ignores built-i
   assert.equal(sanitizeSessionTitle(""), "对话 1");
 });
 
+await test("Reader search highlights matches with jump list & bottom nav, and Agent-Zotero/split icons drop outer red border", () => {
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+
+  for (const id of [
+    "search-nav-inline",
+    "search-results",
+    "btn-search-first",
+    "btn-search-prev",
+    "btn-search-next",
+    "btn-search-last",
+    "reader-bottom-nav",
+    "btn-nav-first",
+    "btn-nav-prev",
+    "btn-nav-next",
+    "btn-nav-last",
+  ]) {
+    assert.ok(readerHtml.includes(`id="${id}"`), `reader.html missing #${id}`);
+  }
+  assert.ok(readerCss.includes("mark.cc-search-hl") && readerCss.includes(".zr-bottom-nav"));
+  assert.ok(
+    readerJs.includes("function jumpToSearchMatch(") &&
+      readerJs.includes("function jumpToDocumentEdgeOrPage(") &&
+      readerJs.includes("mark.cc-search-hl"),
+    "reader.js must implement highlighted search jump navigation and bottom nav bar",
+  );
+
+  for (const svgRel of [
+    "plugin/agent-zotero/icons/icon.svg",
+    "plugin/agent-zotero/icons/icon-16.svg",
+    "plugin/agent-zotero/icons/icon-20.svg",
+    "plugin/icons/addon-split.svg",
+  ]) {
+    const svg = fs.readFileSync(path.join(rootDir, svgRel), "utf8");
+    assert.ok(!/<rect[^>]*stroke="#cc2936"/i.test(svg), `${svgRel} must not keep outer red rect border`);
+  }
+  assert.ok(!/<rect[^>]*stroke="#cc2936"/i.test(readerHtml), "reader.html inline brand SVG must not keep outer red rect border");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
