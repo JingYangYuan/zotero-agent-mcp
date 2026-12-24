@@ -38,6 +38,7 @@
     agentPanelIframe: null,
     agentPanelBridge: null,
     agentPanelListener: null,
+    pendingAgentQuote: null,
     readerListeners: [],
     injectedToolbarGroups: new Set(),
     windowCleanup: new Map(), // window -> cleanup fns
@@ -1720,7 +1721,19 @@
 
   function pushAgentPanelUpdate(parentItem, messages, extra = {}) {
     try {
-      if (state.activeAgentItem && parentItem && state.activeAgentItem.key !== parentItem.key) return;
+      let resolvedParent = parentItem;
+      if (resolvedParent && typeof resolvedParent.isAttachment === "function" && resolvedParent.isAttachment()) {
+        resolvedParent = resolveRegularAndAttachment(resolvedParent).parent || resolvedParent;
+      }
+      if (state.activeAgentItem && resolvedParent && state.activeAgentItem.key !== resolvedParent.key) return;
+      if (extra && extra.pendingQuote !== undefined) {
+        const targetKey =
+          (resolvedParent && resolvedParent.key) || (state.activeAgentItem && state.activeAgentItem.key) || "";
+        state.pendingAgentQuote =
+          extra.pendingQuote && extra.pendingQuote.text
+            ? { itemKey: targetKey, quote: extra.pendingQuote }
+            : null;
+      }
       const payload = Object.assign(
         {
           theme: resolveReadingTheme(),
@@ -1733,22 +1746,29 @@
         },
         extra,
       );
-      if (parentItem) {
-        payload.itemKey = parentItem.key;
-        payload.title = getItemTitle(parentItem);
+      if (resolvedParent) {
+        payload.itemKey = resolvedParent.key;
+        payload.title = getItemTitle(resolvedParent);
       }
       if (Array.isArray(messages)) {
         payload.messages = messages;
       }
+      let delivered = false;
       if (typeof state.agentPanelListener === "function") {
         state.agentPanelListener(payload);
-        return;
+        delivered = true;
+      } else {
+        const iframe = state.agentPanelIframe;
+        if (iframe && iframe.contentWindow) {
+          const cw = iframe.contentWindow.wrappedJSObject || iframe.contentWindow;
+          if (typeof cw.onAgentZoteroPanelUpdate === "function") {
+            cw.onAgentZoteroPanelUpdate(payload);
+            delivered = true;
+          }
+        }
       }
-      const iframe = state.agentPanelIframe;
-      if (!iframe || !iframe.contentWindow) return;
-      const cw = iframe.contentWindow.wrappedJSObject || iframe.contentWindow;
-      if (typeof cw.onAgentZoteroPanelUpdate === "function") {
-        cw.onAgentZoteroPanelUpdate(payload);
+      if (delivered && payload.pendingQuote !== undefined) {
+        state.pendingAgentQuote = null;
       }
     } catch (e) {}
   }
@@ -2490,7 +2510,7 @@
     return panel;
   }
 
-  async function openAgentPanel(item, ownerWin) {
+  async function openAgentPanel(item, ownerWin, opts = {}) {
     const win = ownerWin || global.Zotero.getMainWindow();
     if (!win) return;
     const panel = ensureAgentPanel(win);
@@ -2505,17 +2525,28 @@
     const resolved = item ? resolveRegularAndAttachment(item).parent : getActiveReaderOrSelectedItem(win);
     if (resolved) {
       state.activeAgentItem = resolved;
+      if (opts && opts.pendingQuote && opts.pendingQuote.text) {
+        state.pendingAgentQuote = { itemKey: resolved.key, quote: opts.pendingQuote };
+      }
       const { attachment } = resolveRegularAndAttachment(item || resolved);
       const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
       const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
       const citeIndex = await getCiteIndex(resolved.key);
-      pushAgentPanelUpdate(resolved, session.messages || [], {
+      const extra = {
         citeIndex,
         sessions: buildSessionSummaries(resolved.key, sessionData),
         activeSessionId: sessionData.activeId,
         streaming: running,
         statusText: running ? "思考中…" : "已就绪",
-      });
+      };
+      if (
+        state.pendingAgentQuote &&
+        state.pendingAgentQuote.quote &&
+        (!state.pendingAgentQuote.itemKey || state.pendingAgentQuote.itemKey === resolved.key)
+      ) {
+        extra.pendingQuote = state.pendingAgentQuote.quote;
+      }
+      pushAgentPanelUpdate(resolved, session.messages || [], extra);
       // Kick off background PDF -> MD conversion & translation whenever companion reading is opened
       if (attachment) ensurePreparedInBackground(resolved, attachment);
     } else {
@@ -2618,10 +2649,10 @@
     return null;
   }
 
-  async function openRightCompanionPane(reader) {
+  async function openRightCompanionPane(reader, opts = {}) {
     const win = (reader && reader._window) || global.Zotero.getMainWindow();
     const item = reader ? getReaderItem(reader) : null;
-    await openAgentPanel(item, win);
+    await openAgentPanel(item, win, opts);
   }
 
   function createToolbarGroup(doc, reader, item) {
@@ -2763,8 +2794,7 @@
       quoteBtn.addEventListener("click", async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        await openRightCompanionPane(reader);
-        pushAgentPanelUpdate(item, null, {
+        await openRightCompanionPane(reader, {
           pendingQuote: { text, page: page || null, blockId: "" },
         });
       });
@@ -3412,12 +3442,11 @@
           closeAgentPanel(win);
           return false;
         }
-        await openAgentPanel(parent, win);
-        if (quote) {
-          pushAgentPanelUpdate(parent, win, {
-            pendingQuote: { text: String(quote), page: page || null, blockId: blockId || "" },
-          });
-        }
+        await openAgentPanel(
+          parent,
+          win,
+          quote ? { pendingQuote: { text: String(quote), page: page || null, blockId: blockId || "" } } : {},
+        );
         return true;
       },
 
@@ -3595,6 +3624,8 @@
     } catch (e) {}
     state.agentPanelIframe = null;
     state.agentPanelReady = false;
+    state.agentPanelListener = null;
+    state.pendingAgentQuote = null;
 
     for (const grp of state.injectedToolbarGroups) {
       try {
@@ -3771,6 +3802,37 @@
       }
       const citeIndex = item ? await getCiteIndex(item.key) : null;
       const detected = await Runner.detectCLIs(prefs);
+      let pendingQuote = null;
+      if (
+        state.pendingAgentQuote &&
+        state.pendingAgentQuote.quote &&
+        (!state.pendingAgentQuote.itemKey || (item && state.pendingAgentQuote.itemKey === item.key))
+      ) {
+        pendingQuote = state.pendingAgentQuote.quote;
+        state.pendingAgentQuote = null;
+      }
+      const snapshot = {
+        theme,
+        itemKey: item ? item.key : "",
+        title: item ? getItemTitle(item) : "",
+        backend,
+        model,
+        thinking,
+        thinkingOptions,
+        modelChoices: [],
+        customTemplate,
+        libraryScope,
+        fontSize,
+        lineHeight,
+        font,
+        citeIndex,
+        sessions,
+        activeSessionId,
+        messages: msgs,
+        streaming: running,
+        statusText: running ? "思考中…" : "已就绪",
+      };
+      if (pendingQuote) snapshot.pendingQuote = pendingQuote;
       return {
         bridge,
         md: MD,
@@ -3791,27 +3853,7 @@
         detected,
         presets: Constants.CLI_PRESETS,
         quickPrompts: getEffectiveQuickPrompts(),
-        snapshot: {
-          theme,
-          itemKey: item ? item.key : "",
-          title: item ? getItemTitle(item) : "",
-          backend,
-          model,
-          thinking,
-          thinkingOptions,
-          modelChoices: [],
-          customTemplate,
-          libraryScope,
-          fontSize,
-          lineHeight,
-          font,
-          citeIndex,
-          sessions,
-          activeSessionId,
-          messages: msgs,
-          streaming: running,
-          statusText: running ? "思考中…" : "已就绪",
-        },
+        snapshot,
       };
     },
   };

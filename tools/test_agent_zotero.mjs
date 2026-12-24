@@ -1407,4 +1407,82 @@ await test("PDF annotations read Zotero 7-11 Item[] objects, direct properties, 
   assert.equal(focusChecks.length, 1, "duplicate focus-block handler in reader.js must be removed");
 });
 
+await test("pendingQuote survives cold-start sidebar opening and is consumed on bootstrap", async () => {
+  const companionCode = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(
+    !companionCode.includes("pushAgentPanelUpdate(parent, win,"),
+    "reader bridge openAgentPanel must never pass win as messages",
+  );
+  assert.ok(
+    companionCode.includes("openRightCompanionPane(reader, {\n          pendingQuote:"),
+    "AZ 引用 must pass pendingQuote through openRightCompanionPane",
+  );
+  assert.ok(
+    companionCode.includes("pendingAgentQuote: null"),
+    "companion state must track pendingAgentQuote for cold-start sidebar boot",
+  );
+  assert.ok(
+    companionCode.includes("if (pendingQuote) snapshot.pendingQuote = pendingQuote;"),
+    "getAgentBootstrap must forward buffered pendingQuote in snapshot",
+  );
+
+  // Behavioral check in an isolated sandbox where the iframe listener is not registered yet
+  const sb = loadPluginSandbox();
+  const fakeParent = {
+    key: "ITEMCOLD",
+    id: 101,
+    libraryID: 1,
+    isRegularItem: () => true,
+    isAttachment: () => false,
+    getField: (f) => (f === "title" ? "Cold Start Paper" : ""),
+    getAttachments: () => [],
+  };
+  const fakeAtt = {
+    key: "ATTCOLD1",
+    id: 102,
+    libraryID: 1,
+    parentItemID: 101,
+    isRegularItem: () => false,
+    isAttachment: () => true,
+    getField: () => "",
+  };
+  sb.Zotero.Items = { get: (id) => (id === 101 ? fakeParent : null) };
+  sb.Zotero.getMainWindow = () => ({
+    document: {
+      getElementById: () => null,
+    },
+    Zotero_Tabs: { selectedID: "" },
+  });
+  sb.Zotero.getActiveZoteroPane = () => ({
+    getSelectedItems: () => [fakeAtt],
+  });
+
+  // Load a small instrumented copy that lets us trigger pushAgentPanelUpdate directly while cold
+  const instrumented = companionCode.replace(
+    "global.CLICompanion = exported;",
+    "exported.__test = { state, pushAgentPanelUpdate };\n  global.CLICompanion = exported;",
+  );
+  const vmCtx = vm.createContext(sb);
+  vm.runInContext(instrumented, vmCtx, { filename: "companion-cold.js" });
+  const comp = sb.AgentZotero;
+  comp.__test.state.activeAgentItem = fakeParent;
+  comp.__test.state.agentPanelListener = null;
+  comp.__test.state.agentPanelIframe = null;
+
+  // Cold-start quote push (passing attachment item — must still resolve to parent!)
+  comp.__test.pushAgentPanelUpdate(fakeAtt, null, {
+    pendingQuote: { text: "测试冷启动引用段落", page: 6, blockId: "b0045" },
+  });
+  assert.equal(comp.__test.state.pendingAgentQuote?.quote?.text, "测试冷启动引用段落");
+
+  const boot1 = await comp.getAgentBootstrap();
+  assert.deepEqual(
+    boot1.snapshot.pendingQuote,
+    { text: "测试冷启动引用段落", page: 6, blockId: "b0045" },
+    "first bootstrap must deliver buffered pendingQuote",
+  );
+  const boot2 = await comp.getAgentBootstrap();
+  assert.equal(boot2.snapshot.pendingQuote, undefined, "buffered pendingQuote must be consumed after first bootstrap");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
