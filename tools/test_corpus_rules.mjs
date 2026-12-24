@@ -172,6 +172,16 @@ test("reader.js/reader.css fix justified inline citation wrapping and footnote <
   assert.ok(!bodyHtml.includes("az-cite-sup") && !bodyHtml.includes("az-cite-ref") && !bodyHtml.includes("[1]"), "citeMode: 'none' must never emit [1] hyperlinks");
   const aiHtml = MD.renderMarkdown("核心结论[b0003]", { citeMode: "sup", citeIndex: MD.buildCiteIndex({ blocks: [{ id: "b0003", page: 1, type: "paragraph", text: "Test" }] }) });
   assert.ok(aiHtml.includes("az-cite-ref") && aiHtml.includes(">[1]</a>"), "citeMode: 'sup' must still link [b0003] as [1] for AI chat/summary");
+
+  // Ordered list numbering preservation & 0./year exclusion
+  assert.equal(MD.renderMarkdown("4. 投票。内容", { citeMode: "none" }), '<ol start="4"><li>投票。内容</li></ol>');
+  assert.equal(MD.renderMarkdown("5. 教育获得。内容", { citeMode: "none" }), '<ol start="5"><li>教育获得。内容</li></ol>');
+  assert.equal(MD.renderMarkdown("6. 离开社交场合。内容", { citeMode: "none" }), '<ol start="6"><li>离开社交场合。内容</li></ol>');
+  assert.equal(MD.renderMarkdown("7. 迁移。内容", { citeMode: "none" }), '<ol start="7"><li>迁移。内容</li></ol>');
+  assert.equal(MD.renderMarkdown("1. A\n2. B", { citeMode: "none" }), "<ol><li>A</li><li>B</li></ol>");
+  assert.equal(MD.renderMarkdown("2. A\n5. B", { citeMode: "none" }), '<ol start="2"><li>A</li><li value="5">B</li></ol>');
+  assert.ok(MD.renderMarkdown("0. 1 = \\frac{\\psi}{\\varepsilon}", { citeMode: "none" }).startsWith("<p>"), "0. decimal must not become <ol>");
+  assert.ok(MD.renderMarkdown('1972. "A Process of Residential Segregation"', { citeMode: "none" }).startsWith("<p>"), "4-digit year must not become <ol>");
   assert.ok(readerCss.includes("overflow-wrap: anywhere"), "footnotes must wrap long URLs cleanly");
 
   // Extract parseFootnoteLead & buildFootnoteMap directly from reader.js and test real cases

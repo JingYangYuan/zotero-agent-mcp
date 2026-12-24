@@ -959,6 +959,8 @@
     return null;
   }
 
+  const ORDERED_LIST_RE = /^([1-9]\d{0,2})[.)]\s+(.*)$/;
+
   function renderMarkdownInternal(input, citeState) {
     const src = String(input ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (!src.trim()) return "";
@@ -1153,14 +1155,23 @@
         continue;
       }
 
-      // Ordered list
-      if (/^\d+[.)]\s+/.test(trimmed)) {
+      // Ordered list (preserve explicit start number & non-consecutive item values; exclude 0. and 4-digit years)
+      const olFirst = trimmed.match(ORDERED_LIST_RE);
+      if (olFirst) {
+        const firstNum = parseInt(olFirst[1], 10);
         const items = [];
-        while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-          items.push(`<li>${renderInline(lines[i].trim().replace(/^\d+[.)]\s+/, ""), citeState)}</li>`);
+        let expected = firstNum;
+        while (i < lines.length) {
+          const om = lines[i].trim().match(ORDERED_LIST_RE);
+          if (!om) break;
+          const num = parseInt(om[1], 10);
+          const valAttr = num !== expected ? ` value="${num}"` : "";
+          items.push(`<li${valAttr}>${renderInline(om[2], citeState)}</li>`);
+          expected = num + 1;
           i++;
         }
-        html.push(`<ol>${items.join("")}</ol>`);
+        const startAttr = firstNum !== 1 ? ` start="${firstNum}"` : "";
+        html.push(`<ol${startAttr}>${items.join("")}</ol>`);
         continue;
       }
 
@@ -1189,7 +1200,7 @@
           looksLikeJsonStart(next) ||
           /^#{1,6}\s+/.test(next) ||
           /^[-*+]\s+/.test(next) ||
-          /^\d+[.)]\s+/.test(next) ||
+          ORDERED_LIST_RE.test(next) ||
           /^(?:---|\*\*\*|___)\s*$/.test(next) ||
           (next.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
         ) {
