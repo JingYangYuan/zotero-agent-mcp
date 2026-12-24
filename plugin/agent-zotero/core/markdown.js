@@ -80,16 +80,30 @@
     ["\\parallel", "∥"], ["\\times", "×"], ["\\cdot", "·"], ["\\div", "÷"],
     ["\\pm", "±"], ["\\mp", "∓"], ["\\circ", "∘"], ["\\oplus", "⊕"], ["\\otimes", "⊗"],
     ["\\Rightarrow", "⇒"], ["\\Leftarrow", "⇐"], ["\\Leftrightarrow", "⇔"],
+    ["\\Longrightarrow", "⟹"], ["\\Longleftarrow", "⟸"], ["\\Longleftrightarrow", "⟺"],
+    ["\\longrightarrow", "⟶"], ["\\longleftarrow", "⟵"], ["\\longleftrightarrow", "⟷"],
     ["\\rightarrow", "→"], ["\\leftarrow", "←"], ["\\leftrightarrow", "↔"],
+    ["\\uparrow", "↑"], ["\\downarrow", "↓"], ["\\updownarrow", "↕"],
+    ["\\nearrow", "↗"], ["\\searrow", "↘"],
+    ["\\implies", "⇒"], ["\\impliedby", "⇐"], ["\\iff", "⇔"], ["\\gets", "←"],
     ["\\mapsto", "↦"], ["\\to", "→"],
     ["\\notin", "∉"], ["\\in", "∈"], ["\\subseteq", "⊆"], ["\\subset", "⊂"],
     ["\\supseteq", "⊇"], ["\\supset", "⊃"], ["\\cup", "∪"], ["\\cap", "∩"],
-    ["\\emptyset", "∅"], ["\\forall", "∀"], ["\\exists", "∃"], ["\\neg", "¬"],
+    ["\\setminus", "∖"], ["\\varnothing", "∅"], ["\\emptyset", "∅"],
+    ["\\cong", "≅"], ["\\asymp", "≍"], ["\\doteq", "≐"], ["\\ll", "≪"], ["\\gg", "≫"],
+    ["\\preceq", "⪯"], ["\\succeq", "⪰"], ["\\prec", "≺"], ["\\succ", "≻"],
+    ["\\vdash", "⊢"], ["\\models", "⊨"], ["\\bot", "⊥"], ["\\top", "⊤"],
+    ["\\mid", "∣"], ["\\nmid", "∤"], ["\\bullet", "•"], ["\\diamond", "◇"],
+    ["\\triangle", "△"], ["\\angle", "∠"],
+    ["\\forall", "∀"], ["\\exists", "∃"], ["\\neg", "¬"],
     ["\\wedge", "∧"], ["\\vee", "∨"], ["\\langle", "⟨"], ["\\rangle", "⟩"],
     ["\\cdots", "⋯"], ["\\ldots", "…"], ["\\vdots", "⋮"], ["\\ddots", "⋱"], ["\\dots", "…"],
     ["\\qquad", "  "], ["\\quad", " "], ["\\,", " "], ["\\;", " "], ["\\:", " "], ["\\!", ""],
     ["\\textstyle", ""], ["\\displaystyle", ""], ["\\scriptstyle", ""],
-    ["\\left", ""], ["\\right", ""], ["\\bigl", ""], ["\\bigr", ""], ["\\Bigl", ""], ["\\Bigr", ""], ["\\big", ""], ["\\Big", ""],
+    ["\\limits", ""], ["\\nolimits", ""],
+    ["\\left", ""], ["\\right", ""],
+    ["\\biggl", ""], ["\\biggr", ""], ["\\Biggl", ""], ["\\Biggr", ""], ["\\bigg", ""], ["\\Bigg", ""],
+    ["\\bigl", ""], ["\\bigr", ""], ["\\Bigl", ""], ["\\Bigr", ""], ["\\big", ""], ["\\Big", ""],
     ["\\ln", '<span class="cc-math-rm">ln</span>'],
     ["\\log", '<span class="cc-math-rm">log</span>'],
     ["\\exp", '<span class="cc-math-rm">exp</span>'],
@@ -111,32 +125,60 @@
     ["\\\\", "<br />"],
   ];
 
+  function readLatexEnv(src, startIdx) {
+    const open = src.slice(startIdx).match(/^\\begin\s*\{(array|aligned|align\*?|gathered|cases)\}(?:\s*\{([^}]*)\})?/);
+    if (!open) return null;
+    const envName = open[1];
+    const colSpec = (open[2] || "").replace(/\s+/g, "").toLowerCase();
+    const escName = envName.replace(/\*/g, "\\*");
+    const tokenRe = new RegExp(`\\\\(begin|end)\\s*\\{${escName}\\}`, "g");
+    tokenRe.lastIndex = startIdx + open[0].length;
+    let depth = 1;
+    let m;
+    while ((m = tokenRe.exec(src)) !== null) {
+      if (m[1] === "begin") depth++;
+      else depth--;
+      if (depth === 0) {
+        return {
+          envName,
+          colSpec,
+          body: src.slice(startIdx + open[0].length, m.index).trim(),
+          end: tokenRe.lastIndex,
+        };
+      }
+    }
+    return null;
+  }
+
+  function renderLatexEnvHtml(env, inline = false) {
+    const rows = env.body.split(/\\\\(?:\s*\[[^\]]*\])?/).map((r) => r.trim()).filter(Boolean);
+    const trs = rows
+      .map((row) => {
+        const cells = row.split(/(?<!\\)&/);
+        const tds = cells
+          .map((cell, ci) => {
+            const al = env.colSpec[ci] === "r" ? "right" : env.colSpec[ci] === "c" ? "center" : "left";
+            return `<td style="text-align:${al}">${renderMathText(cell)}</td>`;
+          })
+          .join("");
+        return `<tr>${tds}</tr>`;
+      })
+      .join("");
+    const cls =
+      (env.envName === "cases" ? "cc-math-array cc-math-cases" : "cc-math-array") +
+      (inline ? " cc-math-inline-array" : "");
+    return `<table class="${cls}"><tbody>${trs}</tbody></table>`;
+  }
+
   function renderMathText(raw) {
     let input = String(raw ?? "").trim();
     // Unwrap outer equation/align wrappers when present
     input = input.replace(/^\\begin\{(?:equation|eqnarray|displaymath)\*?\}|\s*\\end\{(?:equation|eqnarray|displaymath)\*?\}$/g, "").trim();
 
-    // Handle LaTeX alignment/array environments: array, aligned, align*, gathered, cases (allow space before {colSpec}!)
-    const envMatch = input.match(/^\\begin\s*\{(array|aligned|align\*?|gathered|cases)\}(?:\s*\{([^}]*)\})?([\s\S]*?)\\end\s*\{\1\}$/);
-    if (envMatch) {
-      const envName = envMatch[1];
-      const colSpec = (envMatch[2] || "").replace(/\s+/g, "").toLowerCase();
-      const body = envMatch[3].trim();
-      const rows = body.split(/\\\\(?:\s*\[[^\]]*\])?/).map((r) => r.trim()).filter(Boolean);
-      const trs = rows
-        .map((row) => {
-          const cells = row.split(/(?<!\\)&/);
-          const tds = cells
-            .map((cell, ci) => {
-              const al = colSpec[ci] === "r" ? "right" : colSpec[ci] === "c" ? "center" : "left";
-              return `<td style="text-align:${al}">${renderMathText(cell)}</td>`;
-            })
-            .join("");
-          return `<tr>${tds}</tr>`;
-        })
-        .join("");
-      const cls = envName === "cases" ? "cc-math-array cc-math-cases" : "cc-math-array";
-      return `<table class="${cls}"><tbody>${trs}</tbody></table>`;
+    // Handle LaTeX alignment/array environments ONLY when the single balanced env spans the whole expression
+    const wholeEnv = readLatexEnv(input, 0);
+    if (wholeEnv && wholeEnv.end === input.length) {
+      return renderLatexEnvHtml(wholeEnv, false);
     }
 
     // Extract trailing \tag{...} cleanly (e.g. \tag{A8} -> right-aligned (A8))
@@ -150,12 +192,14 @@
     let i = 0;
 
     while (i < input.length) {
-      // Inline \begin{array}...\end{array} embedded inside a larger math expression (allow space before {colSpec}!)
-      const subEnv = input.slice(i).match(/^\\begin\s*\{(array|aligned|align\*?|gathered|cases)\}(?:\s*\{([^}]*)\})?([\s\S]*?)\\end\s*\{\1\}/);
-      if (subEnv) {
-        out += renderMathText(subEnv[0]);
-        i += subEnv[0].length;
-        continue;
+      // Inline balanced \begin{array}...\end{array} embedded inside a larger math expression
+      if (input.startsWith("\\begin", i)) {
+        const subEnv = readLatexEnv(input, i);
+        if (subEnv) {
+          out += renderLatexEnvHtml(subEnv, true);
+          i = subEnv.end;
+          continue;
+        }
       }
 
       // Handle \frac {a} {b}, \dfrac {a} {b}, \tfrac {a} {b} (ALLOW whitespace before both braces!)
@@ -167,6 +211,21 @@
           const den = readBracedGroup(input, num.end + wsSkip);
           if (den) {
             out += `<span class="cc-frac"><span class="cc-num">${renderMathText(num.content)}</span><span class="cc-den">${renderMathText(den.content)}</span></span>`;
+            i = den.end;
+            continue;
+          }
+        }
+      }
+
+      // Handle \binom {n} {k}, \tbinom, \dbinom
+      const binomMatch = input.slice(i).match(/^\\[dt]?binom\s*\{/);
+      if (binomMatch) {
+        const num = readBracedGroup(input, i + binomMatch[0].length - 1);
+        if (num) {
+          const wsSkip = input.slice(num.end).match(/^\s*/)[0].length;
+          const den = readBracedGroup(input, num.end + wsSkip);
+          if (den) {
+            out += `(<span class="cc-frac cc-binom"><span class="cc-num">${renderMathText(num.content)}</span><span class="cc-den">${renderMathText(den.content)}</span></span>)`;
             i = den.end;
             continue;
           }
@@ -257,10 +316,16 @@
         i += calLegacy[0].length;
         continue;
       }
-      const accLegacy = input.slice(i).match(/^\\(widehat|hat|widetilde|tilde)\s*([A-Za-z])/);
+      const accLegacy = input.slice(i).match(/^\\(widehat|hat|widetilde|tilde|bar|overline|vec|dot)\s*(\\[a-zA-Z]+|[A-Za-z])/);
       if (accLegacy) {
-        const mark = accLegacy[1].includes("tilde") ? "\u0303" : "\u0302";
-        out += `${escapeHtml(accLegacy[2])}${mark}`;
+        const cmd = accLegacy[1];
+        const inner = renderMathText(accLegacy[2]);
+        if (cmd === "bar" || cmd === "overline") {
+          out += `<span class="cc-overline">${inner}</span>`;
+        } else {
+          const marks = { hat: "\u0302", widehat: "\u0302", tilde: "\u0303", widetilde: "\u0303", vec: "\u20d7", dot: "\u0307" };
+          out += `${inner}${marks[cmd] || "\u0302"}`;
+        }
         i += accLegacy[0].length;
         continue;
       }
@@ -749,10 +814,23 @@
       stash(`<span class="cc-math-inline" title="${escapeHtml(expr.trim())}">${renderMathText(expr)}</span>`),
     );
 
+    // Protect mid-line display math $$...$$ before single-dollar pass
+    s = s.replace(/\$\$([^$\n]+?)\$\$/g, (_, expr) =>
+      stash(`<span class="cc-math-inline" title="${escapeHtml(expr.trim())}">${renderMathText(expr)}</span>`),
+    );
+
     // Protect inline math $...$ (avoid currency like $100)
     s = s.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (m, expr) => {
       if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return m;
       return stash(`<span class="cc-math-inline" title="${escapeHtml(expr)}">${renderMathText(expr)}</span>`);
+    });
+
+    // Conservative pass for space-padded unambiguous math (e.g. "$ X $", "$ \beta_1 $")
+    s = s.replace(/\$\s*([^$\n]{1,120}?)\s*\$/g, (m, expr) => {
+      const t = expr.trim();
+      if (!t || /^\d+(?:[.,]\d+)?$/.test(t)) return m;
+      if (!(/[\\^_{}]/.test(t) || /^[A-Za-z]$/.test(t))) return m;
+      return stash(`<span class="cc-math-inline" title="${escapeHtml(t)}">${renderMathText(t)}</span>`);
     });
 
     // Normalize stray LaTeX diacritics emitted by MinerU (e.g. vis-a\`-vis -> vis-à-vis, \'e -> é)
@@ -832,16 +910,17 @@
     const renderTableText = (chunk) => {
       const decoded = decodeBasicEntities(chunk);
       let res = "";
-      if (!decoded.includes("$")) {
+      if (!decoded.includes("$") && !decoded.includes("\\(")) {
         res = escapeHtml(decoded);
       } else {
-        // Safely render inline LaTeX math inside table cells (e.g. $R^2$, $\pi_0$) without risking *** italic collisions
+        // Safely render inline LaTeX math inside table cells ($...$ and \(...\)) without risking *** italic collisions
         let p = 0;
-        const mathRe = /\$([^\s$\n][^$\n]{0,58}?[^\s$\n]|[^\s$\n])\$/g;
+        const mathRe = /\\\(([^)\n]{1,240}?)\\\)|\$([^\s$\n][^$\n]{0,238}?[^\s$\n]|[^\s$\n])\$/g;
         let mm;
         while ((mm = mathRe.exec(decoded)) !== null) {
           if (mm.index > p) res += escapeHtml(decoded.slice(p, mm.index));
-          res += `<span class="cc-math-inline" title="${escapeHtml(mm[1])}">${renderMathText(mm[1])}</span>`;
+          const expr = mm[1] !== undefined ? mm[1] : mm[2];
+          res += `<span class="cc-math-inline" title="${escapeHtml(expr)}">${renderMathText(expr)}</span>`;
           p = mathRe.lastIndex;
         }
         if (p < decoded.length) res += escapeHtml(decoded.slice(p));
@@ -1023,42 +1102,69 @@
         continue;
       }
 
-      // Display math $$...$$
+      // Display math $$...$$ (supports trailing prose on the closing line, e.g. "$$ where $\sigma > 0$")
       if (trimmed.startsWith("$$")) {
-        if (trimmed.endsWith("$$") && trimmed.length > 4) {
-          html.push(renderDisplayMathBlock(trimmed.slice(2, -2)));
-          i++;
+        const closeSame = trimmed.indexOf("$$", 2);
+        if (closeSame !== -1) {
+          html.push(renderDisplayMathBlock(trimmed.slice(2, closeSame)));
+          const tail = trimmed.slice(closeSame + 2).trim();
+          if (tail) {
+            lines[i] = tail;
+          } else {
+            i++;
+          }
           continue;
         }
         const buf = [trimmed.slice(2)];
         i++;
-        while (i < lines.length && !lines[i].trim().endsWith("$$")) {
+        let tail = "";
+        while (i < lines.length) {
+          const closePos = lines[i].indexOf("$$");
+          if (closePos !== -1) {
+            buf.push(lines[i].slice(0, closePos));
+            tail = lines[i].slice(closePos + 2).trim();
+            if (tail) {
+              lines[i] = tail;
+            } else {
+              i++;
+            }
+            break;
+          }
           buf.push(lines[i]);
-          i++;
-        }
-        if (i < lines.length) {
-          buf.push(lines[i].trim().slice(0, -2));
           i++;
         }
         html.push(renderDisplayMathBlock(buf.join("\n")));
         continue;
       }
 
-      // Display math \[ ... \]
+      // Display math \[ ... \] (supports trailing prose on the closing line)
       if (trimmed.startsWith("\\[")) {
-        if (trimmed.endsWith("\\]") && trimmed.length > 4) {
-          html.push(renderDisplayMathBlock(trimmed.slice(2, -2)));
-          i++;
+        const closeSame = trimmed.indexOf("\\]", 2);
+        if (closeSame !== -1) {
+          html.push(renderDisplayMathBlock(trimmed.slice(2, closeSame)));
+          const tail = trimmed.slice(closeSame + 2).trim();
+          if (tail) {
+            lines[i] = tail;
+          } else {
+            i++;
+          }
           continue;
         }
         const buf = [trimmed.slice(2)];
         i++;
-        while (i < lines.length && !lines[i].trim().endsWith("\\]")) {
+        while (i < lines.length) {
+          const closePos = lines[i].indexOf("\\]");
+          if (closePos !== -1) {
+            buf.push(lines[i].slice(0, closePos));
+            const tail = lines[i].slice(closePos + 2).trim();
+            if (tail) {
+              lines[i] = tail;
+            } else {
+              i++;
+            }
+            break;
+          }
           buf.push(lines[i]);
-          i++;
-        }
-        if (i < lines.length) {
-          buf.push(lines[i].trim().slice(0, -2));
           i++;
         }
         html.push(renderDisplayMathBlock(buf.join("\n")));
@@ -1175,12 +1281,12 @@
         continue;
       }
 
-      // Standalone image line
+      // Standalone image line (render inline LaTeX/Markdown in figcaption)
       const imgOnly = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
       if (imgOnly) {
         const safe = sanitizeUrl(imgOnly[2]);
         if (safe) {
-          html.push(`<figure class="cc-figure"><img src="${safe}" alt="${escapeHtml(imgOnly[1])}" />${imgOnly[1] ? `<figcaption>${escapeHtml(imgOnly[1])}</figcaption>` : ""}</figure>`);
+          html.push(`<figure class="cc-figure"><img src="${safe}" alt="${escapeHtml(imgOnly[1])}" />${imgOnly[1] ? `<figcaption>${renderInline(imgOnly[1], citeState)}</figcaption>` : ""}</figure>`);
           i++;
           continue;
         }

@@ -1686,4 +1686,34 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
   );
 });
 
+await test("Markdown renders figure-caption LaTeX, trailing-prose display math, sequential arrays, binom, gets, and unbraced accents", () => {
+  const stripFold = (h) => h.replace(/<details class="cc-fold cc-latex-fold">[\s\S]*?<\/details>/g, "");
+
+  // 1. Figure caption inline math: "图5 节点 $X$ 的马尔可夫毯"
+  const figHtml = MD.renderMarkdown("![图5 节点 $X$ 的马尔可夫毯](file:///a.jpg)", { citeMode: "none" });
+  assert.ok(figHtml.includes('<figcaption>图5 节点 <span class="cc-math-inline"'), `caption math failed: ${figHtml}`);
+  assert.ok(!stripFold(figHtml).replace(/<[^>]+>/g, "").includes("$X$"));
+
+  // 2. Display math with trailing prose on closing line
+  const dmHtml = MD.renderMarkdown("$$\nY_c = \\alpha + \\beta X_c\n$$ where $\\sigma > 0$ and $C_c$ denotes consumption.", { citeMode: "none" });
+  const dmPlain = stripFold(dmHtml).replace(/<[^>]+>/g, " ");
+  assert.ok(dmHtml.includes("cc-math-block") && dmHtml.includes("<p>where "), `trailing prose must split into <p>: ${dmHtml}`);
+  assert.ok(!dmPlain.includes("$") && dmPlain.includes("σ &gt; 0"), `residual $ in display math tail: ${dmPlain}`);
+
+  // 3. Sequential \begin{array}...\end{array} boxes
+  const seqHtml = MD.renderMarkdown(
+    "$$\n\\begin{array}{c} \\mathrm{early} \\\\ \\mathrm{inst} \\end{array} \\Rightarrow \\begin{array}{c} \\mathrm{current} \\\\ \\mathrm{inst} \\end{array}\n$$",
+    { citeMode: "none" },
+  );
+  const seqPlain = stripFold(seqHtml).replace(/<[^>]+>/g, " ");
+  assert.ok(seqHtml.includes("cc-math-inline-array") && seqPlain.includes("⇒"));
+  assert.ok(!seqPlain.includes("\\begin") && !seqPlain.includes("\\end"), `residual env cmd: ${seqPlain}`);
+
+  // 4. \binom, \gets, unbraced \widehat \beta
+  const miscHtml = MD.renderMarkdown("$\\binom{100}{1}$, $X \\gets Y \\gets Z$, ${ \\widehat \\beta } _ { W }$", { citeMode: "none" });
+  const miscPlain = stripFold(miscHtml).replace(/<[^>]+>/g, " ");
+  assert.ok(miscHtml.includes("cc-binom") && miscPlain.includes("←") && miscPlain.includes("β\u0302"));
+  assert.ok(!/\\(?:binom|gets|widehat)\b/.test(miscPlain), `residual cmd: ${miscPlain}`);
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
