@@ -459,10 +459,23 @@ await test("Exporter builds bilingual Markdown and self-contained HTML safely", 
 
 // 5. Python PyMuPDF extractor end-to-end test on a synthetic two-column PDF
 await test("Python PyMuPDF extractor handles 2-column order, headers, hyphenation, and headings", () => {
+  const scriptPath = path.join(rootDir, "helper/extract_pdf.py");
+  let hasFitz = false;
+  try {
+    execFileSync("python3", ["-c", "import fitz"], { stdio: "ignore" });
+    hasFitz = true;
+  } catch (e) {
+    hasFitz = false;
+  }
+  if (!hasFitz) {
+    execFileSync("python3", ["-m", "py_compile", scriptPath], { stdio: "inherit" });
+    console.log("    (skipped live PyMuPDF run: fitz not installed)");
+    return;
+  }
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-pdf-test-"));
   const pdfPath = path.join(tmpDir, "two_col.pdf");
   const jsonPath = path.join(tmpDir, "out.json");
-  const scriptPath = path.join(rootDir, "helper/extract_pdf.py");
 
   try {
     execFileSync(
