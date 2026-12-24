@@ -51,6 +51,7 @@
     sessionsMemory: new Map(), // itemKey -> { activeId, sessions: [{ id, title, messages, createdAt, updatedAt }] }
     docMemory: new Map(), // itemKey -> doc
     citeIndexMemory: new Map(), // itemKey -> citeIndex
+    itemTitleCache: new Map(), // ITEMKEY -> title
     parseJobs: new Map(), // itemKey -> Promise<doc>
     cleanJobs: new Map(), // itemKey -> Promise<doc>
     translateJobs: new Map(), // itemKey -> Promise<{ translations, done, total }>
@@ -1202,6 +1203,87 @@
     await saveSessions(itemKey, data);
   }
 
+  function extractCitedItemKeysFromMessages(messages) {
+    const out = [];
+    const seen = new Set();
+    const re = /(?:item|key|zotero)\s*[:：]\s*([A-Za-z0-9]{8})/gi;
+    for (const m of messages || []) {
+      const txt = m && typeof m.text === "string" ? m.text : "";
+      if (!txt) continue;
+      re.lastIndex = 0;
+      let match;
+      while ((match = re.exec(txt)) !== null) {
+        const key = match[1].toUpperCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(key);
+        }
+      }
+    }
+    return out;
+  }
+
+  async function resolveItemTitles(keys, preferredLibID = null) {
+    const out = {};
+    if (!Array.isArray(keys) || !keys.length) return out;
+    const baseLib =
+      preferredLibID ||
+      (state.activeAgentItem && state.activeAgentItem.libraryID) ||
+      (global.Zotero?.Libraries && global.Zotero.Libraries.userLibraryID) ||
+      null;
+    for (const rawKey of keys) {
+      const key = String(rawKey || "").trim().toUpperCase();
+      if (!/^[A-Z0-9]{8}$/.test(key)) continue;
+      if (state.itemTitleCache.has(key)) {
+        out[key] = state.itemTitleCache.get(key);
+        continue;
+      }
+      if (!global.Zotero?.Items) continue;
+      let target = null;
+      try {
+        if (baseLib && typeof global.Zotero.Items.getByLibraryAndKey === "function") {
+          target = global.Zotero.Items.getByLibraryAndKey(baseLib, key);
+        }
+        if (!target && global.Zotero.Libraries?.getAll && typeof global.Zotero.Items.getByLibraryAndKey === "function") {
+          for (const lib of global.Zotero.Libraries.getAll()) {
+            target = global.Zotero.Items.getByLibraryAndKey(lib.libraryID, key);
+            if (target) break;
+          }
+        }
+        if (!target && baseLib && typeof global.Zotero.Items.getByLibraryAndKeyAsync === "function") {
+          target = await global.Zotero.Items.getByLibraryAndKeyAsync(baseLib, key);
+        }
+      } catch (e) {}
+      if (!target || target.deleted) continue;
+      const parent = resolveRegularAndAttachment(target).parent || target;
+      const title = String(getItemTitle(parent) || "").trim();
+      if (title) {
+        state.itemTitleCache.set(key, title);
+        out[key] = title;
+      }
+    }
+    return out;
+  }
+
+  async function attachCitedItemTitles(citeIndex, messages, preferredLibID = null) {
+    const keys = extractCitedItemKeysFromMessages(messages);
+    if (!keys.length) return citeIndex;
+    const resolved = await resolveItemTitles(keys, preferredLibID);
+    const items = Object.assign({}, (citeIndex && citeIndex.items) || {});
+    let added = false;
+    for (const [k, title] of Object.entries(resolved)) {
+      if (title) {
+        items[k] = { title };
+        added = true;
+      }
+    }
+    if (!added && !citeIndex) return null;
+    if (!citeIndex) {
+      return { blocks: {}, pageToBlock: {}, order: [], totalPages: 0, items };
+    }
+    return Object.assign({}, citeIndex, { items });
+  }
+
   async function openItemPDF(itemKey) {
     const key = String(itemKey || "").trim().toUpperCase();
     if (!key || !global.Zotero?.Items) return false;
@@ -1935,16 +2017,21 @@
         const { attachment } = resolveRegularAndAttachment(item);
         if (attachment) await jumpToPDF(attachment, pageNum);
       },
-      async jumpToBlock(blockId, pageNum = null) {
+      async jumpToBlock(blockId, pageNum = null, quote = "") {
         const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
         if (!item) return;
         await openMarkdownReader(item, {
           focusBlockId: blockId || "",
           page: pageNum || null,
+          focusQuote: String(quote || "").trim(),
         });
       },
       async jumpToItem(targetItemKey) {
         await openItemPDF(targetItemKey);
+      },
+      async resolveItemTitles(keys) {
+        const libID = state.activeAgentItem && state.activeAgentItem.libraryID;
+        return await resolveItemTitles(Array.isArray(keys) ? keys : [], libID);
       },
       async saveNote(msg) {
         const item = state.activeAgentItem;
@@ -2531,7 +2618,8 @@
       const { attachment } = resolveRegularAndAttachment(item || resolved);
       const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
       const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
-      const citeIndex = await getCiteIndex(resolved.key);
+      const baseCiteIndex = await getCiteIndex(resolved.key);
+      const citeIndex = await attachCitedItemTitles(baseCiteIndex, session.messages || [], resolved.libraryID);
       const extra = {
         citeIndex,
         sessions: buildSessionSummaries(resolved.key, sessionData),
@@ -2969,10 +3057,11 @@
         const existing = state.openTabs.get(itemKey);
         try {
           Zotero_Tabs.select(existing.tabID);
-          if (options.focusBlockId || options.page) {
+          if (options.focusBlockId || options.page || options.focusQuote) {
             emitToTab(itemKey, "focus-block", {
               blockId: options.focusBlockId || "",
               page: options.page || null,
+              quote: options.focusQuote || "",
             });
           }
           if (options.autoTranslate && existing.iframe && existing.iframe.contentWindow) {
@@ -2988,8 +3077,12 @@
       const title = getItemTitle(parent);
       const shortTitle = title.length > 26 ? title.slice(0, 26) + "…" : title;
       const pendingFocus =
-        options.focusBlockId || options.page
-          ? { blockId: options.focusBlockId || "", page: options.page || null }
+        options.focusBlockId || options.page || options.focusQuote
+          ? {
+              blockId: options.focusBlockId || "",
+              page: options.page || null,
+              quote: options.focusQuote || "",
+            }
           : null;
 
       // Zotero 11 tabs.js _update() dereferences tab.data.icon — `data` MUST be an object!
@@ -3683,6 +3776,7 @@
     state.openTabs.clear();
     state.tabToItemKey.clear();
     state.sidebarInstances.clear();
+    state.itemTitleCache.clear();
   }
 
   const exported = {
@@ -3800,7 +3894,8 @@
         msgs = sObj.session.messages || [];
         running = state.activeRuns.has(`sb:${item.key}:${sObj.session.id}`);
       }
-      const citeIndex = item ? await getCiteIndex(item.key) : null;
+      const baseCiteIndex = item ? await getCiteIndex(item.key) : null;
+      const citeIndex = item ? await attachCitedItemTitles(baseCiteIndex, msgs, item.libraryID) : baseCiteIndex;
       const detected = await Runner.detectCLIs(prefs);
       let pendingQuote = null;
       if (

@@ -13,6 +13,7 @@
     messages: [],
     pendingQuote: null,
     citeIndex: null,
+    itemTitleCache: Object.create(null),
     streaming: false,
     statusText: "已就绪",
     presets: {},
@@ -224,10 +225,34 @@
     }
   }
 
+  function seedItemTitleCache(citeIndex) {
+    const items = citeIndex && citeIndex.items;
+    if (!items || typeof items !== "object") return;
+    for (const [k, info] of Object.entries(items)) {
+      const title = info && typeof info === "object" ? info.title : info;
+      if (k && title && typeof title === "string") {
+        state.itemTitleCache[String(k).toUpperCase()] = title;
+      }
+    }
+  }
+
+  function getCiteIndexWithTitles() {
+    const keys = Object.keys(state.itemTitleCache || {});
+    if (!keys.length) return state.citeIndex;
+    const base = state.citeIndex || { blocks: {}, pageToBlock: {}, order: [], totalPages: 0 };
+    const items = Object.assign({}, base.items || {});
+    for (const k of keys) {
+      if (state.itemTitleCache[k]) items[k] = { title: state.itemTitleCache[k] };
+    }
+    return Object.assign({}, base, { items });
+  }
+
+  const _titleFetchInFlight = new Set();
+
   function renderMd(text) {
     if (state.md && typeof state.md.renderMarkdown === "function") {
       return state.md.renderMarkdown(text || "", {
-        citeIndex: state.citeIndex,
+        citeIndex: getCiteIndexWithTitles(),
         citeMode: "sup",
       });
     }
@@ -235,26 +260,60 @@
   }
 
   function bindCiteRefs(root) {
+    const missingItemKeys = [];
     root.querySelectorAll(".az-cite-ref").forEach((link) => {
+      const itemKey = String(link.dataset.itemKey || "").toUpperCase();
+      if (itemKey) {
+        if (state.itemTitleCache[itemKey]) {
+          link.title = `打开引用文献 PDF：${state.itemTitleCache[itemKey]}`;
+        } else if (!_titleFetchInFlight.has(itemKey) && !missingItemKeys.includes(itemKey)) {
+          missingItemKeys.push(itemKey);
+        }
+      }
       if (link.dataset.bound) return;
       link.dataset.bound = "1";
       link.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        const itemKey = link.dataset.itemKey || "";
-        if (itemKey && state.bridge && typeof state.bridge.jumpToItem === "function") {
-          state.bridge.jumpToItem(itemKey);
+        const k = link.dataset.itemKey || "";
+        if (k && state.bridge && typeof state.bridge.jumpToItem === "function") {
+          state.bridge.jumpToItem(k);
           return;
         }
         const blockId = link.dataset.blockId || "";
         const page = parseInt(link.dataset.page || "0", 10) || null;
+        const quote = link.dataset.quote || "";
         if (state.bridge && typeof state.bridge.jumpToBlock === "function") {
-          state.bridge.jumpToBlock(blockId, page);
+          state.bridge.jumpToBlock(blockId, page, quote);
         } else if (page && state.bridge && typeof state.bridge.jumpToPDF === "function") {
           state.bridge.jumpToPDF(page);
         }
       });
     });
+    if (missingItemKeys.length && state.bridge && typeof state.bridge.resolveItemTitles === "function") {
+      for (const k of missingItemKeys) _titleFetchInFlight.add(k);
+      state.bridge
+        .resolveItemTitles(missingItemKeys)
+        .then((map) => {
+          if (!map || typeof map !== "object") return;
+          for (const [rawK, title] of Object.entries(map)) {
+            const k = String(rawK || "").toUpperCase();
+            if (!title || typeof title !== "string") continue;
+            state.itemTitleCache[k] = title;
+            if (state.citeIndex) {
+              if (!state.citeIndex.items) state.citeIndex.items = {};
+              state.citeIndex.items[k] = { title };
+            }
+            document.querySelectorAll(`.az-cite-ref.az-cite-item[data-item-key="${k}"]`).forEach((el) => {
+              el.title = `打开引用文献 PDF：${title}`;
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          for (const k of missingItemKeys) _titleFetchInFlight.delete(k);
+        });
+    }
     root.querySelectorAll(".cc-page-ref").forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = "1";
@@ -311,25 +370,24 @@
         const el = document.createElement("div");
         el.className = "az-msg-user";
         if (m.quote) {
+          const singleQuote = String(m.quote).replace(/\s+/g, " ").trim();
           const q = document.createElement("div");
           q.className = "az-msg-quote";
-          q.appendChild(
-            document.createTextNode(
-              m.quote.slice(0, 220) + (m.quote.length > 220 ? "…" : ""),
-            ),
-          );
-          if (m.blockId || m.page) {
-            const sup = document.createElement("sup");
-            sup.className = "az-cite-sup";
+          const qText = document.createElement("span");
+          qText.className = "az-msg-quote-text";
+          qText.textContent = singleQuote;
+          qText.title = singleQuote.slice(0, 300);
+          q.appendChild(qText);
+          if (m.blockId || m.page || singleQuote) {
             const a = document.createElement("a");
-            a.className = "az-cite-ref";
-            a.href = m.blockId ? `#blk-${m.blockId}` : `#page-${m.page}`;
+            a.className = "az-cite-ref az-msg-quote-link";
+            a.href = m.blockId ? `#blk-${m.blockId}` : m.page ? `#page-${m.page}` : "#quote";
             if (m.blockId) a.dataset.blockId = String(m.blockId);
             if (m.page) a.dataset.page = String(m.page);
-            a.title = "跳转至全文对应段落";
-            a.textContent = "[原文]";
-            sup.appendChild(a);
-            q.appendChild(sup);
+            a.dataset.quote = singleQuote;
+            a.title = "点击跳转并高亮原文（5 秒）";
+            a.textContent = "原文";
+            q.appendChild(a);
           }
           el.appendChild(q);
         }
@@ -768,6 +826,7 @@
     }
     if (payload.citeIndex !== undefined) {
       state.citeIndex = payload.citeIndex || null;
+      seedItemTitleCache(state.citeIndex);
       if (!Array.isArray(payload.messages) && state.messages.length > 0) {
         renderMessages();
       }
@@ -809,6 +868,7 @@
     applyTypography(init.fontSize ?? init.snapshot?.fontSize, init.lineHeight ?? init.snapshot?.lineHeight);
     state.customTemplate = init.customTemplate || init.snapshot?.customTemplate || "";
     state.citeIndex = init.citeIndex || init.snapshot?.citeIndex || null;
+    seedItemTitleCache(state.citeIndex);
     state.sessions = init.sessions || init.snapshot?.sessions || [];
     state.activeSessionId = init.activeSessionId || init.snapshot?.activeSessionId || "";
     state.model = init.model || init.snapshot?.model || "";

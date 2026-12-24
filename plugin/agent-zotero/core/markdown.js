@@ -517,7 +517,7 @@
         itemKey: key,
         blockId: "",
         page: 0,
-        preview: itemInfo ? itemInfo.title || key : key,
+        preview: itemInfo && itemInfo.title ? String(itemInfo.title) : "",
       };
     }
     // Block anchor: b0003 / #b0003

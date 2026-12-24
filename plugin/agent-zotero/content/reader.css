@@ -167,9 +167,9 @@ body {
   min-width: 0;
 }
 
-.zr-tb-left { flex: 1; }
-.zr-tb-center { flex-shrink: 0; }
-.zr-tb-right { flex: 1; justify-content: flex-end; }
+.zr-tb-left { flex: 1 1 auto; min-width: 0; }
+.zr-tb-center { flex: 0 0 auto; }
+.zr-tb-right { flex: 0 0 auto; justify-content: flex-end; }
 
 .zr-logo {
   border-radius: 4px;
@@ -178,12 +178,13 @@ body {
 }
 
 .zr-doc-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 280px;
 }
 
 .zr-doc-meta {
@@ -558,12 +559,26 @@ body.mode-side-by-side .zr-page {
 
 @keyframes az-blk-flash {
   0% { background: rgba(204, 41, 54, 0.22); box-shadow: -10px 0 0 rgba(204, 41, 54, 0.22), 10px 0 0 rgba(204, 41, 54, 0.22); }
-  70% { background: rgba(204, 41, 54, 0.11); box-shadow: -10px 0 0 rgba(204, 41, 54, 0.11), 10px 0 0 rgba(204, 41, 54, 0.11); }
+  82% { background: rgba(204, 41, 54, 0.14); box-shadow: -10px 0 0 rgba(204, 41, 54, 0.14), 10px 0 0 rgba(204, 41, 54, 0.14); }
   100% { background: transparent; box-shadow: none; }
 }
 
 .cc-block.flash-highlight {
-  animation: az-blk-flash 2.4s ease-out forwards;
+  animation: az-blk-flash 5s ease-out forwards;
+}
+
+@keyframes az-jump-hl-flash {
+  0% { background: rgba(255, 212, 0, 0.55); }
+  82% { background: rgba(255, 212, 0, 0.42); }
+  100% { background: transparent; }
+}
+
+mark.cc-jump-hl {
+  background: rgba(255, 212, 0, 0.48);
+  color: inherit;
+  border-radius: 3px;
+  padding: 1px 2px;
+  animation: az-jump-hl-flash 5s ease-out forwards;
 }
 
 .az-cite-sup {

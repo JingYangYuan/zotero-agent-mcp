@@ -339,6 +339,7 @@ body {
 
 .az-msg-user {
   align-self: flex-end;
+  min-width: 0;
   max-width: 92%;
   background: var(--user-bg);
   border-radius: 11px 11px 3px 11px;
@@ -349,14 +350,33 @@ body {
 }
 
 .az-msg-quote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--read-font);
   font-size: max(11px, calc(var(--font-size) * 0.85));
+  line-height: 1.45;
   color: var(--ink-soft);
   border-left: 2px solid var(--brand);
   padding-left: 8px;
   margin-bottom: 6px;
-  max-height: 76px;
+}
+
+.az-msg-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.az-msg-quote-link {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: var(--ui-meta-size);
 }
 
 .az-msg-asst {

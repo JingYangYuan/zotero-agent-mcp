@@ -1485,4 +1485,62 @@ await test("pendingQuote survives cold-start sidebar opening and is consumed on 
   assert.equal(boot2.snapshot.pendingQuote, undefined, "buffered pendingQuote must be consumed after first bootstrap");
 });
 
+await test("Single-line ellipsis quote with pinned 原文 link and 5s jump highlight", () => {
+  const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+
+  assert.ok(!agentCss.includes("max-height: 76px;"), "quote box must not use multi-line 76px clamp");
+  assert.ok(agentCss.includes(".az-msg-quote-text") && agentCss.includes("text-overflow: ellipsis;"));
+  assert.ok(agentCss.includes(".az-msg-quote-link") && agentCss.includes("flex: 0 0 auto;"));
+  assert.ok(agentJs.includes('a.textContent = "原文";') && agentJs.includes("state.bridge.jumpToBlock(blockId, page, quote);"));
+  assert.ok(companionJs.includes("focusQuote: String(quote || \"\").trim()"));
+  assert.ok(readerJs.includes("highlightJumpSnippet") && readerJs.includes("}, 5000);"));
+  assert.ok(readerCss.includes("animation: az-blk-flash 5s ease-out forwards;") && readerCss.includes("mark.cc-jump-hl"));
+});
+
+await test("Cross-paper citation tooltips show real paper titles instead of raw item keys", () => {
+  const withTitle = MD.renderMarkdownWithCitations("奥斯特罗姆的研究[item:8AT8LG66]", {
+    citeIndex: {
+      blocks: {},
+      pageToBlock: {},
+      items: { "8AT8LG66": { title: "公共事务的治理之道" } },
+    },
+  });
+  assert.ok(
+    withTitle.html.includes('title="打开引用文献 PDF：公共事务的治理之道"'),
+    "tooltip must display resolved paper title",
+  );
+  assert.ok(
+    !withTitle.html.includes('title="打开引用文献 PDF：8AT8LG66"'),
+    "tooltip must never show raw item key as title",
+  );
+
+  const withoutTitle = MD.renderMarkdownWithCitations("奥斯特罗姆的研究[item:8AT8LG66]", {
+    citeIndex: { blocks: {}, pageToBlock: {} },
+  });
+  assert.ok(
+    withoutTitle.html.includes('title="打开引用文献 PDF（8AT8LG66）"'),
+    "fallback tooltip should use parenthesized key when title is unresolved",
+  );
+
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(companionJs.includes("async resolveItemTitles(keys)"), "companion bridge must expose resolveItemTitles");
+  assert.ok(companionJs.includes("attachCitedItemTitles("), "companion must pre-populate cited item titles");
+  assert.ok(agentJs.includes("state.bridge.resolveItemTitles"), "agent.js must live-resolve missing citation titles");
+
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  assert.ok(!readerCss.includes("max-width: 280px;"), "top-left reader title must not be capped at 280px");
+  assert.ok(
+    readerCss.includes(".zr-tb-left { flex: 1 1 auto; min-width: 0; }") &&
+      readerCss.includes(".zr-tb-right { flex: 0 0 auto; justify-content: flex-end; }"),
+    "reader toolbar must give all remaining horizontal space to the left title",
+  );
+  assert.ok(readerJs.includes('$("doc-title").title = state.title;'), "reader title must expose full title on hover");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

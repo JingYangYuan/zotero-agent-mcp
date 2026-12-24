@@ -27,6 +27,7 @@
     colGap: 28,
     drawerWidth: 380,
     translating: false,
+    jumpHighlightTimer: null,
   };
 
   const APPEARANCE_DEFAULTS = {
@@ -981,7 +982,7 @@
       targetEl.classList.remove("flash-highlight");
       void targetEl.offsetWidth;
       targetEl.classList.add("flash-highlight");
-      setTimeout(() => targetEl.classList.remove("flash-highlight"), 2500);
+      setTimeout(() => targetEl.classList.remove("flash-highlight"), 5000);
     }
   }
 
@@ -1008,7 +1009,7 @@
     refEl.classList.remove("flash-highlight");
     void refEl.offsetWidth;
     refEl.classList.add("flash-highlight");
-    setTimeout(() => refEl.classList.remove("flash-highlight"), 2500);
+    setTimeout(() => refEl.classList.remove("flash-highlight"), 5000);
 
     const actions = refEl.querySelector(".cc-block-actions");
     if (actions && !actions.querySelector(".cc-ref-back-btn")) {
@@ -1879,19 +1880,176 @@
     }
   }
 
-  function focusBlockInReader(blockId, page = null) {
+  function clearJumpHighlights() {
+    if (state.jumpHighlightTimer) {
+      clearTimeout(state.jumpHighlightTimer);
+      state.jumpHighlightTimer = null;
+    }
+    document.querySelectorAll("mark.cc-jump-hl").forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+    document.querySelectorAll(".cc-block.flash-highlight").forEach((el) => el.classList.remove("flash-highlight"));
+  }
+
+  function highlightJumpSnippetInCol(col, rawQuote) {
+    if (!col || !rawQuote || rawQuote.length < 4) return null;
+    const rawLower = rawQuote.toLowerCase();
+    const compactQuote = rawQuote.replace(/\s+/g, "").toLowerCase();
+    const prefixLens = [120, 60, 32, 16, 10];
+
+    const collectTextNodes = () => {
+      const nodes = [];
+      const walker = document.createTreeWalker(col, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        const p = n.parentElement;
+        if (!p || p.closest("button, mark.cc-jump-hl, .cc-fn-sup")) continue;
+        if (n.nodeValue) nodes.push(n);
+      }
+      return nodes;
+    };
+
+    const wrapRange = (startNode, startOff, endNode, endOff) => {
+      try {
+        const range = document.createRange();
+        range.setStart(startNode, startOff);
+        range.setEnd(endNode, endOff);
+        if (startNode === endNode) {
+          const mark = document.createElement("mark");
+          mark.className = "cc-jump-hl";
+          range.surroundContents(mark);
+          return mark;
+        }
+        const nodes = collectTextNodes();
+        let inRange = false;
+        let firstMark = null;
+        for (const tn of nodes) {
+          const isStart = tn === startNode;
+          const isEnd = tn === endNode;
+          if (isStart) inRange = true;
+          if (!inRange) continue;
+          const s = isStart ? startOff : 0;
+          const e = isEnd ? endOff : tn.nodeValue.length;
+          if (e > s) {
+            const sub = document.createRange();
+            sub.setStart(tn, s);
+            sub.setEnd(tn, e);
+            const mark = document.createElement("mark");
+            mark.className = "cc-jump-hl";
+            try {
+              sub.surroundContents(mark);
+              if (!firstMark) firstMark = mark;
+            } catch (_) {}
+          }
+          if (isEnd) break;
+        }
+        return firstMark;
+      } catch (e) {
+        return null;
+      }
+    };
+
+    // 1. Exact case-insensitive match inside a single text node
+    const nodes = collectTextNodes();
+    const candidates = [rawLower];
+    for (const len of prefixLens) {
+      const c = rawLower.slice(0, Math.min(len, rawLower.length)).trim();
+      if (c.length >= 4 && !candidates.includes(c)) candidates.push(c);
+    }
+    for (const needle of candidates) {
+      for (const tn of nodes) {
+        const idx = tn.nodeValue.toLowerCase().indexOf(needle);
+        if (idx !== -1) {
+          const m = wrapRange(tn, idx, tn, Math.min(tn.nodeValue.length, idx + needle.length));
+          if (m) return m;
+        }
+      }
+    }
+
+    // 2. Normalized (whitespace-insensitive) match across text nodes
+    if (compactQuote.length >= 4) {
+      const map = [];
+      let flat = "";
+      for (const tn of nodes) {
+        const val = tn.nodeValue;
+        for (let i = 0; i < val.length; i++) {
+          const ch = val[i];
+          if (/\s/.test(ch)) continue;
+          flat += ch.toLowerCase();
+          map.push({ node: tn, offset: i });
+        }
+      }
+      const normCandidates = [compactQuote];
+      for (const len of prefixLens) {
+        const c = compactQuote.slice(0, Math.min(len, compactQuote.length));
+        if (c.length >= 4 && !normCandidates.includes(c)) normCandidates.push(c);
+      }
+      for (const nc of normCandidates) {
+        const pos = flat.indexOf(nc);
+        if (pos !== -1) {
+          const start = map[pos];
+          const end = map[pos + nc.length - 1];
+          const m = wrapRange(start.node, start.offset, end.node, end.offset + 1);
+          if (m) return m;
+        }
+      }
+    }
+    return null;
+  }
+
+  function highlightJumpSnippet(card, quote) {
+    const raw = String(quote || "").replace(/\s+/g, " ").trim();
+    if (!card || raw.length < 4) return null;
+    for (const sel of [".cc-col-src", ".cc-col-dst"]) {
+      const col = card.querySelector(sel);
+      if (!col) continue;
+      const mark = highlightJumpSnippetInCol(col, raw);
+      if (mark) return mark;
+    }
+    return null;
+  }
+
+  function focusBlockInReader(blockId, page = null, quote = "") {
     let card = blockId ? document.getElementById(`blk-${blockId}`) : null;
+    const cleanQuote = String(quote || "").replace(/\s+/g, " ").trim();
+    if (!card && cleanQuote.length >= 4 && Array.isArray(state.doc?.blocks)) {
+      const normQ = cleanQuote.replace(/\s+/g, "").toLowerCase();
+      const probe = normQ.slice(0, Math.min(36, normQ.length));
+      const pool = page
+        ? state.doc.blocks.filter((b) => b && b.page === page).concat(state.doc.blocks.filter((b) => b && b.page !== page))
+        : state.doc.blocks;
+      for (const b of pool) {
+        if (!b) continue;
+        const srcN = String(b.text || "").replace(/\s+/g, "").toLowerCase();
+        const dstN = String((state.translations && state.translations[b.id]) || "").replace(/\s+/g, "").toLowerCase();
+        if (srcN.includes(probe) || dstN.includes(probe)) {
+          const cand = document.getElementById(`blk-${b.id}`);
+          if (cand) {
+            card = cand;
+            break;
+          }
+        }
+      }
+    }
     if (!card && page) {
       const refBtn = document.querySelector(`.cc-block .cc-page-ref[data-page="${page}"]`);
       if (refBtn) card = refBtn.closest(".cc-block");
     }
     if (!card) return false;
+    clearJumpHighlights();
     card.classList.remove("match-hidden");
-    document.querySelectorAll(".cc-block.flash-highlight").forEach((el) => el.classList.remove("flash-highlight"));
+    const mark = cleanQuote ? highlightJumpSnippet(card, cleanQuote) : null;
     // Force reflow so repeated clicks re-trigger highlight animation
     void card.offsetWidth;
     card.classList.add("flash-highlight");
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    (mark || card).scrollIntoView({ behavior: "smooth", block: "center" });
+    state.jumpHighlightTimer = setTimeout(() => {
+      clearJumpHighlights();
+    }, 5000);
     return true;
   }
 
@@ -2043,7 +2201,7 @@
       return;
     }
     if (type === "focus-block" && payload) {
-      focusBlockInReader(payload.blockId || "", payload.page || null);
+      focusBlockInReader(payload.blockId || "", payload.page || null, payload.quote || "");
       return;
     }
     if (type === "doc-ready" && payload && Array.isArray(payload.blocks)) {
@@ -2636,6 +2794,7 @@
       state.detected = init.detected || {};
 
       $("doc-title").textContent = state.title;
+      $("doc-title").title = state.title;
 
       // Populate CLI selector: show installed CLIs + active backend + core trio + custom
       const sel = $("sel-backend");
@@ -2682,8 +2841,11 @@
         }
       }
 
-      if (init.pendingFocus && (init.pendingFocus.blockId || init.pendingFocus.page)) {
-        setTimeout(() => focusBlockInReader(init.pendingFocus.blockId, init.pendingFocus.page), 60);
+      if (init.pendingFocus && (init.pendingFocus.blockId || init.pendingFocus.page || init.pendingFocus.quote)) {
+        setTimeout(
+          () => focusBlockInReader(init.pendingFocus.blockId || "", init.pendingFocus.page || null, init.pendingFocus.quote || ""),
+          60,
+        );
       }
 
       if (shouldSkipTranslation(state.doc)) {
