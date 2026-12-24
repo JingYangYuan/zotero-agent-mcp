@@ -1634,10 +1634,10 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
   const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
   assert.ok(readerJs.includes("updateOutlineItemTranslation(") && readerJs.includes("zr-ol-tr"));
   assert.ok(
-    readerCss.includes("body.mode-side-by-side .cc-outline-item.has-tr") &&
+    readerCss.includes("body.mode-stacked .cc-outline-item.has-tr,\nbody.mode-side-by-side .cc-outline-item.has-tr {\n  grid-template-columns: minmax(0, 1fr);") &&
       readerCss.includes("body.mode-source .zr-ol-tr") &&
       readerCss.includes("body.mode-target .cc-outline-item.has-tr .zr-ol-src"),
-    "outline must adapt to all 4 reading modes",
+    "outline must stay vertically stacked in both stacked and side-by-side modes",
   );
   assert.ok(
     readerCss.includes(".zr-outline.collapsed { display: none; }") &&

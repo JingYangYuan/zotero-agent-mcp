@@ -565,13 +565,9 @@ body {
   color: var(--ink-muted);
   font-size: 11.5px;
 }
-body.mode-stacked .cc-outline-item.has-tr {
-  grid-template-columns: minmax(0, 1fr);
-}
+body.mode-stacked .cc-outline-item.has-tr,
 body.mode-side-by-side .cc-outline-item.has-tr {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 6px;
-  align-items: baseline;
+  grid-template-columns: minmax(0, 1fr);
 }
 body.mode-source .zr-ol-tr {
   display: none;

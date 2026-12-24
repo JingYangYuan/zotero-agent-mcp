@@ -242,9 +242,10 @@
         el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
         el.style.willChange = "transform";
       } else {
-        const ex = valid === "side-by-side" ? (isSrc ? -12 : 12) : prevMode === "source" && valid === "target" ? 12 : -12;
+        const ey = valid === "stacked" || valid === "side-by-side" ? 8 : 0;
+        const ex = ey ? 0 : prevMode === "source" && valid === "target" ? 12 : -12;
         el.style.opacity = "0";
-        el.style.transform = `translate3d(${ex}px, 0, 0)`;
+        el.style.transform = `translate3d(${ex}px, ${ey}px, 0)`;
         el.style.willChange = "transform, opacity";
       }
       animated.push(el);
