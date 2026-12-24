@@ -30,6 +30,7 @@
     jumpHighlightTimer: null,
     modeAnimSeq: 0,
     modeAnimTimer: null,
+    pendingResizeFlip: null,
   };
 
   const APPEARANCE_DEFAULTS = {
@@ -2602,6 +2603,20 @@
       focusBlockInReader(payload.blockId || "", payload.page || null, payload.quote || "");
       return;
     }
+    if (type === "panel-resize-begin") {
+      const reduceMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      state.pendingResizeFlip = reduceMotion ? null : captureViewportColRects();
+      return;
+    }
+    if (type === "panel-resize-commit") {
+      const snap = state.pendingResizeFlip;
+      state.pendingResizeFlip = null;
+      if (snap) playViewportColFlip(snap, (payload && Number(payload.duration)) || 320);
+      return;
+    }
     if (type === "doc-ready" && payload && Array.isArray(payload.blocks)) {
       state.doc = payload;
       $("loading-state").hidden = true;
@@ -2723,6 +2738,70 @@
     }
   };
 
+  function captureViewportColRects() {
+    const main = $("reader-main");
+    if (!main) return null;
+    const mainRect = main.getBoundingClientRect();
+    const padY = 400;
+    const map = new Map();
+    let anchorBlock = null;
+    let anchorOffset = 0;
+    document.querySelectorAll(".cc-block").forEach((blk) => {
+      const r = blk.getBoundingClientRect();
+      if (r.height <= 0) return;
+      if (!anchorBlock && r.bottom > mainRect.top + 32) {
+        anchorBlock = blk;
+        anchorOffset = r.top - mainRect.top;
+      }
+      if (r.bottom < mainRect.top - padY || r.top > mainRect.bottom + padY) return;
+      blk.querySelectorAll(".cc-col-src, .cc-col-dst").forEach((col) => {
+        const cr = col.getBoundingClientRect();
+        if (cr.width > 0 && cr.height > 0) map.set(col, cr);
+      });
+    });
+    return { map, anchorBlock, anchorOffset };
+  }
+
+  function playViewportColFlip(snap, durMs = 300) {
+    const main = $("reader-main");
+    if (!main || !snap || !snap.map || !snap.map.size) return;
+    const mySeq = ++state.modeAnimSeq;
+    clearModeAnimStyles();
+    if (snap.anchorBlock) {
+      const mainRect = main.getBoundingClientRect();
+      const afterRect = snap.anchorBlock.getBoundingClientRect();
+      if (afterRect.height > 0) {
+        main.scrollTop += Math.round(afterRect.top - (mainRect.top + snap.anchorOffset));
+      }
+    }
+    const animated = [];
+    for (const [col, first] of snap.map.entries()) {
+      const last = col.getBoundingClientRect();
+      if (last.width <= 0 || last.height <= 0) continue;
+      const dx = Math.max(-600, Math.min(600, first.left - last.left));
+      const dy = Math.max(-400, Math.min(400, first.top - last.top));
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      col.dataset.flipActive = "1";
+      col.style.transition = "none";
+      col.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      col.style.willChange = "transform";
+      animated.push(col);
+    }
+    if (!animated.length) return;
+    void main.offsetHeight;
+    requestAnimationFrame(() => {
+      if (mySeq !== state.modeAnimSeq) return;
+      for (const col of animated) {
+        col.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+        col.style.transform = "translate3d(0, 0, 0)";
+      }
+      state.modeAnimTimer = setTimeout(() => {
+        if (mySeq !== state.modeAnimSeq) return;
+        clearModeAnimStyles();
+      }, durMs + 40);
+    });
+  }
+
   function toggleOutlinePane() {
     const pane = $("outline-pane");
     const main = $("reader-main");
@@ -2736,60 +2815,27 @@
       return;
     }
 
+    const resetPane = () => {
+      pane.style.transition = "";
+      pane.style.transform = "";
+      pane.style.opacity = "";
+      pane.style.willChange = "";
+      pane.style.position = "";
+      pane.style.top = "";
+      pane.style.left = "";
+      pane.style.width = "";
+      pane.style.height = "";
+      pane.style.zIndex = "";
+      pane.style.pointerEvents = "";
+    };
+
     const mySeq = ++state.modeAnimSeq;
     clearModeAnimStyles();
-    pane.style.transition = "";
-    pane.style.transform = "";
-    pane.style.opacity = "";
-    pane.style.willChange = "";
-
-    const measureNearCols = () => {
-      const mainRect = main.getBoundingClientRect();
-      const padY = 400;
-      const map = new Map();
-      document.querySelectorAll(".cc-block").forEach((blk) => {
-        const r = blk.getBoundingClientRect();
-        if (r.height <= 0 || r.bottom < mainRect.top - padY || r.top > mainRect.bottom + padY) return;
-        blk.querySelectorAll(".cc-col-src, .cc-col-dst").forEach((col) => {
-          const cr = col.getBoundingClientRect();
-          if (cr.width > 0 && cr.height > 0) map.set(col, cr);
-        });
-      });
-      return map;
-    };
-
-    const glideCols = (firstMap, durMs) => {
-      const animated = [];
-      for (const [col, first] of firstMap.entries()) {
-        const last = col.getBoundingClientRect();
-        if (last.width <= 0 || last.height <= 0) continue;
-        const dx = Math.max(-600, Math.min(600, first.left - last.left));
-        const dy = Math.max(-400, Math.min(400, first.top - last.top));
-        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-        col.dataset.flipActive = "1";
-        col.style.transition = "none";
-        col.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-        col.style.willChange = "transform";
-        animated.push(col);
-      }
-      if (!animated.length) return;
-      void main.offsetHeight;
-      requestAnimationFrame(() => {
-        if (mySeq !== state.modeAnimSeq) return;
-        for (const col of animated) {
-          col.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-          col.style.transform = "translate3d(0, 0, 0)";
-        }
-        state.modeAnimTimer = setTimeout(() => {
-          if (mySeq !== state.modeAnimSeq) return;
-          clearModeAnimStyles();
-        }, durMs + 40);
-      });
-    };
+    resetPane();
 
     if (pane.classList.contains("collapsed")) {
       // Open: single layout pass + GPU slide-in + FLIP glide on visible cols
-      const firstCols = measureNearCols();
+      const snap = captureViewportColRects();
       pane.style.transition = "none";
       pane.style.opacity = "0";
       pane.style.transform = "translate3d(-100%, 0, 0)";
@@ -2804,36 +2850,38 @@
         pane.style.opacity = "1";
         setTimeout(() => {
           if (mySeq !== state.modeAnimSeq) return;
-          pane.style.transition = "";
-          pane.style.transform = "";
-          pane.style.opacity = "";
-          pane.style.willChange = "";
+          resetPane();
         }, 350);
       });
-      glideCols(firstCols, 320);
+      if (snap) playViewportColFlip(snap, 320);
     } else {
-      // Close: GPU slide-out first, then single layout pass + FLIP glide on visible cols
+      // Close: float pane out of flex flow immediately so main expands simultaneously with ZERO blank gap
+      const snap = captureViewportColRects();
+      const pr = pane.getBoundingClientRect();
       pane.style.transition = "none";
+      pane.style.position = "fixed";
+      pane.style.top = `${Math.round(pr.top)}px`;
+      pane.style.left = `${Math.round(pr.left)}px`;
+      pane.style.width = `${Math.round(pr.width)}px`;
+      pane.style.height = `${Math.round(pr.height)}px`;
+      pane.style.zIndex = "30";
+      pane.style.pointerEvents = "none";
       pane.style.opacity = "1";
       pane.style.transform = "translate3d(0, 0, 0)";
       pane.style.willChange = "transform, opacity";
       void pane.offsetWidth;
+      if (snap) playViewportColFlip(snap, 280);
       requestAnimationFrame(() => {
         if (mySeq !== state.modeAnimSeq) return;
         pane.style.transition =
-          "transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+          "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)";
         pane.style.transform = "translate3d(-100%, 0, 0)";
         pane.style.opacity = "0";
-        state.modeAnimTimer = setTimeout(() => {
+        setTimeout(() => {
           if (mySeq !== state.modeAnimSeq) return;
-          const firstCols = measureNearCols();
           pane.classList.add("collapsed");
-          pane.style.transition = "";
-          pane.style.transform = "";
-          pane.style.opacity = "";
-          pane.style.willChange = "";
-          glideCols(firstCols, 300);
-        }, 250);
+          resetPane();
+        }, 290);
       });
     }
   }

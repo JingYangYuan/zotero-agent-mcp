@@ -2989,6 +2989,34 @@
     }
   }
 
+  function getActiveReaderTabKey(win) {
+    try {
+      const selID = win && win.Zotero_Tabs && win.Zotero_Tabs.selectedID;
+      if (!selID) return "";
+      const k = state.tabToItemKey.get(selID);
+      return k && state.openTabs.has(k) ? k : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function resetAgentPanelInlineStyles(panel) {
+    if (!panel || !panel.style) return;
+    panel.style.transition = "";
+    panel.style.transform = "";
+    panel.style.opacity = "";
+    panel.style.willChange = "";
+    panel.style.position = "";
+    panel.style.top = "";
+    panel.style.right = "";
+    panel.style.bottom = "";
+    panel.style.left = "";
+    panel.style.height = "";
+    panel.style.zIndex = "";
+    panel.style.pointerEvents = "";
+    panel.style.margin = "";
+  }
+
   async function openAgentPanel(item, ownerWin, opts = {}) {
     const win = ownerWin || global.Zotero.getMainWindow();
     if (!win) return;
@@ -3012,7 +3040,10 @@
 
     if (wasCollapsed) {
       const mySeq = ++state.agentPanelAnimSeq;
+      const activeReaderKey = getActiveReaderTabKey(win);
+      if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-begin", {});
       const targetW = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
+      resetAgentPanelInlineStyles(panel);
       panel.style.background = getThemeSurfaceBg(resolveReadingTheme());
       panel.style.transition = "none";
       panel.style.minWidth = "280px";
@@ -3032,6 +3063,7 @@
       } catch (e) {}
       await new Promise((resolveAnim) => {
         const runOpen = () => {
+          if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-commit", { duration: 320 });
           panel.style.transition =
             "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)";
           panel.style.transform = "translate3d(0, 0, 0)";
@@ -3039,10 +3071,7 @@
           state.agentPanelAnimTimer = global.setTimeout(() => {
             state.agentPanelAnimTimer = null;
             if (mySeq === state.agentPanelAnimSeq) {
-              panel.style.transition = "";
-              panel.style.transform = "";
-              panel.style.opacity = "";
-              panel.style.willChange = "";
+              resetAgentPanelInlineStyles(panel);
             }
             resolveAnim();
           }, 330);
@@ -3053,6 +3082,7 @@
       if (mySeq !== state.agentPanelAnimSeq) return;
       await hydrateAgentPanel(resolved, item, iframe);
     } else {
+      resetAgentPanelInlineStyles(panel);
       panel.collapsed = false;
       panel.removeAttribute("collapsed");
       if (splitter) {
@@ -3091,16 +3121,44 @@
     const mySeq = ++state.agentPanelAnimSeq;
     cancelAgentPanelAnim();
     if (panel.dataset) panel.dataset.azClosing = "1";
+
+    let rect = null;
+    try {
+      rect = panel.getBoundingClientRect();
+    } catch (e) {}
+    const curW = Math.max(280, Math.min(960, Math.round((rect && rect.width) || Number(Prefs.get("agentPanelWidth")) || 380)));
+    const topPx = rect && rect.top >= 0 ? Math.round(rect.top) : 0;
+    const heightPx = rect && rect.height > 0 ? Math.round(rect.height) : 0;
+
+    // Snapshot reader col rects BEFORE removing sidebar from flex flow
+    const activeReaderKey = getActiveReaderTabKey(win);
+    if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-begin", {});
+
+    // Take panel out of flow immediately so reader expands underneath in ONE single layout pass (zero gap!)
     panel.style.transition = "none";
+    panel.style.position = "fixed";
+    panel.style.top = `${topPx}px`;
+    panel.style.right = "0px";
+    panel.style.width = `${curW}px`;
+    if (heightPx > 0) panel.style.height = `${heightPx}px`;
+    else panel.style.bottom = "0px";
+    panel.style.margin = "0";
+    panel.style.zIndex = "99";
+    panel.style.pointerEvents = "none";
     panel.style.opacity = "1";
     panel.style.transform = "translate3d(0, 0, 0)";
     panel.style.willChange = "transform, opacity";
+    if (splitter) {
+      splitter.collapsed = true;
+      splitter.setAttribute("collapsed", "true");
+    }
     try {
       void panel.offsetWidth;
     } catch (e) {}
     const runClose = () => {
+      if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-commit", { duration: 300 });
       panel.style.transition =
-        "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)";
+        "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)";
       panel.style.transform = "translate3d(100%, 0, 0)";
       panel.style.opacity = "0";
       state.agentPanelAnimTimer = global.setTimeout(() => {
@@ -3109,15 +3167,10 @@
         if (panel.dataset) delete panel.dataset.azClosing;
         panel.collapsed = true;
         panel.setAttribute("collapsed", "true");
-        if (splitter) {
-          splitter.collapsed = true;
-          splitter.setAttribute("collapsed", "true");
-        }
-        panel.style.transition = "";
-        panel.style.transform = "";
-        panel.style.opacity = "";
-        panel.style.willChange = "";
-      }, 270);
+        resetAgentPanelInlineStyles(panel);
+        panel.style.width = `${curW}px`;
+        panel.style.minWidth = "280px";
+      }, 310);
     };
     if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runClose);
     else runClose();

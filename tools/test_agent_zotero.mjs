@@ -1651,8 +1651,12 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
       companionJs.includes("await hydrateAgentPanel(") &&
       companionJs.includes("translate3d(100%, 0, 0)") &&
       companionJs.includes("getDetectedCLIsCached(") &&
+      companionJs.includes('"panel-resize-begin"') &&
+      companionJs.includes('"panel-resize-commit"') &&
+      companionJs.includes('panel.style.position = "fixed"') &&
+      readerJs.includes("function playViewportColFlip(") &&
       !companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
-    "companion sidebar must slide purely on GPU first, then hydrate after animation with cached CLI detection",
+    "companion sidebar must slide purely on GPU with zero-gap fixed close and synced reader FLIP",
   );
 
   // 7. Toolbar overlap fix & autoTranslateOnOpen ("默认翻译") setting
