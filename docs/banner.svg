@@ -1,119 +1,181 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="zotero-agent-mcp">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="Zotero-Agent-Zotero">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#070c16"/>
-      <stop offset="48%" stop-color="#0b172a"/>
-      <stop offset="100%" stop-color="#10182a"/>
+      <stop offset="48%" stop-color="#0c1426"/>
+      <stop offset="100%" stop-color="#111a2e"/>
     </linearGradient>
     <linearGradient id="title-grad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="0%" stop-color="#fb7185"/>
       <stop offset="50%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#34d399"/>
     </linearGradient>
     <linearGradient id="card-border" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f43f5e" stop-opacity=".4"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity=".28"/>
-      <stop offset="100%" stop-color="#34d399" stop-opacity=".4"/>
+      <stop offset="0%" stop-color="#f43f5e" stop-opacity=".45"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity=".30"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity=".45"/>
     </linearGradient>
     <linearGradient id="progress-bar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="0%" stop-color="#cc2936"/>
       <stop offset="50%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#34d399"/>
     </linearGradient>
-    <radialGradient id="orb-right" cx="82%" cy="38%" r="48%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity=".20"/>
-      <stop offset="55%" stop-color="#818cf8" stop-opacity=".10"/>
+    <radialGradient id="orb-right" cx="84%" cy="36%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity=".18"/>
+      <stop offset="55%" stop-color="#818cf8" stop-opacity=".08"/>
       <stop offset="100%" stop-color="#070c16" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="orb-left" cx="18%" cy="88%" r="40%">
-      <stop offset="0%" stop-color="#f43f5e" stop-opacity=".16"/>
+    <radialGradient id="orb-left" cx="16%" cy="86%" r="42%">
+      <stop offset="0%" stop-color="#cc2936" stop-opacity=".22"/>
       <stop offset="60%" stop-color="#34d399" stop-opacity=".06"/>
       <stop offset="100%" stop-color="#070c16" stop-opacity="0"/>
     </radialGradient>
     <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="32"/>
+      <feGaussianBlur stdDeviation="34"/>
     </filter>
+    <clipPath id="icon-left">
+      <rect x="0" y="0" width="48" height="96"/>
+    </clipPath>
+    <clipPath id="icon-right">
+      <rect x="48" y="0" width="48" height="96"/>
+    </clipPath>
   </defs>
 
+  <!-- Canvas background -->
   <rect width="1280" height="420" rx="32" fill="url(#bg)"/>
   <rect width="1280" height="420" rx="32" fill="url(#orb-right)"/>
   <rect width="1280" height="420" rx="32" fill="url(#orb-left)"/>
-  <circle cx="1080" cy="70" r="140" fill="#38bdf8" opacity=".12" filter="url(#soft)"/>
-  <circle cx="150" cy="380" r="110" fill="#f43f5e" opacity=".14" filter="url(#soft)"/>
+  <circle cx="1100" cy="68" r="145" fill="#38bdf8" opacity=".11" filter="url(#soft)"/>
+  <circle cx="140" cy="382" r="120" fill="#cc2936" opacity=".16" filter="url(#soft)"/>
 
-  <g stroke="#94a3b8" stroke-opacity=".06" stroke-width="1">
+  <!-- Subtle architectural grid -->
+  <g stroke="#94a3b8" stroke-opacity=".055" stroke-width="1">
     <path d="M80 0v420M160 0v420M240 0v420M320 0v420M400 0v420M480 0v420M560 0v420M640 0v420M720 0v420M800 0v420M880 0v420M960 0v420M1040 0v420M1120 0v420M1200 0v420"/>
     <path d="M0 70h1280M0 140h1280M0 210h1280M0 280h1280M0 350h1280"/>
   </g>
 
-  <text x="88" y="88" fill="#7dd3fc" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="15" font-weight="700" letter-spacing="4">ZOTERO 10 PLUGIN · ZERO-DEP MCP BRIDGE</text>
-  <text x="88" y="166" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="50" font-weight="800">zotero<tspan fill="url(#title-grad)">-agent-mcp</tspan></text>
-  <text x="88" y="216" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, PingFang SC, Microsoft YaHei, sans-serif" font-size="21">本地 AI Agent 读写 Zotero · 进程内 API · 自动配置接入</text>
+  <!-- Left Hero Column -->
+  <text x="72" y="76" fill="#7dd3fc" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13.5" font-weight="700" letter-spacing="3.5">ZOTERO 7–11 · SINGLE XPI · v0.99.0</text>
 
+  <!-- Unified Split-Half Brand Icon (borderless white right half matching plugin/icons/addon-split.svg) -->
+  <g transform="translate(72 104) scale(0.72)">
+    <g clip-path="url(#icon-left)">
+      <rect width="96" height="96" rx="21" fill="#cc2936"/>
+      <g fill="#ffffff">
+        <polygon points="22.6,31.2 73.4,31.2 73.4,40.8 22.6,40.8"/>
+        <polygon points="62.9,40.8 73.4,40.8 33.1,55.2 22.6,55.2"/>
+        <polygon points="22.6,55.2 73.4,55.2 73.4,64.8 22.6,64.8"/>
+      </g>
+    </g>
+    <g clip-path="url(#icon-right)">
+      <rect width="96" height="96" rx="21" fill="#ffffff"/>
+      <g fill="#cc2936">
+        <polygon points="21.1,69.1 41.3,24.5 49.9,24.5 31.7,69.1"/>
+        <polygon points="41.3,24.5 49.9,24.5 70.1,69.1 59.5,69.1"/>
+        <polygon points="30.7,49.4 60.5,49.4 62.9,57.6 28.3,57.6"/>
+      </g>
+      <g>
+        <circle cx="67.7" cy="75.8" r="6.5" fill="#ffffff"/>
+        <circle cx="76.8" cy="68.6" r="6.5" fill="#ffffff"/>
+        <circle cx="76.0" cy="83.0" r="6.5" fill="#ffffff"/>
+        <path d="M67.7 75.8 L76.8 68.6 M67.7 75.8 L76.0 83.0" stroke="#cc2936" stroke-width="2.0" stroke-linecap="round"/>
+        <circle cx="67.7" cy="75.8" r="4.7" fill="#cc2936"/>
+        <circle cx="76.8" cy="68.6" r="4.7" fill="#cc2936"/>
+        <circle cx="76.0" cy="83.0" r="4.7" fill="#cc2936"/>
+      </g>
+    </g>
+  </g>
+
+  <text x="158" y="156" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.5">Zotero-<tspan fill="url(#title-grad)">Agent</tspan>-Zotero</text>
+  <text x="72" y="210" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, PingFang SC, Microsoft YaHei, sans-serif" font-size="20" font-weight="500">一个简单的“三明治”插件 · 让 Zotero 与本机 AI Agent 双向贯通</text>
+
+  <!-- Feature Pills -->
   <g font-family="ui-sans-serif, system-ui, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600">
-    <rect x="88" y="248" width="76" height="36" rx="18" fill="#1c0a10" stroke="#f43f5e" stroke-opacity=".6"/>
-    <circle cx="104" cy="266" r="4" fill="#f43f5e"/>
-    <text x="114" y="271" fill="#fecdd3">search</text>
-    <rect x="172" y="248" width="82" height="36" rx="18" fill="#0c1e33" stroke="#38bdf8" stroke-opacity=".6"/>
-    <circle cx="188" cy="266" r="4" fill="#38bdf8"/>
-    <text x="198" y="271" fill="#bae6fd">fulltext</text>
-    <rect x="262" y="248" width="72" height="36" rx="18" fill="#1c1408" stroke="#f59e0b" stroke-opacity=".6"/>
-    <circle cx="278" cy="266" r="4" fill="#f59e0b"/>
-    <text x="288" y="271" fill="#fcd34d">notes</text>
-    <rect x="342" y="248" width="98" height="36" rx="18" fill="#111c30" stroke="#818cf8" stroke-opacity=".6"/>
-    <circle cx="358" cy="266" r="4" fill="#818cf8"/>
-    <text x="368" y="271" fill="#c4b5fd">collections</text>
-    <rect x="448" y="248" width="60" height="36" rx="18" fill="#082f36" stroke="#22d3ee" stroke-opacity=".6"/>
-    <circle cx="464" cy="266" r="4" fill="#22d3ee"/>
-    <text x="474" y="271" fill="#a5f3fc">cite</text>
-    <rect x="516" y="248" width="68" height="36" rx="18" fill="#061c18" stroke="#34d399" stroke-opacity=".6"/>
-    <circle cx="532" cy="266" r="4" fill="#34d399"/>
-    <text x="542" y="271" fill="#6ee7b7">write</text>
+    <rect x="72" y="242" width="106" height="34" rx="17" fill="#230b11" stroke="#f43f5e" stroke-opacity=".55"/>
+    <circle cx="88" cy="259" r="3.8" fill="#fb7185"/>
+    <text x="98" y="263.5" fill="#fecdd3">11 MCP Tools</text>
+
+    <rect x="186" y="242" width="90" height="34" rx="17" fill="#0c1e33" stroke="#38bdf8" stroke-opacity=".55"/>
+    <circle cx="202" cy="259" r="3.8" fill="#38bdf8"/>
+    <text x="212" y="263.5" fill="#bae6fd">22 Clients</text>
+
+    <rect x="284" y="242" width="122" height="34" rx="17" fill="#131932" stroke="#818cf8" stroke-opacity=".55"/>
+    <circle cx="300" cy="259" r="3.8" fill="#818cf8"/>
+    <text x="310" y="263.5" fill="#c7d2fe">PDF → Markdown</text>
+
+    <rect x="414" y="242" width="114" height="34" rx="17" fill="#061f1a" stroke="#34d399" stroke-opacity=".55"/>
+    <circle cx="430" cy="259" r="3.8" fill="#34d399"/>
+    <text x="440" y="263.5" fill="#a7f3d0">双语对照 &amp; 伴读</text>
+
+    <rect x="536" y="242" width="112" height="34" rx="17" fill="#1e1508" stroke="#f59e0b" stroke-opacity=".55"/>
+    <circle cx="552" cy="259" r="3.8" fill="#fbbf24"/>
+    <text x="562" y="263.5" fill="#fde68a">PDF 批注同步</text>
   </g>
 
+  <!-- Bottom Flow Bar -->
   <g font-family="ui-sans-serif, system-ui, PingFang SC, Microsoft YaHei, sans-serif">
-    <text x="88" y="332" fill="#94a3b8" font-size="14" font-weight="500">检索 → 分页 → 全文 → 批注 → 逐级归类 → 引文导出</text>
-    <rect x="88" y="348" width="536" height="12" rx="6" fill="#0f172a" stroke="#1e293b"/>
-    <rect x="88" y="348" width="536" height="12" rx="6" fill="url(#progress-bar)"/>
+    <text x="72" y="328" fill="#94a3b8" font-size="13.5" font-weight="500">外部 Agent 读写 Zotero  ⇄  本机 CLI 伴读与精校  ⇄  Zotero 内双语沉浸阅读</text>
+    <rect x="72" y="346" width="576" height="10" rx="5" fill="#0f172a" stroke="#1e293b"/>
+    <rect x="72" y="346" width="576" height="10" rx="5" fill="url(#progress-bar)"/>
   </g>
 
-  <g transform="translate(720 50)">
-    <rect width="472" height="320" rx="20" fill="#0b1322" fill-opacity=".92" stroke="url(#card-border)" stroke-width="1.5"/>
-    <circle cx="28" cy="26" r="5.5" fill="#ef4444" opacity=".8"/>
-    <circle cx="46" cy="26" r="5.5" fill="#eab308" opacity=".8"/>
-    <circle cx="64" cy="26" r="5.5" fill="#22c55e" opacity=".8"/>
-    <text x="86" y="30" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">zotero-agent-mcp.bridge</text>
-    <rect x="356" y="15" width="98" height="22" rx="11" fill="#0c1e33" fill-opacity=".8" stroke="#38bdf8" stroke-opacity=".7"/>
-    <circle cx="369" cy="26" r="3.5" fill="#38bdf8"/>
-    <text x="378" y="30" fill="#bae6fd" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="700">MCP STDIO</text>
-    <line x1="16" y1="48" x2="456" y2="48" stroke="#1e293b" stroke-width="1"/>
+  <!-- Right Column: Sandwich Architecture Card -->
+  <g transform="translate(700 44)">
+    <rect width="516" height="332" rx="20" fill="#0b1322" fill-opacity=".92" stroke="url(#card-border)" stroke-width="1.5"/>
 
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
-      <text x="24" y="78" fill="#38bdf8" font-weight="700">TRANSPORT</text>
-      <text x="118" y="78" fill="#cbd5e1">127.0.0.1:23119 · in-process</text>
-      <text x="24" y="104" fill="#818cf8" font-weight="700">PAGINATE</text>
-      <text x="118" y="104" fill="#cbd5e1">offset · limit 1000 · compact</text>
-      <text x="24" y="130" fill="#34d399" font-weight="700">HIERARCHY</text>
-      <text x="118" y="130" fill="#cbd5e1">root · unfiled · ancestor sync</text>
-      <text x="24" y="156" fill="#f43f5e" font-weight="700">SECURITY</text>
-      <text x="118" y="156" fill="#cbd5e1">bearer · 6 scopes · atomic bak</text>
+    <!-- Window chrome -->
+    <circle cx="26" cy="26" r="5" fill="#ef4444" opacity=".85"/>
+    <circle cx="44" cy="26" r="5" fill="#eab308" opacity=".85"/>
+    <circle cx="62" cy="26" r="5" fill="#22c55e" opacity=".85"/>
+    <text x="82" y="30" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">sandwich-architecture</text>
+    <rect x="404" y="15" width="92" height="22" rx="11" fill="#0c1e33" stroke="#38bdf8" stroke-opacity=".65"/>
+    <circle cx="417" cy="26" r="3.2" fill="#38bdf8"/>
+    <text x="426" y="30" fill="#bae6fd" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="700">SINGLE XPI</text>
+    <line x1="16" y1="48" x2="500" y2="48" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Sandwich Layer 1: Zotero-Agent -->
+    <g transform="translate(20 62)">
+      <rect width="476" height="44" rx="10" fill="#240d14" stroke="#f43f5e" stroke-opacity=".42"/>
+      <rect x="0" y="0" width="6" height="44" rx="3" fill="#cc2936"/>
+      <text x="18" y="20" fill="#fda4af" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">上层 · Zotero-Agent</text>
+      <text x="18" y="36" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11">本地 HTTP API + 零依赖 MCP · 11 工具 · 22 客户端一键接入</text>
     </g>
 
-    <g transform="translate(20 180)">
-      <rect x="0" y="0" width="136" height="74" rx="12" fill="#111c30" stroke="#1e2e4a" stroke-width="1"/>
-      <text x="68" y="36" text-anchor="middle" fill="#38bdf8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="26" font-weight="800">34</text>
-      <text x="68" y="58" text-anchor="middle" fill="#7dd3fc" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="12">MCP 工具</text>
-      <rect x="148" y="0" width="136" height="74" rx="12" fill="#0b241d" stroke="#134e3e" stroke-width="1"/>
-      <text x="216" y="36" text-anchor="middle" fill="#34d399" font-family="ui-sans-serif, system-ui, sans-serif" font-size="26" font-weight="800">20</text>
-      <text x="216" y="58" text-anchor="middle" fill="#6ee7b7" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="12">客户端适配</text>
-      <rect x="296" y="0" width="136" height="74" rx="12" fill="#201124" stroke="#48183e" stroke-width="1"/>
-      <text x="364" y="36" text-anchor="middle" fill="#fb7185" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="800">58%</text>
-      <text x="364" y="58" text-anchor="middle" fill="#fecdd3" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="12">上下文体积</text>
+    <!-- Sandwich Layer 2: Core Filling -->
+    <g transform="translate(20 116)">
+      <rect width="476" height="44" rx="10" fill="#0c1c2e" stroke="#38bdf8" stroke-opacity=".45"/>
+      <rect x="0" y="0" width="6" height="44" rx="3" fill="#38bdf8"/>
+      <text x="18" y="20" fill="#7dd3fc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">夹心 · Local CLI &amp; Parser</text>
+      <text x="18" y="36" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11">Claude · Codex · Agy · Gemini · MinerU v4 · PyMuPDF</text>
     </g>
 
-    <g transform="translate(24 292)" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12">
+    <!-- Sandwich Layer 3: Agent-Zotero -->
+    <g transform="translate(20 170)">
+      <rect width="476" height="44" rx="10" fill="#07211b" stroke="#34d399" stroke-opacity=".42"/>
+      <rect x="0" y="0" width="6" height="44" rx="3" fill="#34d399"/>
+      <text x="18" y="20" fill="#6ee7b7" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">下层 · Agent-Zotero</text>
+      <text x="18" y="36" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11">双语平滑阅读 · 流式伴读 · 划词笔记挂回 PDF · 全文高亮检索</text>
+    </g>
+
+    <!-- 3 Accurate Stat Tiles -->
+    <g transform="translate(20 228)">
+      <rect x="0" y="0" width="150" height="62" rx="11" fill="#111c30" stroke="#1e2e4a"/>
+      <text x="75" y="32" text-anchor="middle" fill="#38bdf8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="800">11</text>
+      <text x="75" y="51" text-anchor="middle" fill="#7dd3fc" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11.5">MCP 精简工具</text>
+
+      <rect x="163" y="0" width="150" height="62" rx="11" fill="#0b241d" stroke="#134e3e"/>
+      <text x="238" y="32" text-anchor="middle" fill="#34d399" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="800">22</text>
+      <text x="238" y="51" text-anchor="middle" fill="#6ee7b7" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11.5">客户端适配</text>
+
+      <rect x="326" y="0" width="150" height="62" rx="11" fill="#22101a" stroke="#4a1d31"/>
+      <text x="401" y="32" text-anchor="middle" fill="#fb7185" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="800">1 XPI</text>
+      <text x="401" y="51" text-anchor="middle" fill="#fecdd3" font-family="ui-sans-serif, system-ui, PingFang SC, sans-serif" font-size="11.5">统一无缝安装</text>
+    </g>
+
+    <!-- Footer line -->
+    <g transform="translate(22 312)" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5">
       <text fill="#64748b" font-weight="500">适配：</text>
-      <text x="42" fill="#cbd5e1" font-weight="600">Zotero 10 · Win / macOS / Linux · node / npx</text>
+      <text x="38" fill="#cbd5e1" font-weight="600">Zotero 7–11 · macOS / Win / Linux · npm: zotero-agent-mcp</text>
     </g>
   </g>
 </svg>

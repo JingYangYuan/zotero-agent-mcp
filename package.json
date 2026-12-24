@@ -1,7 +1,7 @@
 {
   "name": "zotero-agent-mcp",
   "version": "0.99.0",
-  "description": "Zero-dependency MCP bridge for Zotero-Agent-Zotero (Claude, Cursor, Codex, Gemini, ZCode, VS Code)",
+  "description": "Zotero-Agent-Zotero: A simple sandwich plugin — zero-dependency MCP bridge (Zotero-Agent) + bilingual Markdown reader & local CLI companion (Agent-Zotero) for Zotero 7–11.",
   "type": "module",
   "bin": {
     "zotero-agent-mcp": "bridge/zotero-agent-mcp.mjs"
