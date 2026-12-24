@@ -39,6 +39,8 @@
     agentPanelBridge: null,
     agentPanelListener: null,
     agentPanelAnimTimer: null,
+    agentPanelAnimSeq: 0,
+    detectedCLIsCache: null,
     pendingAgentQuote: null,
     readerListeners: [],
     injectedToolbarGroups: new Set(),
@@ -2909,12 +2911,30 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}`;
-    iframe.setAttribute("src", panelURL);
+    iframe.dataset.azPendingSrc = panelURL;
+    panel.style.background = getThemeSurfaceBg(resolveReadingTheme());
     panel.appendChild(iframe);
 
     hostParent.appendChild(splitter);
     hostParent.appendChild(panel);
     return panel;
+  }
+
+  function getThemeSurfaceBg(theme) {
+    if (theme === "black") return "#0c0c0c";
+    if (theme === "dark") return "#191919";
+    if (theme === "sepia") return "#f7f1e3";
+    return "#ffffff";
+  }
+
+  async function getDetectedCLIsCached(prefs, force = false) {
+    const now = Date.now();
+    if (!force && state.detectedCLIsCache && now - state.detectedCLIsCache.ts < 60000) {
+      return state.detectedCLIsCache.data;
+    }
+    const data = await Runner.detectCLIs(prefs);
+    state.detectedCLIsCache = { ts: now, data };
+    return data;
   }
 
   function cancelAgentPanelAnim() {
@@ -2926,70 +2946,23 @@
     }
   }
 
-  async function openAgentPanel(item, ownerWin, opts = {}) {
-    const win = ownerWin || global.Zotero.getMainWindow();
-    if (!win) return;
-    const panel = ensureAgentPanel(win);
-    if (!panel) return;
-    const splitter = win.document.getElementById("az-agent-splitter");
-    const iframe = win.document.getElementById("az-agent-iframe") || state.agentPanelIframe;
-    const wasCollapsed =
-      Boolean(panel.collapsed) ||
-      panel.getAttribute("collapsed") === "true" ||
-      (panel.dataset && panel.dataset.azClosing === "1");
-    cancelAgentPanelAnim();
-    if (panel.dataset) delete panel.dataset.azClosing;
-
-    if (wasCollapsed) {
-      const targetW = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
-      if (iframe) iframe.style.minWidth = `${targetW}px`;
-      panel.style.transition = "none";
-      panel.style.minWidth = "0px";
-      panel.style.width = "0px";
-      panel.style.opacity = "0";
-      panel.style.transform = "translate3d(24px, 0, 0)";
-      panel.collapsed = false;
-      panel.removeAttribute("collapsed");
-      if (splitter) {
-        splitter.collapsed = false;
-        splitter.removeAttribute("collapsed");
+  async function hydrateAgentPanel(resolved, item, iframe) {
+    // First open: mount iframe.src only AFTER the slide animation finishes so nothing stutters
+    if (iframe && !iframe.getAttribute("src") && iframe.dataset && iframe.dataset.azPendingSrc) {
+      const pendingUrl = iframe.dataset.azPendingSrc;
+      delete iframe.dataset.azPendingSrc;
+      iframe.setAttribute("src", pendingUrl);
+      if (resolved) {
+        const { attachment } = resolveRegularAndAttachment(item || resolved);
+        if (attachment) {
+          global.setTimeout(() => {
+            ensurePreparedInBackground(resolved, attachment);
+          }, 120);
+        }
       }
-      try {
-        void panel.offsetWidth;
-      } catch (e) {}
-      const runOpen = () => {
-        panel.style.transition =
-          "width 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 340ms cubic-bezier(0.22, 1, 0.36, 1)";
-        panel.style.width = `${targetW}px`;
-        panel.style.opacity = "1";
-        panel.style.transform = "translate3d(0, 0, 0)";
-        state.agentPanelAnimTimer = global.setTimeout(() => {
-          state.agentPanelAnimTimer = null;
-          panel.style.transition = "";
-          panel.style.minWidth = "280px";
-          panel.style.width = `${targetW}px`;
-          panel.style.transform = "";
-          panel.style.opacity = "";
-          panel.setAttribute("width", String(targetW));
-          if (iframe) iframe.style.minWidth = "";
-        }, 450);
-      };
-      if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runOpen);
-      else runOpen();
-    } else {
-      panel.collapsed = false;
-      panel.removeAttribute("collapsed");
-      if (splitter) {
-        splitter.collapsed = false;
-        splitter.removeAttribute("collapsed");
-      }
+      return;
     }
-    const resolved = item ? resolveRegularAndAttachment(item).parent : getActiveReaderOrSelectedItem(win);
     if (resolved) {
-      state.activeAgentItem = resolved;
-      if (opts && opts.pendingQuote && opts.pendingQuote.text) {
-        state.pendingAgentQuote = { itemKey: resolved.key, quote: opts.pendingQuote };
-      }
       const { attachment } = resolveRegularAndAttachment(item || resolved);
       const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
       const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
@@ -3010,10 +2983,83 @@
         extra.pendingQuote = state.pendingAgentQuote.quote;
       }
       pushAgentPanelUpdate(resolved, session.messages || [], extra);
-      // Kick off background PDF -> MD conversion & translation whenever companion reading is opened
       if (attachment) ensurePreparedInBackground(resolved, attachment);
     } else {
       pushAgentPanelUpdate(null, [], { sessions: [], activeSessionId: "", streaming: false, statusText: "已就绪" });
+    }
+  }
+
+  async function openAgentPanel(item, ownerWin, opts = {}) {
+    const win = ownerWin || global.Zotero.getMainWindow();
+    if (!win) return;
+    const panel = ensureAgentPanel(win);
+    if (!panel) return;
+    const splitter = win.document.getElementById("az-agent-splitter");
+    const iframe = win.document.getElementById("az-agent-iframe") || state.agentPanelIframe;
+    const resolved = item ? resolveRegularAndAttachment(item).parent : getActiveReaderOrSelectedItem(win);
+    if (resolved) {
+      state.activeAgentItem = resolved;
+      if (opts && opts.pendingQuote && opts.pendingQuote.text) {
+        state.pendingAgentQuote = { itemKey: resolved.key, quote: opts.pendingQuote };
+      }
+    }
+    const wasCollapsed =
+      Boolean(panel.collapsed) ||
+      panel.getAttribute("collapsed") === "true" ||
+      (panel.dataset && panel.dataset.azClosing === "1");
+    cancelAgentPanelAnim();
+    if (panel.dataset) delete panel.dataset.azClosing;
+
+    if (wasCollapsed) {
+      const mySeq = ++state.agentPanelAnimSeq;
+      const targetW = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
+      panel.style.background = getThemeSurfaceBg(resolveReadingTheme());
+      panel.style.transition = "none";
+      panel.style.minWidth = "280px";
+      panel.style.width = `${targetW}px`;
+      panel.setAttribute("width", String(targetW));
+      panel.style.opacity = "0";
+      panel.style.transform = "translate3d(100%, 0, 0)";
+      panel.style.willChange = "transform, opacity";
+      panel.collapsed = false;
+      panel.removeAttribute("collapsed");
+      if (splitter) {
+        splitter.collapsed = false;
+        splitter.removeAttribute("collapsed");
+      }
+      try {
+        void panel.offsetWidth;
+      } catch (e) {}
+      await new Promise((resolveAnim) => {
+        const runOpen = () => {
+          panel.style.transition =
+            "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+          panel.style.transform = "translate3d(0, 0, 0)";
+          panel.style.opacity = "1";
+          state.agentPanelAnimTimer = global.setTimeout(() => {
+            state.agentPanelAnimTimer = null;
+            if (mySeq === state.agentPanelAnimSeq) {
+              panel.style.transition = "";
+              panel.style.transform = "";
+              panel.style.opacity = "";
+              panel.style.willChange = "";
+            }
+            resolveAnim();
+          }, 330);
+        };
+        if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runOpen);
+        else runOpen();
+      });
+      if (mySeq !== state.agentPanelAnimSeq) return;
+      await hydrateAgentPanel(resolved, item, iframe);
+    } else {
+      panel.collapsed = false;
+      panel.removeAttribute("collapsed");
+      if (splitter) {
+        splitter.collapsed = false;
+        splitter.removeAttribute("collapsed");
+      }
+      await hydrateAgentPanel(resolved, item, iframe);
     }
   }
 
@@ -3036,38 +3082,30 @@
     if (!win || !win.document) return;
     const panel = win.document.getElementById("az-agent-panel");
     const splitter = win.document.getElementById("az-agent-splitter");
-    const iframe = win.document.getElementById("az-agent-iframe") || state.agentPanelIframe;
     if (!panel) return;
     if (panel.collapsed || panel.getAttribute("collapsed") === "true") {
       if (splitter) splitter.collapsed = true;
       return;
     }
     if (panel.dataset && panel.dataset.azClosing === "1") return;
+    const mySeq = ++state.agentPanelAnimSeq;
     cancelAgentPanelAnim();
     if (panel.dataset) panel.dataset.azClosing = "1";
-    let curW = 0;
-    try {
-      curW = Math.round(panel.getBoundingClientRect().width);
-    } catch (e) {}
-    curW = Math.max(280, Math.min(960, curW || Number(Prefs.get("agentPanelWidth")) || 380));
-    if (iframe) iframe.style.minWidth = `${curW}px`;
     panel.style.transition = "none";
-    panel.style.minWidth = "0px";
-    panel.style.width = `${curW}px`;
     panel.style.opacity = "1";
     panel.style.transform = "translate3d(0, 0, 0)";
+    panel.style.willChange = "transform, opacity";
     try {
       void panel.offsetWidth;
     } catch (e) {}
     const runClose = () => {
       panel.style.transition =
-        "width 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms cubic-bezier(0.22, 1, 0.36, 1)";
-      panel.style.width = "0px";
+        "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)";
+      panel.style.transform = "translate3d(100%, 0, 0)";
       panel.style.opacity = "0";
-      panel.style.transform = "translate3d(24px, 0, 0)";
       state.agentPanelAnimTimer = global.setTimeout(() => {
         state.agentPanelAnimTimer = null;
-        if (panel.dataset && panel.dataset.azClosing !== "1") return;
+        if (mySeq !== state.agentPanelAnimSeq) return;
         if (panel.dataset) delete panel.dataset.azClosing;
         panel.collapsed = true;
         panel.setAttribute("collapsed", "true");
@@ -3076,12 +3114,10 @@
           splitter.setAttribute("collapsed", "true");
         }
         panel.style.transition = "";
-        panel.style.minWidth = "280px";
-        panel.style.width = `${curW}px`;
         panel.style.transform = "";
         panel.style.opacity = "";
-        if (iframe) iframe.style.minWidth = "";
-      }, 430);
+        panel.style.willChange = "";
+      }, 270);
     };
     if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runClose);
     else runClose();
@@ -4205,6 +4241,7 @@
     state.tabToItemKey.clear();
     state.sidebarInstances.clear();
     state.itemTitleCache.clear();
+    state.detectedCLIsCache = null;
   }
 
   const exported = {
@@ -4299,7 +4336,6 @@
       let msgs = [];
       if (item) {
         state.activeAgentItem = item;
-        msgs = await loadChat(item.key);
       }
       const prefs = Prefs.getAll();
       const theme = resolveReadingTheme();
@@ -4324,7 +4360,7 @@
       }
       const baseCiteIndex = item ? await getCiteIndex(item.key) : null;
       const citeIndex = item ? await attachCitedItemTitles(baseCiteIndex, msgs, item.libraryID) : baseCiteIndex;
-      const detected = await Runner.detectCLIs(prefs);
+      const detected = await getDetectedCLIsCached(prefs);
       let pendingQuote = null;
       if (
         state.pendingAgentQuote &&

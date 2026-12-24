@@ -2722,6 +2722,121 @@
     }
   };
 
+  function toggleOutlinePane() {
+    const pane = $("outline-pane");
+    const main = $("reader-main");
+    if (!pane) return;
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!main || reduceMotion) {
+      pane.classList.toggle("collapsed");
+      return;
+    }
+
+    const mySeq = ++state.modeAnimSeq;
+    clearModeAnimStyles();
+    pane.style.transition = "";
+    pane.style.transform = "";
+    pane.style.opacity = "";
+    pane.style.willChange = "";
+
+    const measureNearCols = () => {
+      const mainRect = main.getBoundingClientRect();
+      const padY = 400;
+      const map = new Map();
+      document.querySelectorAll(".cc-block").forEach((blk) => {
+        const r = blk.getBoundingClientRect();
+        if (r.height <= 0 || r.bottom < mainRect.top - padY || r.top > mainRect.bottom + padY) return;
+        blk.querySelectorAll(".cc-col-src, .cc-col-dst").forEach((col) => {
+          const cr = col.getBoundingClientRect();
+          if (cr.width > 0 && cr.height > 0) map.set(col, cr);
+        });
+      });
+      return map;
+    };
+
+    const glideCols = (firstMap, durMs) => {
+      const animated = [];
+      for (const [col, first] of firstMap.entries()) {
+        const last = col.getBoundingClientRect();
+        if (last.width <= 0 || last.height <= 0) continue;
+        const dx = Math.max(-600, Math.min(600, first.left - last.left));
+        const dy = Math.max(-400, Math.min(400, first.top - last.top));
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+        col.dataset.flipActive = "1";
+        col.style.transition = "none";
+        col.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        col.style.willChange = "transform";
+        animated.push(col);
+      }
+      if (!animated.length) return;
+      void main.offsetHeight;
+      requestAnimationFrame(() => {
+        if (mySeq !== state.modeAnimSeq) return;
+        for (const col of animated) {
+          col.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+          col.style.transform = "translate3d(0, 0, 0)";
+        }
+        state.modeAnimTimer = setTimeout(() => {
+          if (mySeq !== state.modeAnimSeq) return;
+          clearModeAnimStyles();
+        }, durMs + 40);
+      });
+    };
+
+    if (pane.classList.contains("collapsed")) {
+      // Open: single layout pass + GPU slide-in + FLIP glide on visible cols
+      const firstCols = measureNearCols();
+      pane.style.transition = "none";
+      pane.style.opacity = "0";
+      pane.style.transform = "translate3d(-100%, 0, 0)";
+      pane.style.willChange = "transform, opacity";
+      pane.classList.remove("collapsed");
+      void pane.offsetWidth;
+      requestAnimationFrame(() => {
+        if (mySeq !== state.modeAnimSeq) return;
+        pane.style.transition =
+          "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+        pane.style.transform = "translate3d(0, 0, 0)";
+        pane.style.opacity = "1";
+        setTimeout(() => {
+          if (mySeq !== state.modeAnimSeq) return;
+          pane.style.transition = "";
+          pane.style.transform = "";
+          pane.style.opacity = "";
+          pane.style.willChange = "";
+        }, 350);
+      });
+      glideCols(firstCols, 320);
+    } else {
+      // Close: GPU slide-out first, then single layout pass + FLIP glide on visible cols
+      pane.style.transition = "none";
+      pane.style.opacity = "1";
+      pane.style.transform = "translate3d(0, 0, 0)";
+      pane.style.willChange = "transform, opacity";
+      void pane.offsetWidth;
+      requestAnimationFrame(() => {
+        if (mySeq !== state.modeAnimSeq) return;
+        pane.style.transition =
+          "transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+        pane.style.transform = "translate3d(-100%, 0, 0)";
+        pane.style.opacity = "0";
+        state.modeAnimTimer = setTimeout(() => {
+          if (mySeq !== state.modeAnimSeq) return;
+          const firstCols = measureNearCols();
+          pane.classList.add("collapsed");
+          pane.style.transition = "";
+          pane.style.transform = "";
+          pane.style.opacity = "";
+          pane.style.willChange = "";
+          glideCols(firstCols, 300);
+        }, 250);
+      });
+    }
+  }
+
   function bindUIEvents() {
     $("fn-pop-close")?.addEventListener("click", closeFootnotePopover);
     $("ref-return-pill")?.addEventListener("click", returnToRefOrigin);
@@ -2740,7 +2855,7 @@
     });
 
     $("btn-outline").addEventListener("click", () => {
-      $("outline-pane").classList.toggle("collapsed");
+      toggleOutlinePane();
     });
 
     document.querySelectorAll(".zr-seg button[data-mode]").forEach((btn) => {

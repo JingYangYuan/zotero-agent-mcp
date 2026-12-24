@@ -1640,14 +1640,19 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
     "outline must adapt to all 4 reading modes",
   );
   assert.ok(
-    !readerCss.includes(".zr-outline.collapsed { display: none; }") &&
-      readerCss.includes("transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
-    "outline drawer must use smooth 420ms glide instead of instant display:none",
+    readerCss.includes(".zr-outline.collapsed { display: none; }") &&
+      !readerCss.includes("transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1)") &&
+      readerJs.includes("function toggleOutlinePane()"),
+    "outline drawer must use zero-reflow GPU FLIP glide instead of per-frame width animation",
   );
   assert.ok(
     companionJs.includes("azClosing") &&
-      companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
-    "companion sidebar must use smooth 420ms glide with reversal guard",
+      companionJs.includes("iframe.dataset.azPendingSrc") &&
+      companionJs.includes("await hydrateAgentPanel(") &&
+      companionJs.includes("translate3d(100%, 0, 0)") &&
+      companionJs.includes("getDetectedCLIsCached(") &&
+      !companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "companion sidebar must slide purely on GPU first, then hydrate after animation with cached CLI detection",
   );
 
   // 7. Toolbar overlap fix & autoTranslateOnOpen ("默认翻译") setting
