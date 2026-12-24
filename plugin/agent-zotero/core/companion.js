@@ -369,7 +369,7 @@
     const b = backend || prefs.cliBackend || "claude";
     const map = getBackendMap("backendModelsJson");
     if (Object.prototype.hasOwnProperty.call(map, b)) return String(map[b] || "").trim();
-    if (b === prefs.cliBackend) return String(prefs.cliModel || "").trim();
+    if (Object.keys(map).length === 0 && b === prefs.cliBackend) return String(prefs.cliModel || "").trim();
     return "";
   }
 
@@ -377,7 +377,37 @@
     const b = backend || prefs.cliBackend || "claude";
     const map = getBackendMap("backendThinkingJson");
     if (Object.prototype.hasOwnProperty.call(map, b)) return String(map[b] || "").trim();
+    if (Object.keys(map).length === 0 && b === prefs.cliBackend) return String(prefs.cliThinking || "").trim();
     return "";
+  }
+
+  function syncActiveBackendModelPrefs(backend) {
+    const b = String(backend || Prefs.get("cliBackend") || "claude").trim() || "claude";
+    const mMap = getBackendMap("backendModelsJson");
+    const tMap = getBackendMap("backendThinkingJson");
+    const nextModel = Object.prototype.hasOwnProperty.call(mMap, b) ? String(mMap[b] || "").trim() : "";
+    const nextThinking = Object.prototype.hasOwnProperty.call(tMap, b) ? String(tMap[b] || "").trim() : "";
+    Prefs.set("cliModel", nextModel);
+    Prefs.set("cliThinking", nextThinking);
+    return { model: nextModel, thinking: nextThinking };
+  }
+
+  function reconcileBackendModelPrefs() {
+    const curBackend = String(Prefs.get("cliBackend") || "claude").trim() || "claude";
+    const mMap = getBackendMap("backendModelsJson");
+    if (Object.keys(mMap).length > 0) {
+      const expected = Object.prototype.hasOwnProperty.call(mMap, curBackend) ? String(mMap[curBackend] || "").trim() : "";
+      if (String(Prefs.get("cliModel") || "").trim() !== expected) {
+        Prefs.set("cliModel", expected);
+      }
+    }
+    const tMap = getBackendMap("backendThinkingJson");
+    if (Object.keys(tMap).length > 0) {
+      const expectedT = Object.prototype.hasOwnProperty.call(tMap, curBackend) ? String(tMap[curBackend] || "").trim() : "";
+      if (String(Prefs.get("cliThinking") || "").trim() !== expectedT) {
+        Prefs.set("cliThinking", expectedT);
+      }
+    }
   }
 
   function getPublicationTitle(item) {
@@ -2271,9 +2301,11 @@
       setThinkingForBackend(backend, thinking) {
         const b = backend || Prefs.get("cliBackend") || "claude";
         setBackendMapValue("backendThinkingJson", b, thinking);
+        if (b === Prefs.get("cliBackend")) Prefs.set("cliThinking", String(thinking || "").trim());
       },
       setBackend(val) {
         Prefs.set("cliBackend", val);
+        syncActiveBackendModelPrefs(val);
         for (const k of state.openTabs.keys()) {
           emitToTab(k, "backend-changed", { backend: val });
         }
@@ -4315,7 +4347,9 @@
         } else if (key === "uiLang" && String(prevUiLang || "").trim() !== String(value || "").trim()) {
           handleUiLangChange(prevUiLang, value);
         }
+        let syncedBackendModel = null;
         if (key === "cliBackend") {
+          syncedBackendModel = syncActiveBackendModelPrefs(value);
           for (const k of state.openTabs.keys()) {
             emitToTab(k, "backend-changed", { backend: value });
           }
@@ -4328,7 +4362,13 @@
           key === "readerLineHeight" ||
           key === "libraryScope"
         ) {
-          pushAgentPanelUpdate(state.activeAgentItem, null, {});
+          pushAgentPanelUpdate(
+            state.activeAgentItem,
+            null,
+            key === "cliBackend"
+              ? { backend: value, model: syncedBackendModel.model, thinking: syncedBackendModel.thinking }
+              : {},
+          );
         }
       },
 
@@ -4425,6 +4465,7 @@
     try {
       Prefs.ensureDefaults();
       reconcilePromptsWithLanguage();
+      reconcileBackendModelPrefs();
       if (global.AgentZoteroMinerU && typeof global.AgentZoteroMinerU.restoreToken === "function") {
         await global.AgentZoteroMinerU.restoreToken(Prefs);
       }
@@ -4614,6 +4655,16 @@
         handleTargetLangChange(prevLang, v);
       } else if (k === "uiLang" && String(prevUiLang || "").trim() !== String(v || "").trim()) {
         handleUiLangChange(prevUiLang, v);
+      } else if (k === "cliBackend") {
+        const synced = syncActiveBackendModelPrefs(v);
+        for (const tabKey of state.openTabs.keys()) {
+          emitToTab(tabKey, "backend-changed", { backend: v });
+        }
+        pushAgentPanelUpdate(state.activeAgentItem, null, {
+          backend: v,
+          model: synced.model,
+          thinking: synced.thinking,
+        });
       }
     },
     syncUiLang: (prevLang, nextLang) => handleUiLangChange(prevLang, nextLang),

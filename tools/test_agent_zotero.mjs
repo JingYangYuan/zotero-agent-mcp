@@ -1861,4 +1861,57 @@ await test("highlightJumpSnippetInCol matches full cross-node selection before p
   );
 });
 
+await test("Switching CLI backend isolates per-backend model and thinking without leaking stale cliModel", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+
+  assert.ok(
+    companionJs.includes("Object.keys(map).length === 0 && b === prefs.cliBackend") &&
+      companionJs.includes("function syncActiveBackendModelPrefs(") &&
+      companionJs.includes("reconcileBackendModelPrefs();"),
+    "companion.js must isolate per-backend models, sync on switch, and reconcile stale cliModel on startup",
+  );
+  assert.ok(
+    runnerJs.includes("const resolveBackendPref = (overrideVal, mapJson, fallbackVal) =>") &&
+      runnerJs.includes("resolveBackendPref(modelOverride, prefs.backendModelsJson, prefs.cliModel)"),
+    "cli-runner.js must resolve per-backend model/thinking from backendModelsJson/backendThinkingJson",
+  );
+  assert.ok(
+    prefsJs.includes('h.setPref("cliBackend", d.id)') && prefsJs.includes('h.setPref("cliBackend", "custom")'),
+    "preferences.js must switch cliBackend via h.setPref so model/thinking stay synced",
+  );
+
+  // Runtime check of resolveBackendPref extracted from cli-runner.js
+  const start = runnerJs.indexOf("    const resolveBackendPref = ");
+  const end = runnerJs.indexOf("\n    const spec = tmpPromptFile", start);
+  assert.ok(start > 0 && end > start, "could not slice resolveBackendPref");
+  const resolveFn = new Function(
+    "backend",
+    "modelOverride",
+    "thinkingOverride",
+    "prefs",
+    `${runnerJs.slice(start, end)}\nreturn { effectiveModel, effectiveThinking };`,
+  );
+  const stalePrefs = {
+    cliBackend: "agy",
+    cliModel: "opencode-go/deepseek-v4.1-flash[1m]",
+    cliThinking: "high",
+    backendModelsJson: JSON.stringify({ claude: "opencode-go/deepseek-v4.1-flash[1m]" }),
+    backendThinkingJson: JSON.stringify({ claude: "high" }),
+  };
+  assert.deepEqual(resolveFn("agy", undefined, undefined, stalePrefs), {
+    effectiveModel: "",
+    effectiveThinking: "",
+  });
+  assert.deepEqual(resolveFn("claude", undefined, undefined, stalePrefs), {
+    effectiveModel: "opencode-go/deepseek-v4.1-flash[1m]",
+    effectiveThinking: "high",
+  });
+  assert.deepEqual(
+    resolveFn("agy", undefined, undefined, Object.assign({}, stalePrefs, { backendModelsJson: JSON.stringify({ claude: "opencode-go/deepseek-v4.1-flash[1m]", agy: "Gemini Helium (High)" }) })),
+    { effectiveModel: "Gemini Helium (High)", effectiveThinking: "" },
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

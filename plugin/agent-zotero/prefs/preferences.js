@@ -359,7 +359,9 @@
           label: "设为默认",
           title: path,
           oncommand: () => {
-            S("cliBackend", d.id);
+            let h = api();
+            if (h && typeof h.setPref === "function") h.setPref("cliBackend", d.id);
+            else S("cliBackend", d.id);
             renderCLIList();
             refreshStatus();
             toast(`已切换默认 CLI：${d.label || d.id}`);
@@ -701,8 +703,10 @@
     $("az-btn-test")?.addEventListener("command", () => runTest());
     bindInput("az-custom-tpl", "customTemplate", false);
     $("az-btn-use-custom")?.addEventListener("command", () => {
+      let h = api();
       S("customTemplate", ($("az-custom-tpl")?.value || "").trim());
-      S("cliBackend", "custom");
+      if (h && typeof h.setPref === "function") h.setPref("cliBackend", "custom");
+      else S("cliBackend", "custom");
       renderCLIList();
       toast("已切换为自定义 CLI");
     });

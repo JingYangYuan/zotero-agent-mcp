@@ -1035,10 +1035,24 @@
       }
     }
 
-    const effectiveModel =
-      modelOverride !== undefined ? modelOverride : prefs.cliModel || "";
-    const effectiveThinking =
-      thinkingOverride !== undefined ? thinkingOverride : prefs.cliThinking || "";
+    const resolveBackendPref = (overrideVal, mapJson, fallbackVal) => {
+      if (overrideVal !== undefined) return String(overrideVal || "").trim();
+      let map = {};
+      try {
+        const parsed = JSON.parse(String(mapJson || "{}"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) map = parsed;
+      } catch (e) {}
+      if (Object.prototype.hasOwnProperty.call(map, backend)) {
+        return String(map[backend] || "").trim();
+      }
+      if (Object.keys(map).length === 0 && backend === (prefs.cliBackend || "claude")) {
+        return String(fallbackVal || "").trim();
+      }
+      return "";
+    };
+
+    const effectiveModel = resolveBackendPref(modelOverride, prefs.backendModelsJson, prefs.cliModel);
+    const effectiveThinking = resolveBackendPref(thinkingOverride, prefs.backendThinkingJson, prefs.cliThinking);
 
     const spec = tmpPromptFile
       ? {
