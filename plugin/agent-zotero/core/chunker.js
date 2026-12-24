@@ -86,7 +86,7 @@
 
   function isTranslatableBlock(block) {
     if (!block || !block.text) return false;
-    if (block.type === "figure" || block.type === "reference" || block.type === "code" || block.type === "footnote") return false;
+    if (block.type === "figure" || block.type === "reference" || block.type === "code") return false;
     const t = String(block.text).trim();
     if (!t) return false;
     // Skip pure page numbers or very short punctuation lines

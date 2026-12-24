@@ -28,6 +28,8 @@
     drawerWidth: 380,
     translating: false,
     jumpHighlightTimer: null,
+    modeAnimSeq: 0,
+    modeAnimTimer: null,
   };
 
   const APPEARANCE_DEFAULTS = {
@@ -69,15 +71,180 @@
     return String(text || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
 
-  function applyViewMode(mode, persist = true) {
+  function syncSegThumb(animate = true) {
+    const seg = $("view-mode-seg");
+    if (!seg) return;
+    const active = seg.querySelector("button.active");
+    if (!active || active.offsetWidth <= 0) return;
+    let thumb = seg.querySelector(".zr-seg-thumb");
+    if (!thumb) {
+      thumb = document.createElement("span");
+      thumb.className = "zr-seg-thumb";
+      thumb.setAttribute("aria-hidden", "true");
+      seg.insertBefore(thumb, seg.firstChild);
+      seg.classList.add("has-thumb");
+    }
+    if (!animate) {
+      const prev = thumb.style.transition;
+      thumb.style.transition = "none";
+      thumb.style.width = `${active.offsetWidth}px`;
+      thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+      void thumb.offsetWidth;
+      thumb.style.transition = prev;
+    } else {
+      thumb.style.width = `${active.offsetWidth}px`;
+      thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+    }
+  }
+
+  function clearModeAnimStyles() {
+    if (state.modeAnimTimer) {
+      clearTimeout(state.modeAnimTimer);
+      state.modeAnimTimer = null;
+    }
+    document.querySelectorAll(".cc-col[data-flip-active]").forEach((el) => {
+      el.style.transition = "";
+      el.style.transform = "";
+      el.style.opacity = "";
+      el.style.willChange = "";
+      delete el.dataset.flipActive;
+    });
+  }
+
+  function applyViewMode(mode, persist = true, animate = false) {
     const valid = ["stacked", "side-by-side", "source", "target"].includes(mode) ? mode : "stacked";
+    const prevMode = state.viewMode;
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const main = $("reader-main");
+    const shouldAnimate = Boolean(animate && prevMode && prevMode !== valid && main && !reduceMotion);
+
     state.viewMode = valid;
+    if (persist && state.bridge) state.bridge.setPref("defaultViewMode", valid);
+
+    if (!shouldAnimate) {
+      clearModeAnimStyles();
+      document.body.className = `mode-${valid}`;
+      document.querySelectorAll(".zr-seg button[data-mode]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.mode === valid);
+      });
+      syncSegThumb(false);
+      syncWidthControls();
+      return;
+    }
+
+    // Viewport-scoped FLIP character-glide animation
+    const mySeq = ++state.modeAnimSeq;
+    clearModeAnimStyles();
+    const mainRect = main.getBoundingClientRect();
+    const padY = 500;
+    const blocks = Array.from(document.querySelectorAll(".cc-block"));
+    let anchorBlock = null;
+    let anchorOffset = 0;
+    const nearBlocks = [];
+    const firstRects = new Map();
+
+    for (const blk of blocks) {
+      const r = blk.getBoundingClientRect();
+      if (r.height <= 0) continue;
+      if (!anchorBlock && r.bottom > mainRect.top + 32) {
+        anchorBlock = blk;
+        anchorOffset = r.top - mainRect.top;
+      }
+      if (r.bottom >= mainRect.top - padY && r.top <= mainRect.bottom + padY) {
+        nearBlocks.push(blk);
+        blk.querySelectorAll(".cc-col-src, .cc-col-dst").forEach((col) => {
+          const cr = col.getBoundingClientRect();
+          if (cr.width > 0 && cr.height > 0) firstRects.set(col, cr);
+        });
+      }
+    }
+
+    // Switch layout class (LAST state)
     document.body.className = `mode-${valid}`;
     document.querySelectorAll(".zr-seg button[data-mode]").forEach((b) => {
       b.classList.toggle("active", b.dataset.mode === valid);
     });
+    syncSegThumb(true);
     syncWidthControls();
-    if (persist && state.bridge) state.bridge.setPref("defaultViewMode", valid);
+
+    // Keep the paragraph the user is reading anchored in view
+    if (anchorBlock) {
+      const afterRect = anchorBlock.getBoundingClientRect();
+      if (afterRect.height > 0) {
+        main.scrollTop += Math.round(afterRect.top - (mainRect.top + anchorOffset));
+      }
+    }
+
+    const animated = [];
+    const clampDelta = (v, lim) => Math.max(-lim, Math.min(lim, v));
+
+    for (const blk of nearBlocks) {
+      blk.querySelectorAll(".cc-col-src, .cc-col-dst").forEach((col) => {
+        const last = col.getBoundingClientRect();
+        if (last.width <= 0 || last.height <= 0) return;
+        const first = firstRects.get(col);
+        const isSrc = col.classList.contains("cc-col-src");
+        col.dataset.flipActive = "1";
+        col.style.transition = "none";
+        if (first) {
+          const dx = clampDelta(first.left - last.left, 900);
+          const dy = clampDelta(first.top - last.top, 600);
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+            delete col.dataset.flipActive;
+            col.style.transition = "";
+            return;
+          }
+          col.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          col.style.willChange = "transform";
+        } else {
+          let ex = 0;
+          let ey = 0;
+          if (valid === "side-by-side") ex = isSrc ? -28 : 28;
+          else if (prevMode === "source" && valid === "target") ex = 28;
+          else if (prevMode === "target" && valid === "source") ex = -28;
+          else ey = 14;
+          col.style.opacity = "0";
+          col.style.transform = `translate3d(${ex}px, ${ey}px, 0)`;
+          col.style.willChange = "transform, opacity";
+        }
+        animated.push(col);
+      });
+    }
+
+    if (!animated.length) return;
+    void main.offsetHeight;
+    requestAnimationFrame(() => {
+      if (mySeq !== state.modeAnimSeq) return;
+      for (const col of animated) {
+        col.style.transition =
+          "transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 340ms cubic-bezier(0.22, 1, 0.36, 1)";
+        col.style.transform = "translate3d(0, 0, 0)";
+        col.style.opacity = "1";
+      }
+      state.modeAnimTimer = setTimeout(() => {
+        if (mySeq !== state.modeAnimSeq) return;
+        clearModeAnimStyles();
+      }, 460);
+    });
+  }
+
+  function getCurrentVisiblePage() {
+    const main = $("reader-main");
+    if (!main) return 1;
+    const mainTop = main.getBoundingClientRect().top + 16;
+    const cards = main.querySelectorAll(".cc-block");
+    for (const card of cards) {
+      const r = card.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > mainTop) {
+        const pgBtn = card.querySelector(".cc-page-ref");
+        const p = pgBtn && pgBtn.dataset ? parseInt(pgBtn.dataset.page, 10) : 0;
+        if (p > 0) return p;
+      }
+    }
+    return 1;
   }
 
   function currentWidthPct() {
@@ -275,7 +442,7 @@
 
     if (btn) btn.hidden = state.translating;
     if (!state.translating && btn) {
-      const trTotal = blocks.filter((b) => !["figure", "reference", "code", "footnote"].includes(b.type) && String(b.text || "").trim()).length;
+      const trTotal = blocks.filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim()).length;
       const trDone = blocks.filter((b) => state.translations[b.id] && String(state.translations[b.id]).trim()).length;
       btn.textContent = trDone === 0 ? "翻译全文" : trDone < trTotal ? `继续翻译 (${trDone}/${trTotal})` : "全部已译";
       btn.disabled = trDone >= trTotal && trTotal > 0;
@@ -335,9 +502,33 @@
     return String(text || "").replace(/\\([*_&#%$~[\]+])/g, "$1");
   }
 
+  const SUP_DIGIT_MAP = {
+    "⁰": "0",
+    "¹": "1",
+    "²": "2",
+    "³": "3",
+    "⁴": "4",
+    "⁵": "5",
+    "⁶": "6",
+    "⁷": "7",
+    "⁸": "8",
+    "⁹": "9",
+  };
+  function unicodeSupToNum(s) {
+    return String(s || "").replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, (ch) => SUP_DIGIT_MAP[ch] || ch);
+  }
+
   function parseFootnoteLead(text) {
     const t = unescapeMdChars(String(text || "").trim());
     if (!t) return null;
+    // 0. Leading Unicode superscript digits (e.g. "¹ See Milgrom...")
+    const uniSup = t.match(/^([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})\s*([\s\S]+)$/);
+    if (uniSup) {
+      const n = parseInt(unicodeSupToNum(uniSup[1]), 10);
+      if (n >= 1 && n <= 250) {
+        return { num: String(n), label: String(n), text: uniSup[2].trim() || t };
+      }
+    }
     // 1. HTML <sup>...</sup> or LaTeX $^{...}$ footnote lead (e.g. "<sup>1</sup> https://...", "<sup>1</sup>Frey...")
     const supLead = t.match(/^(?:<sup>\s*([①-⑳]|\d{1,3}|[*＊∗\uf02a†‡])\s*<\/sup>|\$\^\{([①-⑳]|\d{1,3}|[*＊∗\uf02a†‡])\}\$)\s*([\s\S]+)$/i);
     if (supLead) {
@@ -612,6 +803,59 @@
     if (pop) pop.hidden = true;
   }
 
+  function getFootnoteTranslationText(fn) {
+    if (!fn || shouldSkipTranslation(state.doc)) return "";
+    const ids = [fn.id, ...(fn.extraIds || [])];
+    const parts = [];
+    for (const rawId of ids) {
+      if (!rawId) continue;
+      let tr = state.translations[rawId];
+      if (!tr && String(rawId).includes("::")) {
+        const [baseId, idxStr] = String(rawId).split("::");
+        const baseTr = state.translations[baseId];
+        if (baseTr) {
+          const lines = String(baseTr)
+            .split(/\n+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const idx = parseInt(idxStr, 10);
+          if (!Number.isNaN(idx) && lines[idx]) tr = lines[idx];
+        }
+      }
+      if (!tr || !String(tr).trim()) continue;
+      const pLead = parseFootnoteLead(String(tr).trim());
+      if (pLead && pLead.num && fn.num && pLead.num === fn.num) parts.push(pLead.text);
+      else parts.push(String(tr).trim());
+    }
+    return parts.join("\n\n");
+  }
+
+  function updateFootnoteRowTranslation(blockId) {
+    if (!blockId || !state.footnoteMap || !Array.isArray(state.footnoteMap.list)) return;
+    const baseId = String(blockId).split("::")[0];
+    document.querySelectorAll(".cc-fn-row").forEach((row) => {
+      const bases = (row.dataset.fnBaseIds || "").split(",").filter(Boolean);
+      if (!bases.includes(baseId)) return;
+      const fn = state.footnoteMap.byId && state.footnoteMap.byId.get(row.dataset.fnId);
+      if (!fn) return;
+      const txtEl = row.querySelector(".cc-fn-text");
+      if (!txtEl) return;
+      const trText = getFootnoteTranslationText(fn);
+      row.classList.toggle("has-tr", Boolean(trText));
+      let trEl = txtEl.querySelector(".cc-fn-tr");
+      if (trText) {
+        if (!trEl) {
+          trEl = document.createElement("div");
+          trEl.className = "cc-fn-tr";
+          txtEl.appendChild(trEl);
+        }
+        trEl.innerHTML = renderMdSafe(trText);
+      } else if (trEl) {
+        trEl.remove();
+      }
+    });
+  }
+
   function openFootnotePopover(anchor, entry) {
     const pop = $("fn-popover");
     if (!pop || !entry) return;
@@ -632,17 +876,12 @@
     srcDiv.className = "zr-fn-pop-src";
     srcDiv.innerHTML = renderMdSafe(entry.text);
     body.appendChild(srcDiv);
-    const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])]
-      .filter(Boolean)
-      .map((part) => {
-        const pLead = parseFootnoteLead(String(part).trim());
-        if (pLead && pLead.num && entry.num && pLead.num === entry.num) return pLead.text;
-        return part;
-      });
-    if (trParts.length && !shouldSkipTranslation(state.doc)) {
+    const trText = getFootnoteTranslationText(entry);
+    body.classList.toggle("has-tr", Boolean(trText));
+    if (trText) {
       const trDiv = document.createElement("div");
       trDiv.className = "zr-fn-pop-tr";
-      trDiv.innerHTML = renderMdSafe(trParts.join("\n\n"));
+      trDiv.innerHTML = renderMdSafe(trText);
       body.appendChild(trDiv);
     }
 
@@ -1486,6 +1725,7 @@
   }
 
   function updateBlockTranslation(blockId) {
+    updateFootnoteRowTranslation(blockId);
     const card = document.getElementById(`blk-${blockId}`);
     if (!card) return;
     const dst = card.querySelector(".cc-col-dst");
@@ -1668,13 +1908,28 @@
       listEl.className = "cc-fn-appendix-list";
       for (const fn of state.footnoteMap.list) {
         const row = document.createElement("div");
-        row.className = "cc-fn-row";
+        const trText = getFootnoteTranslationText(fn);
+        row.className = "cc-fn-row" + (trText ? " has-tr" : "");
+        row.dataset.fnId = fn.id;
+        row.dataset.fnBaseIds = [fn.id, ...(fn.extraIds || [])]
+          .map((id) => String(id).split("::")[0])
+          .filter((v, i, a) => v && a.indexOf(v) === i)
+          .join(",");
         const badge = document.createElement("span");
         badge.className = "cc-fn-badge";
         badge.textContent = fn.label;
         const txt = document.createElement("div");
         txt.className = "cc-fn-text";
-        txt.innerHTML = renderMdSafe(fn.text);
+        const srcEl = document.createElement("div");
+        srcEl.className = "cc-fn-src";
+        srcEl.innerHTML = renderMdSafe(fn.text);
+        txt.appendChild(srcEl);
+        if (trText) {
+          const trEl = document.createElement("div");
+          trEl.className = "cc-fn-tr";
+          trEl.innerHTML = renderMdSafe(trText);
+          txt.appendChild(trEl);
+        }
         const pg = document.createElement("button");
         pg.type = "button";
         pg.className = "cc-page-ref";
@@ -2402,7 +2657,12 @@
     });
 
     document.querySelectorAll(".zr-seg button[data-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => applyViewMode(btn.dataset.mode));
+      btn.addEventListener("click", () => applyViewMode(btn.dataset.mode, true, true));
+    });
+    window.addEventListener("resize", () => syncSegThumb(false));
+
+    $("btn-open-pdf")?.addEventListener("click", () => {
+      state.bridge?.jumpToPDF?.(getCurrentVisiblePage());
     });
 
     $("sel-backend").addEventListener("change", (ev) => {
@@ -2917,7 +3177,7 @@
           $("progress-text").textContent = "后台正在翻译全文…";
         }
       } else if ((autoTranslate || !init.translatePaused) && state.doc) {
-        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code", "footnote"].includes(b.type) && String(b.text || "").trim());
+        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim());
         const hasMissing = translatable.some((b) => !state.translations[b.id] || !String(state.translations[b.id]).trim());
         if (hasMissing) {
           startTranslateAll(false);

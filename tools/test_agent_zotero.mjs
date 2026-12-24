@@ -1592,4 +1592,43 @@ await test("Bilingual sentence alignment maps translated selections to exact sou
   assert.ok(readerJs.includes("wrapAcrossNodes") && readerJs.includes("ann.highlightText || ann.text"));
 });
 
+await test("PDF toolbar button, footnote translation (refs excluded), Unicode superscripts, and FLIP mode glide", () => {
+  // 1. Footnote blocks are translatable; references/figures/code stay excluded
+  assert.equal(Chunker.isTranslatableBlock({ id: "fn1", type: "footnote", text: "See Milgrom (1990)." }), true);
+  assert.equal(Chunker.isTranslatableBlock({ id: "r1", type: "reference", text: "Olson, M. 1965." }), false);
+  assert.equal(Chunker.isTranslatableBlock({ id: "f1", type: "figure", text: "Fig 1" }), false);
+  assert.equal(Chunker.isTranslatableBlock({ id: "c1", type: "code", text: "x = 1" }), false);
+
+  // 2. Unicode superscript footnote numbers (¹–⁸)
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+
+  const start = readerJs.indexOf("  const SUP_DIGIT_MAP =");
+  const end = readerJs.indexOf("  function buildFootnoteMap(");
+  assert.ok(start > 0 && end > start, "SUP_DIGIT_MAP and parseFootnoteLead must exist");
+  const fn = new Function(
+    `const CIRCLED_DIGITS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";\nconst circledToNum = (c) => String(CIRCLED_DIGITS.indexOf(c) + 1);\nconst unescapeMdChars = (t) => String(t || "").replace(/\\\\([*_&#%$~[\\]+])/g, "$1");\n${readerJs.slice(start, end)}\nreturn { parseFootnoteLead };`,
+  );
+  const { parseFootnoteLead } = fn();
+  assert.deepEqual(parseFootnoteLead("¹ See Milgrom, North and Weingast (1990)"), {
+    num: "1",
+    label: "1",
+    text: "See Milgrom, North and Weingast (1990)",
+  });
+
+  // 3. Toolbar PDF button wiring
+  assert.ok(readerHtml.includes('id="btn-open-pdf"') && readerJs.includes("getCurrentVisiblePage()"));
+  assert.ok(readerJs.includes("state.bridge?.jumpToPDF?.(getCurrentVisiblePage())"));
+
+  // 4. Footnote appendix & popover translations
+  assert.ok(readerJs.includes("getFootnoteTranslationText(") && readerJs.includes("updateFootnoteRowTranslation("));
+  assert.ok(readerCss.includes(".cc-fn-tr") && readerCss.includes("body.mode-target .cc-fn-row.has-tr .cc-fn-src"));
+
+  // 5. Smooth FLIP mode-switch glide & sliding segment thumb
+  assert.ok(!readerCss.includes("transition: max-width 0.12s ease;"), "zr-page max-width transition must not fight FLIP");
+  assert.ok(readerCss.includes(".zr-seg-thumb") && readerJs.includes("syncSegThumb("));
+  assert.ok(readerJs.includes("translate3d(") && readerJs.includes("cubic-bezier(0.22, 1, 0.36, 1)"));
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
