@@ -2176,6 +2176,286 @@
     return { blockId: (closest && closest.id) || "", translatedQuote: (mapEntry && mapEntry.translatedQuote) || "" };
   }
 
+  const SENT_ABBR_RE =
+    /(?:^|[\s(（])(?:et\s+al|e\.g|i\.e|cf|vs|fig|tab|no|vol|pp|p|dr|mr|mrs|ms|prof|st|u\.s|u\.k|ch|sec|eq|ref|ed|eds|inc|ltd|co|jr|sr|[A-Z])\.$/i;
+
+  function splitAcademicSentences(text) {
+    const raw = String(text || "");
+    if (!raw.trim()) return [];
+    const out = [];
+    let start = 0;
+    let depth = 0;
+    const len = raw.length;
+
+    const pushSent = (endIdx) => {
+      let s = start;
+      let e = endIdx;
+      while (s < e && /\s/.test(raw[s])) s++;
+      while (e > s && /\s/.test(raw[e - 1])) e--;
+      if (e > s) out.push({ text: raw.slice(s, e), start: s, end: e });
+      start = endIdx;
+    };
+
+    for (let i = 0; i < len; i++) {
+      const ch = raw[i];
+      if (ch === "(" || ch === "（" || ch === "[" || ch === "【") {
+        depth++;
+        continue;
+      }
+      if (ch === ")" || ch === "）" || ch === "]" || ch === "】") {
+        if (depth > 0) depth--;
+        continue;
+      }
+      if (depth > 0) continue;
+
+      if (ch === "。" || ch === "！" || ch === "？") {
+        let end = i + 1;
+        while (end < len && /[”』’）"'\s]/.test(raw[end])) {
+          if (/\s/.test(raw[end])) break;
+          end++;
+        }
+        pushSent(end);
+        i = end - 1;
+        continue;
+      }
+
+      if (ch === "." || ch === "!" || ch === "?") {
+        const next = raw[i + 1] || "";
+        const prev = i > 0 ? raw[i - 1] : "";
+        // Protect decimal numbers like 0.05
+        if (ch === "." && /\d/.test(prev) && /\d/.test(next)) continue;
+        // Require trailing whitespace or end of string (or closing quote/paren followed by space/end)
+        let end = i + 1;
+        while (end < len && /["'”’)\]]/.test(raw[end])) end++;
+        if (end < len && !/\s/.test(raw[end])) continue;
+        if (ch === ".") {
+          const before = raw.slice(Math.max(start, i - 16), i + 1);
+          if (SENT_ABBR_RE.test(before)) continue;
+        }
+        pushSent(end);
+        i = end - 1;
+      }
+    }
+    if (start < len) pushSent(len);
+    return out;
+  }
+
+  function splitMajorClauses(text) {
+    const raw = String(text || "");
+    if (!raw.trim()) return [];
+    const out = [];
+    let start = 0;
+    let depth = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "(" || ch === "（" || ch === "[" || ch === "【") depth++;
+      else if ((ch === ")" || ch === "）" || ch === "]" || ch === "】") && depth > 0) depth--;
+      else if (depth === 0 && (ch === ";" || ch === "；" || ch === ":" || ch === "：" || ch === "—" || ch === "–")) {
+        let end = i + 1;
+        while (end < raw.length && (raw[end] === "—" || raw[end] === "–")) end++;
+        let s = start;
+        let e = end;
+        while (s < e && /\s/.test(raw[s])) s++;
+        while (e > s && /\s/.test(raw[e - 1])) e--;
+        if (e > s) out.push({ text: raw.slice(s, e), start: s, end: e });
+        start = end;
+        i = end - 1;
+      }
+    }
+    if (start < raw.length) {
+      let s = start;
+      let e = raw.length;
+      while (s < e && /\s/.test(raw[s])) s++;
+      while (e > s && /\s/.test(raw[e - 1])) e--;
+      if (e > s) out.push({ text: raw.slice(s, e), start: s, end: e });
+    }
+    return out;
+  }
+
+  function extractInvariantAnchors(text) {
+    const anchors = new Set();
+    const s = String(text || "");
+    const years = s.match(/\b(?:18|19|20)\d{2}\b/g) || [];
+    for (const y of years) anchors.add(y);
+    const nums = s.match(/\b\d+(?:\.\d+)?%?/g) || [];
+    for (const n of nums) if (n.length >= 2 || n.includes("%")) anchors.add(n);
+    const words = s.match(/[A-Za-z][A-Za-z'-]{2,}/g) || [];
+    for (const w of words) {
+      const lw = w.toLowerCase();
+      if (!/^(?:the|and|for|that|this|with|from|are|was|were|have|has|had|not|but|can|will|may|also|such|into|their|they|been|more|than|when|who|which)$/.test(lw)) {
+        anchors.add(lw);
+      }
+    }
+    return anchors;
+  }
+
+  function locateSelectionRange(paragraph, selection) {
+    const p = String(paragraph || "");
+    const sel = String(selection || "").replace(/\s+/g, " ").trim();
+    if (!p || !sel) return null;
+
+    // 1. Direct exact match
+    let idx = p.indexOf(sel);
+    if (idx !== -1) return { start: idx, end: idx + sel.length };
+
+    // 2. Normalized (strip whitespace and inline markdown markers) match with index map
+    const normMap = [];
+    let normP = "";
+    for (let i = 0; i < p.length; i++) {
+      const ch = p[i];
+      if (/[\s*_`~]/.test(ch)) continue;
+      normP += ch.toLowerCase();
+      normMap.push(i);
+    }
+    const normSel = sel.replace(/[\s*_`~]+/g, "").toLowerCase();
+    if (normSel.length < 2) return null;
+
+    let pos = normP.indexOf(normSel);
+    if (pos !== -1) {
+      return {
+        start: normMap[pos],
+        end: normMap[pos + normSel.length - 1] + 1,
+      };
+    }
+
+    // 3. Head/tail probe fallback (handles minor punctuation/marker drift)
+    for (const k of [16, 10, 6]) {
+      if (normSel.length < k) continue;
+      const head = normSel.slice(0, k);
+      const tail = normSel.slice(-k);
+      const sp = normP.indexOf(head);
+      if (sp !== -1) {
+        const lim = Math.min(normP.length, sp + Math.round(normSel.length * 1.35) + 32);
+        const ep = normP.indexOf(tail, sp + Math.floor(k / 2));
+        if (ep !== -1 && ep <= lim) {
+          return {
+            start: normMap[sp],
+            end: normMap[ep + k - 1] + 1,
+          };
+        }
+        return {
+          start: normMap[sp],
+          end: normMap[Math.min(normP.length - 1, sp + normSel.length - 1)] + 1,
+        };
+      }
+    }
+    return null;
+  }
+
+  function scoreSpanAlignment(toSegs, toText, relStart, relEnd, sharedAnchors, maxSpanCount) {
+    const toLen = Math.max(1, toText.length);
+    const midFrom = (relStart + relEnd) / 2;
+    let bestI = 0;
+    let bestJ = toSegs.length - 1;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < toSegs.length; i++) {
+      const upper = Math.min(toSegs.length - 1, i + maxSpanCount - 1);
+      for (let j = i; j <= upper; j++) {
+        const s0 = toSegs[i].start / toLen;
+        const e0 = toSegs[j].end / toLen;
+        const inter = Math.max(0, Math.min(relEnd, e0) - Math.max(relStart, s0));
+        const uni = Math.max(1e-6, Math.max(relEnd, e0) - Math.min(relStart, s0));
+        const iou = inter / uni;
+        const midTo = (s0 + e0) / 2;
+        let score = iou * 100 + (1 - Math.abs(midFrom - midTo)) * 20;
+        if (relStart <= 0.05 && i === 0) score += 12;
+        if (relEnd >= 0.95 && j === toSegs.length - 1) score += 12;
+        if (sharedAnchors.length > 0) {
+          const spanText = toText.slice(toSegs[i].start, toSegs[j].end).toLowerCase();
+          for (const a of sharedAnchors) {
+            if (spanText.includes(a)) score += 35;
+            else score -= 15;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    return toText.slice(toSegs[bestI].start, toSegs[bestJ].end).trim();
+  }
+
+  function alignParallelSelection(fromParagraph, toParagraph, selectedText) {
+    const fromP = String(fromParagraph || "").trim();
+    const toP = String(toParagraph || "").trim();
+    const sel = String(selectedText || "").trim();
+    if (!toP) return sel;
+    if (!fromP || !sel) return toP;
+
+    const range = locateSelectionRange(fromP, sel);
+    if (!range) return toP;
+
+    const fromLen = Math.max(1, fromP.length);
+    const relStart = range.start / fromLen;
+    const relEnd = range.end / fromLen;
+    if (relStart <= 0.04 && relEnd >= 0.96) return toP;
+
+    const fromSents = splitAcademicSentences(fromP);
+    const toSents = splitAcademicSentences(toP);
+    if (fromSents.length < 2 && toSents.length < 2) {
+      if (relEnd - relStart < 0.65) {
+        const fromCl = splitMajorClauses(fromP);
+        const toCl = splitMajorClauses(toP);
+        if (fromCl.length >= 2 && toCl.length >= 2) {
+          const selAnchors = extractInvariantAnchors(sel);
+          const toLower = toP.toLowerCase();
+          const shared = [];
+          for (const a of selAnchors) if (toLower.includes(a)) shared.push(a);
+          return scoreSpanAlignment(toCl, toP, relStart, relEnd, shared, Math.min(toCl.length, 3));
+        }
+      }
+      return toP;
+    }
+
+    // Find covered sentence indices in fromSents
+    const selLen = Math.max(1, range.end - range.start);
+    let fromFirst = -1;
+    let fromLast = -1;
+    let bestOverlapIdx = 0;
+    let bestOverlap = -1;
+    for (let i = 0; i < fromSents.length; i++) {
+      const s = fromSents[i];
+      const ov = Math.max(0, Math.min(range.end, s.end) - Math.max(range.start, s.start));
+      if (ov > bestOverlap) {
+        bestOverlap = ov;
+        bestOverlapIdx = i;
+      }
+      const sLen = Math.max(1, s.end - s.start);
+      if (ov > 0 && (ov / sLen >= 0.22 || ov / selLen >= 0.22)) {
+        if (fromFirst === -1) fromFirst = i;
+        fromLast = i;
+      }
+    }
+    if (fromFirst === -1) {
+      fromFirst = bestOverlapIdx;
+      fromLast = bestOverlapIdx;
+    }
+
+    const selAnchors = extractInvariantAnchors(sel);
+    const toLower = toP.toLowerCase();
+    const sharedAnchors = [];
+    for (const a of selAnchors) if (toLower.includes(a)) sharedAnchors.push(a);
+
+    // Case 1: 1-to-1 sentence count match (most common in academic translations)
+    if (fromSents.length === toSents.length && fromSents.length >= 2) {
+      const candidate = toP.slice(toSents[fromFirst].start, toSents[fromLast].end).trim();
+      const candLower = candidate.toLowerCase();
+      const contradicted = sharedAnchors.some((a) => !candLower.includes(a));
+      if (!contradicted) return candidate;
+    }
+
+    // Case 2: Proportional + invariant-anchor span scoring (handles merged/split sentences)
+    if (toSents.length >= 2) {
+      const maxSpan = Math.max(1, Math.min(toSents.length, fromLast - fromFirst + 2));
+      return scoreSpanAlignment(toSents, toP, relStart, relEnd, sharedAnchors, maxSpan);
+    }
+
+    return toP;
+  }
+
   function readAnnProp(ann, prop) {
     if (!ann) return null;
     try {
@@ -2282,6 +2562,12 @@
       }
     }
     const map = (await Cache.readJSON(parent.key, "annotations-map.json", {})) || {};
+    const { trFile } = getLangCacheFiles();
+    const translations = (await Cache.readJSON(parent.key, trFile, {})) || {};
+    const blockById = new Map();
+    for (const b of (doc && Array.isArray(doc.blocks) && doc.blocks) || []) {
+      if (b && b.id) blockById.set(b.id, b);
+    }
     return (raw || []).map((ann) => {
       const m = map[ann.key] || null;
       const mapped = matchAnnotationToBlock(ann, doc, m);
@@ -2289,16 +2575,37 @@
         ann.pageIndex !== null && ann.pageIndex !== undefined
           ? Number(ann.pageIndex) + 1
           : parseInt(ann.pageLabel, 10) || (m && Number(m.page)) || 1;
+      const blk = mapped.blockId ? blockById.get(mapped.blockId) : null;
+      const srcText = blk ? String(blk.text || "").trim() : "";
+      const trText = blk && translations[blk.id] ? String(translations[blk.id]).trim() : "";
+      let effTrQuote = mapped.translatedQuote || "";
+      let effSrcQuote = (m && m.alignedSourceQuote) || ann.text || "";
+      // Reverse alignment: native PDF highlight -> matching sentence in translation column
+      if (!effTrQuote && effSrcQuote && srcText && trText) {
+        effTrQuote = alignParallelSelection(srcText, trText, effSrcQuote);
+      }
+      // Legacy auto-repair: annotation saved the whole source paragraph while user selected one translated sentence
+      if (
+        effTrQuote &&
+        srcText &&
+        trText &&
+        effSrcQuote &&
+        effSrcQuote.length >= srcText.length * 0.88 &&
+        effTrQuote.length <= trText.length * 0.82
+      ) {
+        effSrcQuote = alignParallelSelection(trText, srcText, effTrQuote);
+      }
       return {
         key: ann.key,
         attachmentKey: ann.attachmentKey || (attachment ? attachment.key : ""),
         type: ann.type || "note",
         text: ann.text || "",
+        highlightText: effSrcQuote,
         comment: ann.comment || "",
         color: ann.color || "#ffd400",
         page,
         blockId: mapped.blockId,
-        translatedQuote: mapped.translatedQuote || "",
+        translatedQuote: effTrQuote,
         dateModified: ann.dateModified || "",
       };
     });
@@ -2443,8 +2750,19 @@
     const treatAsTranslation =
       Boolean(isTranslation) || (Boolean(sourceText) && Boolean(quote) && !isChineseHeavy(sourceText) && isChineseHeavy(quote));
 
-    // Translated selections always map back to the corresponding original paragraph for PDF highlighting
-    const targetForPdf = treatAsTranslation ? sourceText || quote : quote || sourceText;
+    // Translated selections map to the aligned corresponding sentence(s) in the original paragraph
+    let targetForPdf = quote || sourceText;
+    if (treatAsTranslation && sourceText) {
+      let trBlockText = "";
+      if (block && block.id) {
+        try {
+          const { trFile } = getLangCacheFiles();
+          const trMap = (await Cache.readJSON(parent.key, trFile, {})) || {};
+          trBlockText = String(trMap[block.id] || "").trim();
+        } catch (e) {}
+      }
+      targetForPdf = trBlockText && quote ? alignParallelSelection(trBlockText, sourceText, quote) || sourceText : sourceText;
+    }
     const effTranslatedQuote = translatedQuote || (treatAsTranslation ? quote : "");
 
     let pdfPath = (doc && doc.pdfPath) || "";
@@ -2508,6 +2826,7 @@
       map[res.key] = {
         blockId: effBlockId,
         translatedQuote: effTranslatedQuote,
+        alignedSourceQuote: treatAsTranslation ? targetForPdf : "",
         page: res.page,
       };
       await Cache.writeJSON(parent.key, "annotations-map.json", map);

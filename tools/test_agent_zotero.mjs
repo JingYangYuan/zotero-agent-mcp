@@ -1543,4 +1543,53 @@ await test("Cross-paper citation tooltips show real paper titles instead of raw 
   assert.ok(readerJs.includes('$("doc-title").title = state.title;'), "reader title must expose full title on hover");
 });
 
+await test("Bilingual sentence alignment maps translated selections to exact source sentences", () => {
+  const companionCode = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const start = companionCode.indexOf("  const SENT_ABBR_RE =");
+  const end = companionCode.indexOf("  function readAnnProp(ann, prop)");
+  assert.ok(start > 0 && end > start, "alignment helpers must exist in companion.js");
+  const fn = new Function(`${companionCode.slice(start, end)}\nreturn { splitAcademicSentences, alignParallelSelection };`);
+  const { splitAcademicSentences, alignParallelSelection } = fn();
+
+  const enPara =
+    "The idea that rational agents were not likely to cooperate in certain settings, even when such cooperation would be to their mutual benefit, was also soon shown to have the structure of an n-person prisoner's dilemma game (Hardin 1971, 1982). Indeed, the prisoner's dilemma game, along with other social dilemmas, has come to be viewed as the canonical representation of collective action problems (Lichbach, 1996). The zero contribution thesis underpins the presumption in policy textbooks (and many contemporary public policies) that individuals cannot overcome collective action problems and need to have externally enforced rules to achieve their own long-term self-interest.";
+  const zhPara =
+    "理性行动者在某些情境下不太可能合作——即使这种合作符合他们的共同利益——这一观点也很快被证明具有 n 人囚徒困境博弈的结构 (Hardin 1971, 1982) 。事实上，囚徒困境博弈连同其他社会困境，已被视为集体行动问题的典范表征 (Lichbach, 1996) 。零贡献命题构成了政策教科书（以及许多当代公共政策）中一项预设的基础：个人无法克服集体行动问题，需要外部强制的规则来实现自身的长期自利。";
+
+  assert.equal(splitAcademicSentences(enPara).length, 3, "English paragraph must split into exactly 3 sentences");
+  assert.equal(splitAcademicSentences(zhPara).length, 3, "Chinese paragraph must split into exactly 3 sentences");
+
+  const zh3 = "零贡献命题构成了政策教科书（以及许多当代公共政策）中一项预设的基础：个人无法克服集体行动问题，需要外部强制的规则来实现自身的长期自利。";
+  const aligned3 = alignParallelSelection(zhPara, enPara, zh3);
+  assert.ok(
+    aligned3.startsWith("The zero contribution thesis") && aligned3.endsWith("self-interest."),
+    `Expected English sentence 3, got: ${aligned3}`,
+  );
+
+  const zh2 = "事实上，囚徒困境博弈连同其他社会困境，已被视为集体行动问题的典范表征 (Lichbach, 1996) 。";
+  const aligned2 = alignParallelSelection(zhPara, enPara, zh2);
+  assert.ok(aligned2.startsWith("Indeed,") && aligned2.includes("Lichbach, 1996"));
+
+  const zh1 = "理性行动者在某些情境下不太可能合作——即使这种合作符合他们的共同利益——这一观点也很快被证明具有 n 人囚徒困境博弈的结构 (Hardin 1971, 1982) 。";
+  const aligned1 = alignParallelSelection(zhPara, enPara, zh1);
+  assert.ok(aligned1.startsWith("The idea that rational agents") && aligned1.includes("Hardin 1971, 1982"));
+
+  // Reverse alignment: English sentence 3 -> Chinese sentence 3
+  const rev3 = alignParallelSelection(enPara, zhPara, aligned3);
+  assert.ok(rev3.startsWith("零贡献命题") && rev3.endsWith("长期自利。"));
+
+  // Mismatched sentence count (3 EN sentences merged into 2 ZH sentences) using anchor + proportion
+  const zhMerged =
+    "理性行动者在特定情境下不太可能合作，这具有 n 人囚徒困境博弈的结构 (Hardin 1971, 1982) ；事实上，它连同其他社会困境已成为集体行动问题的典范表征 (Lichbach, 1996) 。零贡献命题构成了政策教科书（以及许多当代公共政策）中一项预设的基础：个人无法克服集体行动问题，需要外部强制规则。";
+  const alignedMerged = alignParallelSelection(zhMerged, enPara, "零贡献命题构成了政策教科书（以及许多当代公共政策）中一项预设的基础：个人无法克服集体行动问题，需要外部强制规则。");
+  assert.ok(alignedMerged.startsWith("The zero contribution thesis"), `Merged-count alignment failed: ${alignedMerged}`);
+
+  // Full paragraph selection returns full target paragraph
+  assert.equal(alignParallelSelection(zhPara, enPara, zhPara), enPara);
+
+  // Reader cross-node full-sentence highlight check
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  assert.ok(readerJs.includes("wrapAcrossNodes") && readerJs.includes("ann.highlightText || ann.text"));
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

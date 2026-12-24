@@ -1722,35 +1722,90 @@
     if (!root) return false;
     const raw = String(snippet || "").replace(/\s+/g, " ").trim();
     if (raw.length < 4) return false;
-    const lens = [80, 40, 20, 12];
-    const candidates = [];
-    for (const n of lens) {
-      const c = raw.slice(0, Math.min(n, raw.length)).toLowerCase();
-      if (c.length >= 4 && !candidates.includes(c)) candidates.push(c);
-    }
-    for (const needle of candidates) {
+
+    const collectNodes = () => {
+      const nodes = [];
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const p = node.parentElement;
+      let n;
+      while ((n = walker.nextNode())) {
+        const p = n.parentElement;
         if (!p || p.closest("button, code, pre, mark.cc-pdf-hl, .cc-fn-sup, .cc-math-inline, .cc-math-block")) continue;
-        const val = node.nodeValue || "";
-        const idx = val.toLowerCase().indexOf(needle);
-        if (idx === -1) continue;
-        const range = document.createRange();
-        range.setStart(node, idx);
-        range.setEnd(node, Math.min(val.length, idx + needle.length));
-        const mark = document.createElement("mark");
-        mark.className = "cc-pdf-hl";
-        mark.dataset.annKey = annKey || "";
-        mark.style.setProperty("--hl-color", color || "#ffd400");
-        try {
-          range.surroundContents(mark);
-          return true;
-        } catch (e) {
-          return false;
+        if (n.nodeValue) nodes.push(n);
+      }
+      return nodes;
+    };
+
+    const wrapAcrossNodes = (startNode, startOff, endNode, endOff) => {
+      const nodes = collectNodes();
+      let inRange = false;
+      let wrapped = false;
+      for (const tn of nodes) {
+        const isStart = tn === startNode;
+        const isEnd = tn === endNode;
+        if (isStart) inRange = true;
+        if (!inRange) continue;
+        const s = isStart ? startOff : 0;
+        const e = isEnd ? endOff : tn.nodeValue.length;
+        if (e > s) {
+          const range = document.createRange();
+          range.setStart(tn, s);
+          range.setEnd(tn, e);
+          const mark = document.createElement("mark");
+          mark.className = "cc-pdf-hl";
+          mark.dataset.annKey = annKey || "";
+          mark.style.setProperty("--hl-color", color || "#ffd400");
+          try {
+            range.surroundContents(mark);
+            wrapped = true;
+          } catch (err) {}
+        }
+        if (isEnd) break;
+      }
+      return wrapped;
+    };
+
+    const nodes = collectNodes();
+    if (!nodes.length) return false;
+
+    // Build whitespace-stripped map (matches full sentences across inline <span> citation links)
+    const buildMap = (stripRe) => {
+      let flat = "";
+      const map = [];
+      for (const tn of nodes) {
+        const val = tn.nodeValue || "";
+        for (let i = 0; i < val.length; i++) {
+          const ch = val[i];
+          if (stripRe.test(ch)) continue;
+          flat += ch.toLowerCase();
+          map.push({ node: tn, offset: i });
         }
       }
+      return { flat, map };
+    };
+
+    const tryMatch = (stripRe, target) => {
+      const { flat, map } = buildMap(stripRe);
+      if (!flat || !target) return false;
+      const pos = flat.indexOf(target);
+      if (pos === -1) return false;
+      const s = map[pos];
+      const e = map[pos + target.length - 1];
+      return wrapAcrossNodes(s.node, s.offset, e.node, e.offset + 1);
+    };
+
+    // 1. Full snippet match ignoring whitespace & soft hyphens
+    const wsRe = /[\s\u00ad]/;
+    const fullWs = raw.replace(/[\s\u00ad]+/g, "").toLowerCase();
+    if (fullWs.length >= 4 && tryMatch(wsRe, fullWs)) return true;
+
+    // 2. Full snippet match ignoring punctuation/hyphens (handles line-wrap hyphens & quotes)
+    const normRe = /[^a-z0-9\u3400-\u9fff]/i;
+    const fullNorm = raw.replace(/[^a-z0-9\u3400-\u9fff]+/gi, "").toLowerCase();
+    if (fullNorm.length >= 4 && tryMatch(normRe, fullNorm)) return true;
+
+    // 3. Fallback prefix lengths only if full sentence didn't match (e.g. OCR drift)
+    for (const len of [120, 60, 32, 16]) {
+      if (fullWs.length > len && tryMatch(wsRe, fullWs.slice(0, len))) return true;
     }
     return false;
   }
@@ -1783,7 +1838,8 @@
     wrap.className = "cc-block-notes";
 
     for (const ann of anns) {
-      if (srcCol && ann.text) highlightTextInEl(srcCol, ann.text, ann.color, ann.key);
+      const srcHl = ann.highlightText || ann.text;
+      if (srcCol && srcHl) highlightTextInEl(srcCol, srcHl, ann.color, ann.key);
       if (dstCol && ann.translatedQuote) highlightTextInEl(dstCol, ann.translatedQuote, ann.color, ann.key);
 
       const noteCard = document.createElement("div");
