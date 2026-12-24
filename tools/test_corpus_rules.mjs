@@ -150,6 +150,14 @@ test("reader.js/reader.css fix justified inline citation wrapping and footnote <
   assert.ok(readerJs.includes("txt.innerHTML = renderMdSafe(fn.text)"), "footnote appendix must render markdown via renderMdSafe");
   assert.ok(readerJs.includes("srcDiv.innerHTML = renderMdSafe(entry.text)"), "footnote popover must render markdown via renderMdSafe");
   assert.ok(!/\bMD\b/.test(readerJs), "reader.js must not reference undefined bare global MD");
+  assert.ok(readerJs.includes('if (skipTr) card.classList.add("cc-block-single")'), "reader.js must mark single-column blocks with cc-block-single");
+  assert.ok(
+    readerCss.includes("body.mode-target .cc-block:not(.cc-block-single) .cc-col-src:not(:only-child)"),
+    "reader.css must keep single-column blocks (references/figures/code) visible in mode-target",
+  );
+  assert.ok(!/body\.mode-target\s+\.cc-col-src\s*\{/.test(readerCss), "reader.css must not unconditionally hide .cc-col-src in mode-target");
+  const exporterJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/exporter.js"), "utf8");
+  assert.ok(exporterJs.includes("blk-src-only"), "exporter.js must mark src-only blocks so mode-target preserves references/figures/code");
   assert.ok(readerCss.includes("overflow-wrap: anywhere"), "footnotes must wrap long URLs cleanly");
 
   // Extract parseFootnoteLead & buildFootnoteMap directly from reader.js and test real cases

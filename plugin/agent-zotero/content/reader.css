@@ -668,12 +668,13 @@ body.mode-side-by-side .cc-block-grid {
   border-bottom: 1px solid var(--hairline-soft);
 }
 
+body.mode-side-by-side .cc-block-single .cc-block-grid,
 body.mode-side-by-side .cc-block-grid:has(> :only-child) {
   grid-template-columns: minmax(0, 1fr);
 }
 
 body.mode-source .cc-col-dst,
-body.mode-target .cc-col-src {
+body.mode-target .cc-block:not(.cc-block-single) .cc-col-src:not(:only-child) {
   display: none;
 }
 

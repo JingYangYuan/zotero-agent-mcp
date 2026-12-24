@@ -1550,6 +1550,7 @@
       };
 
       const skipTr = b.type === "figure" || b.type === "reference" || b.type === "code" || shouldSkipTranslation(state.doc);
+      if (skipTr) card.classList.add("cc-block-single");
       if (!skipTr) {
         actions.appendChild(
           mkAct("解释", () => {

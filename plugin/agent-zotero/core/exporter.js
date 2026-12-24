@@ -92,9 +92,10 @@
     const blocksHtml = (doc.blocks || [])
       .map((b) => {
         const tr = translations[b.id] ? String(translations[b.id]).trim() : "";
-        return `<article class="blk blk-${esc(b.type)}" data-page="${b.page}">
+        const srcOnly = !tr || b.type === "reference" || b.type === "figure" || b.type === "code";
+        return `<article class="blk blk-${esc(b.type)}${srcOnly ? " blk-src-only" : ""}" data-page="${b.page}">
           <div class="col col-src"><span class="pbadge">p.${b.page}</span>${render(b.md || b.text)}</div>
-          ${tr ? `<div class="col col-dst">${render(tr)}</div>` : `<div class="col col-dst col-empty"></div>`}
+          ${tr && !srcOnly ? `<div class="col col-dst">${render(tr)}</div>` : tr ? `<div class="col col-dst">${render(tr)}</div>` : ""}
         </article>`;
       })
       .join("\n");
@@ -120,7 +121,8 @@
   .blk { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:12px; display:grid; gap:10px; }
   body.mode-stacked .blk { grid-template-columns: 1fr; }
   body.mode-side .blk { grid-template-columns: 1fr 1fr; align-items:start; }
-  body.mode-source .col-dst, body.mode-target .col-src { display:none; }
+  body.mode-source .col-dst, body.mode-target .blk:not(.blk-src-only) .col-src { display:none; }
+  body.mode-side .blk.blk-src-only { grid-template-columns: 1fr; }
   .col-dst:not(.col-empty) { background:var(--tr-bg); border-left:3px solid var(--tr-bar); padding:8px 12px; border-radius:6px; }
   .pbadge { float:right; font-size:11px; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:4px; padding:1px 6px; margin-left:8px; }
   .col p:first-child, .col h1:first-child, .col h2:first-child, .col h3:first-child { margin-top:0; }
