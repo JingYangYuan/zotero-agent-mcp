@@ -3263,7 +3263,7 @@
           $("progress-wrap").hidden = false;
           $("progress-text").textContent = "后台正在翻译全文…";
         }
-      } else if ((autoTranslate || !init.translatePaused) && state.doc) {
+      } else if ((autoTranslate || (state.prefs.autoTranslateOnOpen !== false && !init.translatePaused)) && state.doc) {
         const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim());
         const hasMissing = translatable.some((b) => !state.translations[b.id] || !String(state.translations[b.id]).trim());
         if (hasMissing) {

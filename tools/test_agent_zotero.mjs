@@ -1536,9 +1536,9 @@ await test("Cross-paper citation tooltips show real paper titles instead of raw 
   const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
   assert.ok(!readerCss.includes("max-width: 280px;"), "top-left reader title must not be capped at 280px");
   assert.ok(
-    readerCss.includes(".zr-tb-left { flex: 1 1 auto; min-width: 0; }") &&
-      readerCss.includes(".zr-tb-right { flex: 0 0 auto; justify-content: flex-end; }"),
-    "reader toolbar must give all remaining horizontal space to the left title",
+    readerCss.includes(".zr-tb-left { flex: 1 1 80px; min-width: 40px; overflow: hidden; }") &&
+      readerCss.includes(".zr-tb-right { flex: 0 0 auto; gap: 4px; justify-content: flex-end; }"),
+    "reader toolbar must give all remaining horizontal space to the left title without overlapping buttons",
   );
   assert.ok(readerJs.includes('$("doc-title").title = state.title;'), "reader title must expose full title on hover");
 });
@@ -1648,6 +1648,30 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
     companionJs.includes("azClosing") &&
       companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
     "companion sidebar must use smooth 420ms glide with reversal guard",
+  );
+
+  // 7. Toolbar overlap fix & autoTranslateOnOpen ("默认翻译") setting
+  const constants = sandbox.CLICompanionConstants;
+  assert.equal(constants.DEFAULT_PREFS.autoTranslateOnOpen, true);
+  const prefsXhtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  assert.ok(prefsXhtml.includes('id="az-auto-translate"') && prefsXhtml.includes('label="默认翻译"'));
+  assert.ok(
+    prefsJs.includes('bindCheck("az-auto-translate", "autoTranslateOnOpen")') &&
+      prefsJs.includes('autoTranslate: "默认翻译"') &&
+      prefsJs.includes('autoTranslate: "預設翻譯"') &&
+      prefsJs.includes('autoTranslate: "Auto-translate"') &&
+      prefsJs.includes('autoTranslate: "自動翻訳"'),
+    "preferences.js must bind autoTranslateOnOpen with 4-locale i18n",
+  );
+  assert.ok(
+    companionJs.includes('Prefs.get("autoTranslateOnOpen") !== false') &&
+      readerJs.includes("state.prefs.autoTranslateOnOpen !== false"),
+    "auto-translate triggers must respect autoTranslateOnOpen",
+  );
+  assert.ok(
+    readerCss.includes("appearance: none;") && readerCss.includes(".zr-tb-right > *, .zr-tb-center > * { flex-shrink: 0; }"),
+    "toolbar select and buttons must not overlap",
   );
 });
 

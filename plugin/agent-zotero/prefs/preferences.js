@@ -40,7 +40,7 @@
       customDesc: "支持 {{prompt}} / {{model}}，留空则用 stdin",
       useDefault: "设为默认",
       readingSection: "阅读与联动", defaultView: "默认视图", libScope: "检索范围",
-      targetLang: "目标语言", glossaryFirst: "自动提取术语表", includeCtx: "附带正文上下文",
+      targetLang: "目标语言", autoTranslate: "默认翻译", glossaryFirst: "自动提取术语表", includeCtx: "附带正文上下文",
       advanced: "高级", advDesc: "语言 · 提示词 · 缓存",
       expand: "展开", collapse: "收起", uiLang: "界面语言",
       trPrompt: "翻译 Prompt", exPrompt: "伴读 Prompt", sumPrompt: "全文导读 Prompt",
@@ -61,7 +61,7 @@
       customDesc: "支援 {{prompt}} / {{model}}，留空則用 stdin",
       useDefault: "設為預設",
       readingSection: "閱讀與聯動", defaultView: "預設檢視", libScope: "檢索範圍",
-      targetLang: "目標語言", glossaryFirst: "自動擷取術語表", includeCtx: "附帶正文上下文",
+      targetLang: "目標語言", autoTranslate: "預設翻譯", glossaryFirst: "自動擷取術語表", includeCtx: "附帶正文上下文",
       advanced: "進階", advDesc: "語言 · 提示詞 · 快取",
       expand: "展開", collapse: "收起", uiLang: "介面語言",
       trPrompt: "翻譯 Prompt", exPrompt: "伴讀 Prompt", sumPrompt: "全文導讀 Prompt",
@@ -82,7 +82,7 @@
       customDesc: "Supports {{prompt}} / {{model}}, or stdin when omitted",
       useDefault: "Use default",
       readingSection: "Reading & sync", defaultView: "Default view", libScope: "Scope",
-      targetLang: "Target language", glossaryFirst: "Auto-extract glossary", includeCtx: "Attach full text",
+      targetLang: "Target language", autoTranslate: "Auto-translate", glossaryFirst: "Auto-extract glossary", includeCtx: "Attach full text",
       advanced: "Advanced", advDesc: "Language · Prompts · Cache",
       expand: "Expand", collapse: "Collapse", uiLang: "Language",
       trPrompt: "Translation Prompt", exPrompt: "Companion Prompt", sumPrompt: "Summary Prompt",
@@ -103,7 +103,7 @@
       customDesc: "{{prompt}} / {{model}} 対応（省略時は stdin）",
       useDefault: "既定にする",
       readingSection: "閲覧と連携", defaultView: "表示モード", libScope: "検索範囲",
-      targetLang: "翻訳先言語", glossaryFirst: "用語集を自動抽出", includeCtx: "本文を自動添付",
+      targetLang: "翻訳先言語", autoTranslate: "自動翻訳", glossaryFirst: "用語集を自動抽出", includeCtx: "本文を自動添付",
       advanced: "詳細", advDesc: "言語 · プロンプト · キャッシュ",
       expand: "展開", collapse: "折りたたむ", uiLang: "表示言語",
       trPrompt: "翻訳プロンプト", exPrompt: "伴読プロンプト", sumPrompt: "要約プロンプト",
@@ -705,6 +705,7 @@
         tlInput.addEventListener("blur", applyTargetLang);
       }
     }
+    bindCheck("az-auto-translate", "autoTranslateOnOpen");
     bindCheck("az-glossary-first", "translateGlossaryFirst");
     bindCheck("az-include-ctx", "includeFulltextContext");
 

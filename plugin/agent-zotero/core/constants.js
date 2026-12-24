@@ -231,6 +231,7 @@
 
     targetLang: "简体中文",
     translateChunkChars: 0, // 0 = unlimited, translate whole paper in one direct call
+    autoTranslateOnOpen: true,
     translateGlossaryFirst: true,
     translateSystemPrompt:
       "你是严谨的中文社会科学与跨学科文献翻译专家，遵循学术忠实与边界克制原则。请将输入学术文本完整、流畅地翻译为{{targetLang}}：\n" +

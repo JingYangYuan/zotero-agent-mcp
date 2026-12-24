@@ -695,7 +695,7 @@
     (async () => {
       try {
         const doc = await ensureParseJob(parent, attachment, { force: false });
-        if (doc && Array.isArray(doc.blocks) && doc.blocks.length) {
+        if (doc && Array.isArray(doc.blocks) && doc.blocks.length && Prefs.get("autoTranslateOnOpen") !== false) {
           await ensureTranslateJob(parent, doc, { force: false, background: true });
         }
       } catch (e) {
@@ -1653,8 +1653,8 @@
           parsedDoc = null;
         }
       }
-      // Ensure background translation runs automatically alongside companion reading
-      if (parsedDoc && attachment) {
+      // Ensure background translation runs automatically alongside companion reading when enabled
+      if (parsedDoc && attachment && Prefs.get("autoTranslateOnOpen") !== false) {
         ensureTranslateJob(parent, parsedDoc, { force: false, background: true }).catch(() => {});
       }
       const citeIndex = parsedDoc ? cacheDocAndIndex(itemKey, parsedDoc) : initialCiteIndex;

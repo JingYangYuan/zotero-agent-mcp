@@ -153,7 +153,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   background: var(--chrome-bg);
   border-bottom: 1px solid var(--hairline);
   z-index: 25;
@@ -167,9 +167,10 @@ body {
   min-width: 0;
 }
 
-.zr-tb-left { flex: 1 1 auto; min-width: 0; }
+.zr-tb-left { flex: 1 1 80px; min-width: 40px; overflow: hidden; }
 .zr-tb-center { flex: 0 0 auto; }
-.zr-tb-right { flex: 0 0 auto; justify-content: flex-end; }
+.zr-tb-right { flex: 0 0 auto; gap: 4px; justify-content: flex-end; }
+.zr-tb-right > *, .zr-tb-center > * { flex-shrink: 0; }
 
 .zr-logo {
   border-radius: 4px;
@@ -257,9 +258,21 @@ body {
 }
 
 .zr-select {
+  appearance: none;
+  -moz-appearance: none;
+  display: inline-block;
+  flex: 0 0 auto;
   color: var(--ink-muted);
-  padding: 0 4px;
-  max-width: 82px;
+  padding: 0 18px 0 7px;
+  width: auto;
+  min-width: 0;
+  max-width: 94px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 5px center;
+  background-size: 10px 10px;
 }
 
 .zr-seg {
@@ -1331,6 +1344,14 @@ mark.cc-pdf-hl {
     transition: none !important;
     animation: none !important;
   }
+}
+
+@media (max-width: 860px) {
+  .zr-toolbar { gap: 5px; padding: 0 6px; }
+  .zr-tb-right { gap: 2px; }
+  .zr-btn { padding: 0 5px; }
+  .zr-seg button { padding: 0 7px; }
+  .zr-select { max-width: 76px; }
 }
 
 @media (max-width: 900px) {
