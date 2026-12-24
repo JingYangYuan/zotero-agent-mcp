@@ -1299,10 +1299,54 @@ var AgentMCP = new function () {
     let cacheKey = parentItem ? parentItem.key : item.key;
 
     // 1. Explicit bilingual / translation mode
+    const getAzCacheFiles = (docObj) => {
+      let lang = "简体中文";
+      try {
+        lang = String(Zotero.Prefs.get("extensions.agent-zotero.targetLang") || "简体中文").trim();
+      } catch (e) {}
+      const low = lang.toLowerCase();
+      const isZh = !low || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(low);
+      let key = "zh";
+      if (!isZh) {
+        if (/^(?:en|eng|english|英文|英语)$/.test(low) || /\benglish\b/.test(low)) key = "en";
+        else if (/日本|日语|日文|japanese|\bja\b|\bjp\b/i.test(lang)) key = "ja";
+        else if (/韩语|韩文|한국어|korean|\bko\b/i.test(lang)) key = "ko";
+        else if (/法语|法文|fran[cç]ais|french|\bfr\b/i.test(lang)) key = "fr";
+        else if (/德语|德文|deutsch|german|\bde\b/i.test(lang)) key = "de";
+        else if (/西班牙|espa[nñ]ol|spanish|\bes\b/i.test(lang)) key = "es";
+        else if (/俄语|俄文|русский|russian|\bru\b/i.test(lang)) key = "ru";
+        else key = low.replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
+      }
+      let docIsZh = false;
+      if (docObj && Array.isArray(docObj.blocks)) {
+        let sample = "";
+        for (let b of docObj.blocks) {
+          if (!b || b.type === "figure" || b.type === "reference" || b.type === "code" || b.type === "footnote") continue;
+          sample += " " + String(b.text || "");
+          if (sample.length > 20000) break;
+        }
+        let cjk = (sample.match(/[\u3400-\u9fff]/g) || []).length;
+        let lat = (sample.match(/[a-zA-Z]/g) || []).length;
+        docIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+      }
+      return {
+        trFile: key === "zh" ? "translations.json" : `translations.${key}.json`,
+        glFile: key === "zh" ? "glossary.json" : `glossary.${key}.json`,
+        skipTranslations: isZh && docIsZh,
+        isZhTarget: isZh,
+      };
+    };
+
     if (source === "bilingual" || source === "translation") {
       let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
-      let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
-      let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+      let azf = getAzCacheFiles(doc);
+      let translations = azf.skipTranslations
+        ? {}
+        : (await readAgentZoteroJSON(cacheKey, azf.trFile)) ||
+          (azf.isZhTarget ? null : await readAgentZoteroJSON(cacheKey, "translations.json"));
+      let glossary =
+        (await readAgentZoteroJSON(cacheKey, azf.glFile)) ||
+        (azf.isZhTarget ? null : await readAgentZoteroJSON(cacheKey, "glossary.json"));
       if (doc && Array.isArray(doc.blocks) && doc.blocks.length && translations) {
         let fmt = formatAgentZoteroBlocks(doc, translations, glossary, source);
         if (fmt.translatedBlocks > 0) {
@@ -1360,8 +1404,9 @@ var AgentMCP = new function () {
     if (source === "agent-zotero") {
       let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
       if (doc && Array.isArray(doc.blocks) && doc.blocks.length) {
-        let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
-        let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+        let azf = getAzCacheFiles(doc);
+        let translations = azf.skipTranslations ? {} : await readAgentZoteroJSON(cacheKey, azf.trFile);
+        let glossary = await readAgentZoteroJSON(cacheKey, azf.glFile);
         let fmt = formatAgentZoteroBlocks(doc, translations, null, "source");
         return sliceFulltext(
           {
@@ -1420,8 +1465,9 @@ var AgentMCP = new function () {
         doc.blocks.length > 0 &&
         (!att || !doc.attachmentKey || doc.attachmentKey === att.key);
       if (docMatches) {
-        let translations = await readAgentZoteroJSON(cacheKey, "translations.json");
-        let glossary = await readAgentZoteroJSON(cacheKey, "glossary.json");
+        let azf = getAzCacheFiles(doc);
+        let translations = azf.skipTranslations ? {} : await readAgentZoteroJSON(cacheKey, azf.trFile);
+        let glossary = await readAgentZoteroJSON(cacheKey, azf.glFile);
         let fmt = formatAgentZoteroBlocks(doc, translations, null, "source");
         if (fmt.text && fmt.text.trim()) {
           return sliceFulltext(
@@ -3355,8 +3401,40 @@ var AgentMCP = new function () {
     let cacheKey = parentItem.key;
 
     let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
-    let translations = (await readAgentZoteroJSON(cacheKey, "translations.json")) || {};
-    let glossaryRaw = await readAgentZoteroJSON(cacheKey, "glossary.json");
+    let azLang = "简体中文";
+    try {
+      azLang = String(Zotero.Prefs.get("extensions.agent-zotero.targetLang") || "简体中文").trim();
+    } catch (e) {}
+    let azLow = azLang.toLowerCase();
+    let azIsZh = !azLow || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(azLow);
+    let azKey = "zh";
+    if (!azIsZh) {
+      if (/^(?:en|eng|english|英文|英语)$/.test(azLow) || /\benglish\b/.test(azLow)) azKey = "en";
+      else if (/日本|日语|日文|japanese|\bja\b|\bjp\b/i.test(azLang)) azKey = "ja";
+      else if (/韩语|韩文|한국어|korean|\bko\b/i.test(azLang)) azKey = "ko";
+      else if (/法语|法文|fran[cç]ais|french|\bfr\b/i.test(azLang)) azKey = "fr";
+      else if (/德语|德文|deutsch|german|\bde\b/i.test(azLang)) azKey = "de";
+      else if (/西班牙|espa[nñ]ol|spanish|\bes\b/i.test(azLang)) azKey = "es";
+      else if (/俄语|俄文|русский|russian|\bru\b/i.test(azLang)) azKey = "ru";
+      else azKey = azLow.replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
+    }
+    let azDocIsZh = false;
+    if (doc && Array.isArray(doc.blocks)) {
+      let s = "";
+      for (let b of doc.blocks) {
+        if (!b || b.type === "figure" || b.type === "reference" || b.type === "code" || b.type === "footnote") continue;
+        s += " " + String(b.text || "");
+        if (s.length > 20000) break;
+      }
+      let cjk = (s.match(/[\u3400-\u9fff]/g) || []).length;
+      let lat = (s.match(/[a-zA-Z]/g) || []).length;
+      azDocIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+    }
+    let translations =
+      azIsZh && azDocIsZh
+        ? {}
+        : (await readAgentZoteroJSON(cacheKey, azKey === "zh" ? "translations.json" : `translations.${azKey}.json`)) || {};
+    let glossaryRaw = await readAgentZoteroJSON(cacheKey, azKey === "zh" ? "glossary.json" : `glossary.${azKey}.json`);
     let glossary = Array.isArray(glossaryRaw) ? glossaryRaw : [];
     let sessionsRaw = await readAgentZoteroJSON(cacheKey, "chat-sessions.json");
     let chatSessions =

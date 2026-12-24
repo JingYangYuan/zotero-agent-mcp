@@ -56,24 +56,24 @@
     </hbox>
 
     <groupbox>
-      <label><html:h2>服务</html:h2></label>
-      <checkbox id="az-enabled" label="启用服务" native="true"/>
-      <checkbox id="az-autosave-item" label="原文与译文自动同步为条目笔记（兼容 Zotero-Agent）" native="true"/>
+      <label><html:h2 data-i18n="service">服务</html:h2></label>
+      <checkbox id="az-enabled" data-i18n="enableService" label="启用服务" native="true"/>
+      <checkbox id="az-autosave-item" data-i18n="autosaveItem" label="原文与译文自动同步为条目笔记（兼容 Zotero-Agent）" native="true"/>
     </groupbox>
 
     <groupbox>
-      <label><html:h2>全文解析</html:h2></label>
+      <label><html:h2 data-i18n="fulltextSection">全文解析</html:h2></label>
       <hbox align="center">
         <label value="MinerU Token" control="az-mineru-token"/>
         <html:input id="az-mineru-token" type="password" class="az-mono"
                     spellcheck="false" style="flex:1;min-width:150px"
-                    placeholder="留空 = 自动回退本地 PyMuPDF"/>
-        <button id="az-mineru-toggle" label="显示"/>
-        <button id="az-mineru-test" label="测试"/>
+                    data-i18n-ph="mineruPlaceholder" placeholder="留空 = 自动回退本地 PyMuPDF"/>
+        <button id="az-mineru-toggle" data-i18n="show" label="显示"/>
+        <button id="az-mineru-test" data-i18n="test" label="测试"/>
       </hbox>
       <description id="az-mineru-link" class="az-link">https://mineru.net/apiManage</description>
       <hbox align="center" style="margin-top:6px">
-        <label value="解析引擎" control="az-parser"/>
+        <label value="解析引擎" data-i18n="parserEngine" control="az-parser"/>
         <menulist id="az-parser" style="min-width:130px">
           <menupopup>
             <menuitem value="mineru" label="MinerU（默认）"/>
@@ -83,11 +83,11 @@
             <menuitem value="zotero" label="Zotero 索引"/>
           </menupopup>
         </menulist>
-        <checkbox id="az-extract-img" label="提取图片" native="true"/>
-        <checkbox id="az-mineru-ocr" label="强制 OCR" native="true"/>
+        <checkbox id="az-extract-img" data-i18n="extractImages" label="提取图片" native="true"/>
+        <checkbox id="az-mineru-ocr" data-i18n="mineruOcr" label="强制 OCR" native="true"/>
       </hbox>
       <hbox align="center" style="margin-top:6px">
-        <label value="MinerU 模型" control="az-mineru-model"/>
+        <label value="MinerU 模型" data-i18n="mineruModel" control="az-mineru-model"/>
         <menulist id="az-mineru-model" style="min-width:130px">
           <menupopup>
             <menuitem value="vlm" label="VLM（推荐）"/>
@@ -95,7 +95,7 @@
           </menupopup>
         </menulist>
         <spacer flex="1"/>
-        <label value="文档语言" control="az-mineru-lang"/>
+        <label value="文档语言" data-i18n="mineruLang" control="az-mineru-lang"/>
         <menulist id="az-mineru-lang" style="min-width:130px">
           <menupopup>
             <menuitem value="ch" label="中英混合（默认）"/>
@@ -105,26 +105,26 @@
           </menupopup>
         </menulist>
       </hbox>
-      <checkbox id="az-auto-clean" label="自动净化与 AI 精校原文（去页眉/接断句/补参考文献）" native="true" style="margin-top:6px"/>
+      <checkbox id="az-auto-clean" data-i18n="autoClean" label="自动净化与 AI 精校原文（去页眉/接断句/补参考文献）" native="true" style="margin-top:6px"/>
       <description id="az-mineru-result" class="az-hint"/>
     </groupbox>
 
     <groupbox>
-      <label><html:h2>Agent 伴读</html:h2></label>
+      <label><html:h2 data-i18n="agentSection">Agent 伴读</html:h2></label>
       <hbox align="center">
-        <description id="az-cli-summary" flex="1">检测中…</description>
-        <button id="az-btn-detect" label="检测"/>
-        <button id="az-btn-test" label="连接测试"/>
+        <description id="az-cli-summary" flex="1" data-i18n="detecting">检测中…</description>
+        <button id="az-btn-detect" data-i18n="detect" label="检测"/>
+        <button id="az-btn-test" data-i18n="testConn" label="连接测试"/>
       </hbox>
       <vbox id="az-cli-list"/>
       <vbox class="az-manual">
-        <html:div class="az-manual-title">未在列表中的客户端？自定义命令</html:div>
-        <description class="az-hint">填写任意本地 CLI 命令模板（支持 {{prompt}} / {{model}} 占位符，留空占位符时通过 stdin 传入）。</description>
+        <html:div class="az-manual-title" data-i18n="customTitle">未在列表中的客户端？自定义命令</html:div>
+        <description class="az-hint" data-i18n="customDesc">填写任意本地 CLI 命令模板（支持 {{prompt}} / {{model}} 占位符，留空占位符时通过 stdin 传入）。</description>
         <hbox align="center" style="margin-top:4px">
           <html:input id="az-custom-tpl" type="text" class="az-mono"
                       spellcheck="false" style="flex:1;min-width:150px"
                       placeholder="ollama run qwen2.5:14b"/>
-          <button id="az-btn-use-custom" label="设为默认"/>
+          <button id="az-btn-use-custom" data-i18n="useDefault" label="设为默认"/>
         </hbox>
       </vbox>
       <description id="az-test-result"/>
@@ -132,9 +132,9 @@
     </groupbox>
 
     <groupbox>
-      <label><html:h2>阅读与联动</html:h2></label>
+      <label><html:h2 data-i18n="readingSection">阅读与联动</html:h2></label>
       <hbox align="center">
-        <label value="默认视图" control="az-view-mode"/>
+        <label value="默认视图" data-i18n="defaultView" control="az-view-mode"/>
         <menulist id="az-view-mode" style="min-width:130px">
           <menupopup>
             <menuitem value="stacked" label="上下对照"/>
@@ -144,7 +144,7 @@
           </menupopup>
         </menulist>
         <spacer flex="1"/>
-        <label value="检索范围" control="az-lib-scope"/>
+        <label value="检索范围" data-i18n="libScope" control="az-lib-scope"/>
         <menulist id="az-lib-scope" style="min-width:130px">
           <menupopup>
             <menuitem value="item" label="本篇"/>
@@ -154,54 +154,76 @@
         </menulist>
       </hbox>
       <hbox align="center" style="margin-top:6px">
-        <label value="目标语言" control="az-target-lang"/>
-        <html:input id="az-target-lang" type="text" style="flex:1;min-width:180px"
+        <label value="目标语言" data-i18n="targetLang" control="az-target-lang"/>
+        <html:input id="az-target-lang" type="text" list="az-target-lang-list" style="flex:1;min-width:180px"
                     placeholder="简体中文"/>
+        <html:datalist id="az-target-lang-list">
+          <html:option value="简体中文"/>
+          <html:option value="繁体中文"/>
+          <html:option value="English"/>
+          <html:option value="日本語"/>
+          <html:option value="한국어"/>
+          <html:option value="Français"/>
+          <html:option value="Deutsch"/>
+          <html:option value="Español"/>
+        </html:datalist>
       </hbox>
       <hbox style="margin-top:6px">
         <vbox flex="1">
-          <checkbox id="az-glossary-first" label="翻译前自动提取术语表" native="true"/>
+          <checkbox id="az-glossary-first" data-i18n="glossaryFirst" label="翻译前自动提取术语表" native="true"/>
         </vbox>
         <vbox flex="1">
-          <checkbox id="az-include-ctx" label="伴读自动附带正文上下文" native="true"/>
+          <checkbox id="az-include-ctx" data-i18n="includeCtx" label="伴读自动附带正文上下文" native="true"/>
         </vbox>
       </hbox>
     </groupbox>
 
     <groupbox>
-      <label><html:h2>高级</html:h2></label>
+      <label><html:h2 data-i18n="advanced">高级</html:h2></label>
       <hbox align="center">
-        <description flex="1">路径 · 超时 · 代理 · 提示词 · 缓存</description>
-        <button id="az-adv-toggle" label="展开"/>
+        <description flex="1" data-i18n="advDesc">语言 · 路径 · 超时 · 代理 · 提示词 · 缓存</description>
+        <button id="az-adv-toggle" data-i18n="expand" label="展开"/>
       </hbox>
 
       <vbox id="az-advanced" hidden="true">
+        <hbox align="center">
+          <label value="界面语言" data-i18n="uiLang" control="az-ui-lang"/>
+          <menulist id="az-ui-lang" style="min-width:130px">
+            <menupopup>
+              <menuitem value="zh-CN" label="简体中文"/>
+              <menuitem value="zh-TW" label="繁體中文"/>
+              <menuitem value="en" label="English"/>
+              <menuitem value="ja" label="日本語"/>
+            </menupopup>
+          </menulist>
+        </hbox>
+
         <separator class="thin"/>
         <hbox align="center">
-          <label value="CLI 路径" control="az-cli-path"/>
+          <label value="CLI 路径" data-i18n="cliPath" control="az-cli-path"/>
           <html:input id="az-cli-path" type="text" class="az-mono" style="flex:1;min-width:180px"
-                      placeholder="留空 = 自动检测"/>
+                      data-i18n-ph="autoDetectPh" placeholder="留空 = 自动检测"/>
         </hbox>
         <hbox align="center" style="margin-top:4px">
-          <label value="指定模型" control="az-cli-model"/>
+          <label value="指定模型" data-i18n="cliModel" control="az-cli-model"/>
           <html:input id="az-cli-model" type="text" class="az-mono" style="flex:1;min-width:180px"
-                      placeholder="留空 = 使用 CLI 默认模型"/>
+                      data-i18n-ph="defaultModelPh" placeholder="留空 = 使用 CLI 默认模型"/>
         </hbox>
         <hbox align="center" style="margin-top:4px">
-          <label value="超时（秒）" control="az-timeout"/>
+          <label value="超时（秒）" data-i18n="timeoutSec" control="az-timeout"/>
           <html:input id="az-timeout" type="number" min="0" max="7200" style="width:90px" title="0 = 不限"/>
           <spacer flex="1"/>
-          <label value="上下文上限" control="az-max-ctx"/>
+          <label value="上下文上限" data-i18n="maxCtx" control="az-max-ctx"/>
           <html:input id="az-max-ctx" type="number" min="0" max="500000" style="width:100px" title="0 = 全文"/>
         </hbox>
         <hbox align="center" style="margin-top:4px">
-          <label value="附加参数" control="az-extra-args"/>
+          <label value="附加参数" data-i18n="extraArgs" control="az-extra-args"/>
           <html:input id="az-extra-args" type="text" class="az-mono" style="flex:1;min-width:180px"/>
         </hbox>
 
         <separator class="thin"/>
         <hbox align="center">
-          <label value="HTTP 代理" control="az-proxy"/>
+          <label value="HTTP 代理" data-i18n="httpProxy" control="az-proxy"/>
           <html:input id="az-proxy" type="text" class="az-mono" style="flex:1;min-width:180px"
                       placeholder="http://127.0.0.1:7890"/>
         </hbox>
@@ -215,26 +237,26 @@
         </hbox>
 
         <separator class="thin"/>
-        <label value="翻译 Prompt" control="az-tr-sys"/>
+        <label value="翻译 Prompt" data-i18n="trPrompt" control="az-tr-sys"/>
         <html:textarea id="az-tr-sys" class="az-textarea" rows="3"></html:textarea>
-        <label value="伴读 Prompt" control="az-ex-sys"/>
+        <label value="伴读 Prompt" data-i18n="exPrompt" control="az-ex-sys"/>
         <html:textarea id="az-ex-sys" class="az-textarea" rows="3"></html:textarea>
-        <label value="全文导读 Prompt" control="az-sum-prompt"/>
+        <label value="全文导读 Prompt" data-i18n="sumPrompt" control="az-sum-prompt"/>
         <html:textarea id="az-sum-prompt" class="az-textarea" rows="5"></html:textarea>
         <hbox align="center" style="margin-top:6px">
-          <label value="快捷指令 Prompt" control="az-qp-select"/>
+          <label value="快捷指令 Prompt" data-i18n="qpPrompt" control="az-qp-select"/>
           <menulist id="az-qp-select" style="min-width:130px"/>
           <spacer flex="1"/>
-          <button id="az-qp-reset" label="恢复此条默认"/>
+          <button id="az-qp-reset" data-i18n="qpReset" label="恢复此条默认"/>
         </hbox>
         <html:textarea id="az-qp-text" class="az-textarea" rows="4"></html:textarea>
-        <description class="az-hint">点击侧栏快捷按钮或划词操作时，对话气泡仅显示指令名，并与此处提示词保持一致。</description>
+        <description class="az-hint" data-i18n="qpHint">点击侧栏快捷按钮或划词操作时，对话气泡仅显示指令名，并与此处提示词保持一致。</description>
 
         <separator class="thin"/>
         <hbox align="center">
-          <button id="az-btn-open-cache" label="打开目录"/>
-          <button id="az-btn-clear-cache" label="清理缓存"/>
-          <button id="az-btn-reset" label="恢复默认"/>
+          <button id="az-btn-open-cache" data-i18n="openDir" label="打开目录"/>
+          <button id="az-btn-clear-cache" data-i18n="clearCache" label="清理缓存"/>
+          <button id="az-btn-reset" data-i18n="resetAll" label="恢复默认"/>
         </hbox>
         <description id="az-cache-info" class="az-mono"/>
       </vbox>

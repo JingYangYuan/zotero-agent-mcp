@@ -12,7 +12,15 @@
     global.CLICompanionConstants ||
     (typeof require !== "undefined" ? require("./constants.js") : {});
 
-  const { GLOSSARY_PROMPT = "", GLOSSARY_ZH_PROMPT = "" } = constants;
+  const {
+    GLOSSARY_PROMPT = "",
+    GLOSSARY_ZH_PROMPT = "",
+    isTargetChineseLang,
+    normalizeTargetLangKey: constNormLangKey,
+    getTranslationsFilename: constTrFile,
+    getGlossaryFilename: constGlFile,
+    buildDefaultPromptsForLang,
+  } = constants;
 
   function isChineseText(blocksOrText) {
     let sample = "";
@@ -32,9 +40,48 @@
   }
 
   function isTargetChinese(targetLang) {
+    if (typeof isTargetChineseLang === "function") return isTargetChineseLang(targetLang);
     const t = String(targetLang || "简体中文").trim().toLowerCase();
     if (!t) return true;
     return /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(t);
+  }
+
+  function normalizeTargetLangKey(targetLang) {
+    if (typeof constNormLangKey === "function") return constNormLangKey(targetLang);
+    if (isTargetChinese(targetLang)) return "zh";
+    const s = String(targetLang || "").trim().toLowerCase();
+    if (/^(?:en|eng|english|英文|英语)$/.test(s) || /\benglish\b/.test(s)) return "en";
+    return s.replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
+  }
+
+  function getTranslationsFilename(targetLang) {
+    if (typeof constTrFile === "function") return constTrFile(targetLang);
+    const k = normalizeTargetLangKey(targetLang);
+    return k === "zh" ? "translations.json" : `translations.${k}.json`;
+  }
+
+  function getGlossaryFilename(targetLang) {
+    if (typeof constGlFile === "function") return constGlFile(targetLang);
+    const k = normalizeTargetLangKey(targetLang);
+    return k === "zh" ? "glossary.json" : `glossary.${k}.json`;
+  }
+
+  function buildTranslateSystemPrompt(prefs, targetLang) {
+    const lang = String(targetLang || (prefs && prefs.targetLang) || "简体中文").trim() || "简体中文";
+    let sys = String((prefs && prefs.translateSystemPrompt) || "").trim();
+    if (!sys && typeof buildDefaultPromptsForLang === "function") {
+      sys = buildDefaultPromptsForLang(lang).translateSystemPrompt;
+    }
+    sys = sys.replace(/\{\{targetLang\}\}/g, lang);
+    if (!isTargetChinese(lang)) {
+      sys = sys
+        .replace(/将英文或外文学术段落/g, "将输入学术段落（无论原文为中文或其他语言）")
+        .replace(/现代学术汉语/g, `现代学术${lang}`);
+      if (/[\u3400-\u9fff]/.test(sys) && !/含中文原文|无论原文为中文/.test(sys)) {
+        sys += `\n重要：当前目标语言为 ${lang}，请将全部输入原文（含中文原文）完整翻译为自然严谨的学术 ${lang}，不要原样保留中文。`;
+      }
+    }
+    return sys;
   }
 
   function isTranslatableBlock(block) {
@@ -77,21 +124,39 @@
   }
 
   function formatChunkPrompt(chunk, glossary = [], targetLang = "简体中文") {
+    const lang = String(targetLang || "简体中文").trim() || "简体中文";
     const lines = [];
-    if (Array.isArray(glossary) && glossary.length > 0) {
-      lines.push("【术语表（请严格统一以下译法）】");
-      for (const g of glossary) {
-        if (g && g.term && g.translation) {
-          lines.push(`- ${g.term} → ${g.translation}`);
+    if (isTargetChinese(lang)) {
+      if (Array.isArray(glossary) && glossary.length > 0) {
+        lines.push("【术语表（请严格统一以下译法）】");
+        for (const g of glossary) {
+          if (g && g.term && g.translation) {
+            lines.push(`- ${g.term} → ${g.translation}`);
+          }
         }
+        lines.push("");
       }
-      lines.push("");
+      lines.push(
+        `请把下面全部 ${chunk.length} 个带标记的学术块一次性完整翻译为${lang}，不要省略、跳过或节选任何一段。`,
+        "严格保留每个块的起始标记 <<<BLOCK:块ID>>> 独占一行，随后是该块的完整译文；不要合并、漏掉或重排块，也不要添加任何额外说明。",
+        "",
+      );
+    } else {
+      if (Array.isArray(glossary) && glossary.length > 0) {
+        lines.push(`[Glossary — strictly keep consistent translations into ${lang}]`);
+        for (const g of glossary) {
+          if (g && g.term && g.translation) {
+            lines.push(`- ${g.term} -> ${g.translation}`);
+          }
+        }
+        lines.push("");
+      }
+      lines.push(
+        `Translate ALL ${chunk.length} marked academic blocks below (whether the source text is Chinese or another language) completely into academic ${lang}. Do not omit, summarize, or leave source Chinese untranslated.`,
+        `Preserve each marker line <<<BLOCK:ID>>> on its own line followed immediately by its ${lang} translation; do not merge, skip, reorder blocks, or add extra commentary.`,
+        "",
+      );
     }
-    lines.push(
-      `请把下面全部 ${chunk.length} 个带标记的学术块一次性完整翻译为${targetLang}，不要省略、跳过或节选任何一段。`,
-      "严格保留每个块的起始标记 <<<BLOCK:块ID>>> 独占一行，随后是该块的完整译文；不要合并、漏掉或重排块，也不要添加任何额外说明。",
-      "",
-    );
     for (const b of chunk) {
       lines.push(`<<<BLOCK:${b.id}>>>`);
       lines.push(String(b.md || b.text));
@@ -186,13 +251,23 @@
   async function extractGlossary({ blocks, runner, prefs, signal }) {
     const sample = buildSampleForGlossary(blocks, 0);
     if (!sample) return [];
-    const zhDoc = isChineseText(blocks) && isTargetChinese(prefs && prefs.targetLang);
-    const promptHead = zhDoc && GLOSSARY_ZH_PROMPT ? GLOSSARY_ZH_PROMPT : GLOSSARY_PROMPT;
+    const targetLang = (prefs && prefs.targetLang) || "简体中文";
+    const isZhTarget = isTargetChinese(targetLang);
+    const zhDoc = isChineseText(blocks) && isZhTarget;
+    const rawPrompt =
+      zhDoc && GLOSSARY_ZH_PROMPT
+        ? GLOSSARY_ZH_PROMPT
+        : typeof buildDefaultPromptsForLang === "function"
+        ? buildDefaultPromptsForLang(targetLang).glossaryPrompt || GLOSSARY_PROMPT
+        : GLOSSARY_PROMPT;
+    const promptHead = String(rawPrompt).replace(/\{\{targetLang\}\}/g, targetLang);
     const res = await runner.run({
-      prompt: `${promptHead}\n\n[论文全文]\n${sample}`,
+      prompt: `${promptHead}\n\n${isZhTarget ? "[论文全文]" : "[Full Text]"}\n${sample}`,
       systemPrompt: zhDoc
         ? "你是中文学术文献概念抽取与释义工具，只输出合法 JSON 数组。"
-        : "你是学术文献术语抽取工具，只输出合法 JSON 数组。",
+        : isZhTarget
+        ? "你是学术文献术语抽取工具，只输出合法 JSON 数组。"
+        : `You are an academic terminology extraction tool targeting ${targetLang}. Output ONLY a valid JSON array.`,
       prefs,
       signal,
     });
@@ -201,10 +276,7 @@
 
   async function translateBlock({ block, glossary, runner, prefs, signal }) {
     const targetLang = prefs.targetLang || "简体中文";
-    const sys = String(prefs.translateSystemPrompt || "").replace(
-      /\{\{targetLang\}\}/g,
-      targetLang,
-    );
+    const sys = buildTranslateSystemPrompt(prefs, targetLang);
     const prompt = formatChunkPrompt([block], glossary, targetLang);
     const res = await runner.run({
       prompt,
@@ -325,10 +397,7 @@
     const rawLimit = Number(prefs.translateChunkChars ?? 0);
     const chunks = groupBlocksIntoChunks(pending, rawLimit);
     const targetLang = prefs.targetLang || "简体中文";
-    const sys = String(prefs.translateSystemPrompt || "").replace(
-      /\{\{targetLang\}\}/g,
-      targetLang,
-    );
+    const sys = buildTranslateSystemPrompt(prefs, targetLang);
     const rawTimeout = Number(prefs.timeoutSeconds ?? 900);
     // Allow generous timeout for full-document single-shot translation (0 = no timeout)
     const timeoutSecondsOverride = rawTimeout === 0 ? 0 : Math.max(rawTimeout || 900, 1200);
@@ -429,6 +498,10 @@
   const exported = {
     isChineseText,
     isTargetChinese,
+    normalizeTargetLangKey,
+    getTranslationsFilename,
+    getGlossaryFilename,
+    buildTranslateSystemPrompt,
     isTranslatableBlock,
     groupBlocksIntoChunks,
     formatChunkPrompt,

@@ -250,6 +250,10 @@
   function detectLang() {
     let saved = P("uiLang");
     if (saved && STRINGS[saved]) return saved;
+    try {
+      let azSaved = Zotero.Prefs.get("extensions.agent-zotero.uiLang", true);
+      if (azSaved && STRINGS[azSaved]) return azSaved;
+    } catch (e) {}
     let loc = "";
     try {
       loc = String(Zotero.locale || "").toLowerCase();
@@ -295,6 +299,9 @@
       if (!STRINGS[v]) return;
       state.lang = v;
       S("uiLang", v);
+      try {
+        Zotero.Prefs.set("extensions.agent-zotero.uiLang", v, true);
+      } catch (e) {}
       applyI18n();
       refreshToggleLabels();
       refreshStatus();

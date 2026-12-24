@@ -79,12 +79,53 @@
     return clean;
   }
 
+  function shouldSkipTranslationForDoc(doc, targetLang) {
+    const lang = targetLang !== undefined ? targetLang : Prefs.get("targetLang");
+    return Boolean(
+      doc &&
+        Array.isArray(doc.blocks) &&
+        typeof Chunker.isChineseText === "function" &&
+        typeof Chunker.isTargetChinese === "function" &&
+        Chunker.isChineseText(doc.blocks) &&
+        Chunker.isTargetChinese(lang),
+    );
+  }
+
+  function getLangCacheFiles(targetLang) {
+    const lang = targetLang !== undefined ? targetLang : Prefs.get("targetLang");
+    const trFile =
+      typeof Chunker.getTranslationsFilename === "function"
+        ? Chunker.getTranslationsFilename(lang)
+        : "translations.json";
+    const glFile =
+      typeof Chunker.getGlossaryFilename === "function"
+        ? Chunker.getGlossaryFilename(lang)
+        : "glossary.json";
+    return { trFile, glFile, lang };
+  }
+
+  function getLangDefaultPrompts(langOverride) {
+    const lang = langOverride !== undefined ? langOverride : Prefs.get("targetLang");
+    if (typeof Constants.buildDefaultPromptsForLang === "function") {
+      return Constants.buildDefaultPromptsForLang(lang);
+    }
+    return {
+      targetLang: String(lang || "简体中文"),
+      translateSystemPrompt: Constants.DEFAULT_PREFS.translateSystemPrompt,
+      explainSystemPrompt: Constants.DEFAULT_PREFS.explainSystemPrompt,
+      summaryPrompt: Constants.SUMMARY_PROMPT,
+      quickPrompts: Constants.QUICK_PROMPTS.map((q) => Object.assign({}, q)),
+      glossaryPrompt: Constants.GLOSSARY_PROMPT,
+    };
+  }
+
   function getEffectiveSummaryPrompt() {
     const raw = String(Prefs.get("summaryPrompt") || "").trim();
-    return raw || Constants.SUMMARY_PROMPT;
+    return raw || getLangDefaultPrompts().summaryPrompt;
   }
 
   function getEffectiveQuickPrompts() {
+    const defList = getLangDefaultPrompts().quickPrompts || Constants.QUICK_PROMPTS;
     const raw = Prefs.get("quickPromptsJson");
     if (raw) {
       try {
@@ -95,14 +136,62 @@
         }
       } catch (e) {}
     }
-    return Constants.QUICK_PROMPTS;
+    return defList;
   }
 
   function getEffectiveQuickPromptById(id, fallbackLabel = "") {
+    const defList = getLangDefaultPrompts().quickPrompts || Constants.QUICK_PROMPTS;
     const list = getEffectiveQuickPrompts();
-    const found = list.find((x) => x && x.id === id) || Constants.QUICK_PROMPTS.find((x) => x && x.id === id);
+    const found = list.find((x) => x && x.id === id) || defList.find((x) => x && x.id === id);
     if (found) return { label: found.label || fallbackLabel, prompt: found.prompt };
     return { label: fallbackLabel || id, prompt: "" };
+  }
+
+  function handleTargetLangChange(prevLang, nextLang) {
+    const next = String(nextLang || "简体中文").trim() || "简体中文";
+    const prev = String(prevLang || "简体中文").trim() || "简体中文";
+    const nextPack = getLangDefaultPrompts(next);
+    const isDefaultFn =
+      typeof Constants.isBuiltinDefaultPrompt === "function" ? Constants.isBuiltinDefaultPrompt : () => false;
+
+    for (const key of ["translateSystemPrompt", "explainSystemPrompt", "summaryPrompt"]) {
+      const cur = Prefs.get(key);
+      if (isDefaultFn(key, cur, [prev, next])) {
+        Prefs.set(key, nextPack[key]);
+      }
+    }
+
+    const rawQp = Prefs.get("quickPromptsJson");
+    if (rawQp) {
+      try {
+        const parsed = JSON.parse(String(rawQp));
+        if (Array.isArray(parsed) && parsed.length) {
+          let changed = false;
+          const updated = parsed.map((it) => {
+            if (!it || !it.id) return it;
+            const match = (nextPack.quickPrompts || []).find((q) => q.id === it.id);
+            if (!match) return it;
+            if (isDefaultFn("quickPrompt", it.prompt, [prev, next], it.id)) {
+              if (it.prompt !== match.prompt) changed = true;
+              return Object.assign({}, it, { prompt: match.prompt });
+            }
+            return it;
+          });
+          if (changed) Prefs.set("quickPromptsJson", JSON.stringify(updated));
+        }
+      } catch (e) {}
+    }
+
+    const qps = getEffectiveQuickPrompts();
+    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps });
+    for (const [k, entry] of state.openTabs.entries()) {
+      abortRun(`tr:${k}`);
+      if (entry && typeof entry.reloadForTargetLang === "function") {
+        entry.reloadForTargetLang(next).catch(() => {});
+      } else {
+        emitToTab(k, "prompts-updated", { quickPrompts: qps });
+      }
+    }
   }
 
   function getEffectiveModel(prefs, backend) {
@@ -288,8 +377,10 @@
     if (Prefs.get("autoSaveTranslationToItem") === false) return null;
     if (!Exporter || typeof Exporter.upsertBilingualNote !== "function") return null;
     try {
-      const tr = translations !== null ? translations : await Cache.readJSON(itemKey, "translations.json", {});
-      const gl = glossary !== null ? glossary : await Cache.readJSON(itemKey, "glossary.json", []);
+      const { trFile, glFile, lang } = getLangCacheFiles();
+      const skip = shouldSkipTranslationForDoc(doc, lang);
+      const tr = skip ? {} : translations !== null ? translations : await Cache.readJSON(itemKey, trFile, {});
+      const gl = glossary !== null ? glossary : await Cache.readJSON(itemKey, glFile, []);
       return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
     } catch (e) {
       try { global.Zotero.logError(e); } catch (_) {}
@@ -476,16 +567,12 @@
     }
 
     const prefs = Prefs.getAll();
-    if (
-      typeof Chunker.isChineseText === "function" &&
-      typeof Chunker.isTargetChinese === "function" &&
-      Chunker.isChineseText(doc.blocks) &&
-      Chunker.isTargetChinese(prefs.targetLang)
-    ) {
+    const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+    if (shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
       pushBgStatusToPanel(parent, "已就绪");
       return { translations: {}, done: 0, total: 0, skippedChinese: true };
     }
-    const existing = (await Cache.readJSON(itemKey, "translations.json", {})) || {};
+    const existing = (await Cache.readJSON(itemKey, trFile, {})) || {};
     const translatable = doc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
     const missing = force
       ? translatable.length
@@ -502,7 +589,7 @@
 
     const job = (async () => {
       let cachedTranslations = Object.assign({}, existing);
-      let cachedGlossary = (await Cache.readJSON(itemKey, "glossary.json", [])) || [];
+      let cachedGlossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
       try {
         if (prefs.translateGlossaryFirst && (!cachedGlossary || !cachedGlossary.length)) {
           emitToTab(itemKey, "status", { text: "正在提取专业术语表以确保全篇译法统一…" });
@@ -516,7 +603,7 @@
             });
             if (g.length) {
               cachedGlossary = g;
-              await Cache.writeJSON(itemKey, "glossary.json", g);
+              await Cache.writeJSON(itemKey, glFile, g);
               emitToTab(itemKey, "glossary", g);
             }
           } catch (e) {
@@ -545,7 +632,7 @@
           },
           onUpdate: async (allTranslations, chunkDelta) => {
             cachedTranslations = Object.assign({}, allTranslations);
-            await Cache.writeJSON(itemKey, "translations.json", cachedTranslations);
+            await Cache.writeJSON(itemKey, trFile, cachedTranslations);
             emitToTab(itemKey, "translate-update", chunkDelta);
           },
         });
@@ -2483,10 +2570,29 @@
           cachedDoc = await maybeRepairCachedDoc(parent, itemKey, cachedDoc);
           cacheDocAndIndex(itemKey, cachedDoc);
         }
-        cachedTranslations = (await Cache.readJSON(itemKey, "translations.json", {})) || {};
-        cachedGlossary = (await Cache.readJSON(itemKey, "glossary.json", [])) || [];
-        const detected = await Runner.detectCLIs(prefs);
+        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+        cachedTranslations = shouldSkipTranslationForDoc(cachedDoc, prefs.targetLang)
+          ? {}
+          : (await Cache.readJSON(itemKey, trFile, {})) || {};
+        cachedGlossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
         const tabEntry = state.openTabs.get(itemKey);
+        if (tabEntry) {
+          tabEntry.reloadForTargetLang = async (nextLang) => {
+            const files = getLangCacheFiles(nextLang);
+            const docForCheck = cachedDoc || state.docMemory.get(itemKey);
+            cachedTranslations = shouldSkipTranslationForDoc(docForCheck, nextLang)
+              ? {}
+              : (await Cache.readJSON(itemKey, files.trFile, {})) || {};
+            cachedGlossary = (await Cache.readJSON(itemKey, files.glFile, [])) || [];
+            emit("target-lang-changed", {
+              targetLang: nextLang,
+              translations: cachedTranslations,
+              glossary: cachedGlossary,
+              quickPrompts: getEffectiveQuickPrompts(),
+            });
+          };
+        }
+        const detected = await Runner.detectCLIs(prefs);
         const pendingFocus = tabEntry ? tabEntry.pendingFocus : null;
         if (tabEntry) tabEntry.pendingFocus = null;
 
@@ -2595,14 +2701,16 @@
         const ctrl = new global.AbortController();
         state.activeRuns.set(runKey, ctrl);
         try {
+          const curPrefs = Prefs.getAll();
+          const { glFile } = getLangCacheFiles(curPrefs.targetLang);
           const glossary = await Chunker.extractGlossary({
             blocks: cachedDoc.blocks,
             runner: Runner,
-            prefs: Prefs.getAll(),
+            prefs: curPrefs,
             signal: ctrl.signal,
           });
           cachedGlossary = glossary;
-          await Cache.writeJSON(itemKey, "glossary.json", glossary);
+          await Cache.writeJSON(itemKey, glFile, glossary);
           return glossary;
         } finally {
           state.activeRuns.delete(runKey);
@@ -2611,7 +2719,8 @@
 
       async saveGlossary(glossary) {
         cachedGlossary = Array.isArray(glossary) ? glossary : [];
-        await Cache.writeJSON(itemKey, "glossary.json", cachedGlossary);
+        const { glFile } = getLangCacheFiles();
+        await Cache.writeJSON(itemKey, glFile, cachedGlossary);
         return cachedGlossary;
       },
 
@@ -2624,16 +2733,19 @@
 
       async retranslateBlock(blockId) {
         if (!cachedDoc) return "";
+        const curPrefs = Prefs.getAll();
+        if (shouldSkipTranslationForDoc(cachedDoc, curPrefs.targetLang)) return "";
         const block = (cachedDoc.blocks || []).find((b) => b.id === blockId);
         if (!block) throw new Error("找不到对应段落");
+        const { trFile } = getLangCacheFiles(curPrefs.targetLang);
         const tr = await Chunker.translateBlock({
           block,
           glossary: cachedGlossary,
           runner: Runner,
-          prefs: Prefs.getAll(),
+          prefs: curPrefs,
         });
         cachedTranslations[blockId] = tr;
-        await Cache.writeJSON(itemKey, "translations.json", cachedTranslations);
+        await Cache.writeJSON(itemKey, trFile, cachedTranslations);
         return tr;
       },
 
@@ -2691,14 +2803,16 @@
 
       async exportHTML() {
         if (!cachedDoc) cachedDoc = await this.parsePDF();
-        const att = await Exporter.exportBilingualHTML(parent, cachedDoc, cachedTranslations, cachedGlossary);
+        const trOut = shouldSkipTranslationForDoc(cachedDoc) ? {} : cachedTranslations;
+        const att = await Exporter.exportBilingualHTML(parent, cachedDoc, trOut, cachedGlossary);
         notify("CLI 伴读", `已挂入双语 HTML 附件：${att.getField("title")}`);
         return { id: att.id, title: att.getField("title") };
       },
 
       async exportMD() {
         if (!cachedDoc) cachedDoc = await this.parsePDF();
-        const att = await Exporter.exportBilingualMarkdown(parent, cachedDoc, cachedTranslations, cachedGlossary);
+        const trOut = shouldSkipTranslationForDoc(cachedDoc) ? {} : cachedTranslations;
+        const att = await Exporter.exportBilingualMarkdown(parent, cachedDoc, trOut, cachedGlossary);
         notify("CLI 伴读", `已挂入双语 Markdown 附件：${att.getField("title")}`);
         return { id: att.id, title: att.getField("title") };
       },
@@ -2710,7 +2824,11 @@
       },
 
       setPref(key, value) {
+        const prevLang = key === "targetLang" ? Prefs.get("targetLang") : null;
         Prefs.set(key, value);
+        if (key === "targetLang" && String(prevLang || "").trim() !== String(value || "").trim()) {
+          handleTargetLangChange(prevLang, value);
+        }
         if (key === "cliBackend") {
           for (const k of state.openTabs.keys()) {
             emitToTab(k, "backend-changed", { backend: value });
@@ -2959,16 +3077,19 @@
     askInSidebar,
     // Helpers exposed for preferences.js
     getPrefs: () => Prefs.getAll(),
-    setPref: (k, v) => Prefs.set(k, v),
+    setPref: (k, v) => {
+      const prevLang = k === "targetLang" ? Prefs.get("targetLang") : null;
+      Prefs.set(k, v);
+      if (k === "targetLang" && String(prevLang || "").trim() !== String(v || "").trim()) {
+        handleTargetLangChange(prevLang, v);
+      }
+    },
     setEnabled: (flag) => setServiceEnabled(flag),
     isEnabled: () => isServiceEnabled(),
     getZoteroAgentStatus: () => getZoteroAgentStatus(),
     buildLibraryContext: (parent, question, scope) => buildLibraryContext(parent, question, scope),
     resetPrefs: () => Prefs.resetAll(),
-    getDefaultPrompts: () => ({
-      summaryPrompt: Constants.SUMMARY_PROMPT,
-      quickPrompts: Constants.QUICK_PROMPTS.map((q) => Object.assign({}, q)),
-    }),
+    getDefaultPrompts: (langOverride) => getLangDefaultPrompts(langOverride),
     notifyPromptsChanged: () => {
       const qps = getEffectiveQuickPrompts();
       pushAgentPanelUpdate(state.activeAgentItem, null, {

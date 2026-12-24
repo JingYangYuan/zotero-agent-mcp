@@ -257,8 +257,13 @@ if (cacheRoot) {
       const compat = PdfParser.isCacheCompatible(doc, "mineru", true);
 
       if (expectedCorrupted.has(key)) {
-        assert.equal(corrupted, true, `${key} should be flagged corrupted`);
-        assert.equal(compat, false, `${key} should be invalidated by isCacheCompatible`);
+        if (doc.isOcr === true) {
+          assert.equal(corrupted, false, `OCR-healed ${key} should now be clean`);
+          assert.equal(compat, true, `OCR-healed ${key} should stay cached`);
+        } else {
+          assert.equal(corrupted, true, `${key} should be flagged corrupted`);
+          assert.equal(compat, false, `${key} should be invalidated by isCacheCompatible`);
+        }
       }
       if (expectedCleanOcr.has(key)) {
         assert.equal(corrupted, false, `clean OCR paper ${key} must not trigger false positive`);
@@ -417,5 +422,56 @@ if (cacheRoot) {
     assert.equal(refScope.lookupReference(synthMap, "vom Lehn", "2018")?.id, "r4");
   });
 }
+
+test("Target-language prompt adaptation, language-scoped cache, and uiLang alignment", () => {
+  const chunkerPath = path.join(rootDir, "plugin/agent-zotero/core/chunker.js");
+  vm.runInContext(fs.readFileSync(chunkerPath, "utf8"), ctx, { filename: chunkerPath });
+  const Constants = ctx.CLICompanionConstants;
+  const Chunker = ctx.CLICompanionChunker;
+
+  // 1. Dynamic default prompts per target language
+  const pZh = Constants.buildDefaultPromptsForLang("简体中文");
+  const pEn = Constants.buildDefaultPromptsForLang("English");
+  const pJa = Constants.buildDefaultPromptsForLang("日本語");
+  assert.ok(/[\u3400-\u9fff]/.test(pZh.translateSystemPrompt), "zh translate prompt must be Chinese");
+  assert.ok(/academic/i.test(pEn.translateSystemPrompt) && !/[\u3400-\u9fff]/.test(pEn.translateSystemPrompt), "en translate prompt must be English");
+  assert.ok(pJa.translateSystemPrompt.includes("日本語") && pJa.summaryPrompt.includes("日本語"), "ja prompts must target 日本語");
+  assert.ok(pEn.translateSystemPrompt.includes("<<<BLOCK:ID>>>") && pJa.translateSystemPrompt.includes("<<<BLOCK:ID>>>"));
+  assert.ok(pEn.explainSystemPrompt.includes("[b0003]") && pJa.explainSystemPrompt.includes("[b0003]"));
+
+  // 2. isBuiltinDefaultPrompt recognizes defaults & legacy defaults, protects custom prompts
+  assert.equal(Constants.isBuiltinDefaultPrompt("translateSystemPrompt", pZh.translateSystemPrompt), true);
+  assert.equal(Constants.isBuiltinDefaultPrompt("translateSystemPrompt", pEn.translateSystemPrompt), true);
+  assert.equal(Constants.isBuiltinDefaultPrompt("translateSystemPrompt", "你是严谨的学术文献翻译专家。请将英文或外文学术段落..."), true);
+  assert.equal(Constants.isBuiltinDefaultPrompt("translateSystemPrompt", "My custom translator prompt"), false);
+  assert.equal(Constants.isBuiltinDefaultPrompt("quickPrompt", pZh.quickPrompts[0].prompt, [], "explain"), true);
+  assert.equal(Constants.isBuiltinDefaultPrompt("quickPrompt", "Custom explain prompt", [], "explain"), false);
+
+  // 3. Language-scoped cache filenames
+  assert.equal(Chunker.getTranslationsFilename("简体中文"), "translations.json");
+  assert.equal(Chunker.getTranslationsFilename("繁体中文"), "translations.json");
+  assert.equal(Chunker.getTranslationsFilename("English"), "translations.en.json");
+  assert.equal(Chunker.getGlossaryFilename("English"), "glossary.en.json");
+  assert.equal(Chunker.getTranslationsFilename("日本語"), "translations.ja.json");
+  assert.equal(Chunker.getGlossaryFilename("日本語"), "glossary.ja.json");
+
+  // 4. Chinese source paper: skip when target=zh, translate when target=English/日本語
+  const zhBlocks = [{ id: "b0001", type: "paragraph", text: "本文通过实证研究探讨中国社会网络与职业流动之间的因果机制，结果表明强关系在转型期劳动力市场中仍发挥重要作用。" }];
+  assert.equal(Chunker.isChineseText(zhBlocks) && Chunker.isTargetChinese("简体中文"), true);
+  assert.equal(Chunker.isChineseText(zhBlocks) && Chunker.isTargetChinese("English"), false);
+  assert.equal(Chunker.isChineseText(zhBlocks) && Chunker.isTargetChinese("日本語"), false);
+  const enPrompt = Chunker.formatChunkPrompt(zhBlocks, [], "English");
+  assert.ok(/Translate ALL 1 marked academic blocks/i.test(enPrompt) && /English/.test(enPrompt));
+  const adaptedLegacySys = Chunker.buildTranslateSystemPrompt({ translateSystemPrompt: "你是严谨的学术文献翻译专家。请将英文或外文学术段落准确翻译为{{targetLang}}。" }, "English");
+  assert.ok(adaptedLegacySys.includes("无论原文为中文或其他语言") && adaptedLegacySys.includes("English"));
+
+  // 5. Static verification of aligned uiLang selector and targetLang preset datalist
+  const azXhtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  const azPrefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  const zamPrefsJs = fs.readFileSync(path.join(rootDir, "plugin/prefs.js"), "utf8");
+  assert.ok(azXhtml.includes('id="az-ui-lang"') && azXhtml.includes('id="az-target-lang-list"'), "Agent-Zotero prefs must include az-ui-lang & az-target-lang-list");
+  assert.ok(azPrefsJs.includes('Zotero.Prefs.set("zotero-agent-mcp.uiLang", v)'), "Agent-Zotero prefs must sync uiLang to Zotero-Agent");
+  assert.ok(zamPrefsJs.includes('Zotero.Prefs.set("extensions.agent-zotero.uiLang", v, true)'), "Zotero-Agent prefs must sync uiLang to Agent-Zotero");
+});
 
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

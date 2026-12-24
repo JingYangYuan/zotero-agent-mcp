@@ -235,7 +235,7 @@
     if (!doc || !Array.isArray(doc.blocks)) return false;
     let sample = "";
     for (const b of doc.blocks) {
-      if (!b || ["figure", "reference", "code"].includes(b.type)) continue;
+      if (!b || ["figure", "reference", "code", "footnote"].includes(b.type)) continue;
       sample += " " + String(b.text || "");
       if (sample.length > 20000) break;
     }
@@ -260,9 +260,12 @@
     const seg = $("view-mode-seg");
     const btn = $("btn-translate");
     const stopBtn = $("btn-stop-translate");
+    const miRetr = $("mi-retranslate");
 
     if (seg) seg.hidden = skipDoc;
+    if (miRetr) miRetr.hidden = skipDoc;
     if (skipDoc) {
+      if (state.viewMode !== "source") applyViewMode("source", false);
       if (btn) btn.hidden = true;
       if (stopBtn) stopBtn.hidden = true;
       return;
@@ -1565,9 +1568,11 @@
         return ab;
       };
 
-      const skipTr = b.type === "figure" || b.type === "reference" || b.type === "code" || shouldSkipTranslation(state.doc);
+      const skipDoc = shouldSkipTranslation(state.doc);
+      const noTrBlock = b.type === "figure" || b.type === "reference" || b.type === "code";
+      const skipTr = noTrBlock || skipDoc;
       if (skipTr) card.classList.add("cc-block-single");
-      if (!skipTr) {
+      if (!noTrBlock) {
         actions.appendChild(
           mkAct("解释", () => {
             const qp = getQuickPromptById("explain", "解释");
@@ -1580,24 +1585,26 @@
             openExplainForBlock(b, qp.prompt, qp.label);
           }),
         );
-        actions.appendChild(
-          mkAct("重译", async (ab) => {
-            ab.disabled = true;
-            ab.textContent = "翻译中…";
-            try {
-              const tr = await state.bridge.retranslateBlock(b.id);
-              state.translations[b.id] = tr;
-              updateBlockTranslation(b.id);
-              updateMetaBar();
-              showToast(`已重译 p.${b.page} 段落`);
-            } catch (e) {
-              showToast(`重译失败：${e.message || e}`, 4000);
-            } finally {
-              ab.disabled = false;
-              ab.textContent = "重译";
-            }
-          }),
-        );
+        if (!skipDoc) {
+          actions.appendChild(
+            mkAct("重译", async (ab) => {
+              ab.disabled = true;
+              ab.textContent = "翻译中…";
+              try {
+                const tr = await state.bridge.retranslateBlock(b.id);
+                state.translations[b.id] = tr;
+                updateBlockTranslation(b.id);
+                updateMetaBar();
+                showToast(`已重译 p.${b.page} 段落`);
+              } catch (e) {
+                showToast(`重译失败：${e.message || e}`, 4000);
+              } finally {
+                ab.disabled = false;
+                ab.textContent = "重译";
+              }
+            }),
+          );
+        }
         actions.appendChild(mkAct("追问", () => openAgentForBlock(b)));
       } else if (b.type === "reference") {
         actions.appendChild(mkAct("追问", () => openAgentForBlock(b)));
@@ -1798,6 +1805,10 @@
   /* ================= Translation Runner ================= */
 
   async function startTranslateAll(force = false) {
+    if (shouldSkipTranslation(state.doc)) {
+      showToast("当前目标语言为中文，中文文献仅显示原文无需翻译");
+      return;
+    }
     if (state.translating || !state.bridge) return;
     state.translating = true;
     $("btn-translate").hidden = true;
@@ -1928,6 +1939,24 @@
     }
     if (type === "prompts-updated" && payload && Array.isArray(payload.quickPrompts)) {
       state.quickPrompts = payload.quickPrompts;
+      return;
+    }
+    if (type === "target-lang-changed" && payload) {
+      state.prefs.targetLang = payload.targetLang || "简体中文";
+      state.translations = payload.translations || {};
+      state.glossary = payload.glossary || [];
+      if (Array.isArray(payload.quickPrompts)) state.quickPrompts = payload.quickPrompts;
+      state.translating = false;
+      $("btn-stop-translate").hidden = true;
+      $("progress-wrap").hidden = true;
+      $("progress-text").textContent = "";
+      if (shouldSkipTranslation(state.doc)) {
+        applyViewMode("source", false);
+      } else {
+        applyViewMode(state.prefs.defaultViewMode || "stacked", false);
+      }
+      renderBlocks();
+      showToast(`目标语言已切换为 ${state.prefs.targetLang}`);
       return;
     }
     if (type === "backend-changed" && payload && payload.backend) {
@@ -2301,7 +2330,7 @@
           $("progress-text").textContent = "后台正在翻译全文…";
         }
       } else if ((autoTranslate || !init.translatePaused) && state.doc) {
-        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim());
+        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code", "footnote"].includes(b.type) && String(b.text || "").trim());
         const hasMissing = translatable.some((b) => !state.translations[b.id] || !String(state.translations[b.id]).trim());
         if (hasMissing) {
           startTranslateAll(false);

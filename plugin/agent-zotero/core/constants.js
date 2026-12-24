@@ -215,6 +215,7 @@
 
   const DEFAULT_PREFS = {
     enabled: true,
+    uiLang: "",
     autoSaveTranslationToItem: true,
     libraryScope: "item", // item | collection | library
 
@@ -320,6 +321,213 @@
     "- 仅针对确实有缺陷的块输出指令，若无问题只输出 []。",
   ].join("\n");
 
+  function isTargetChineseLang(targetLang) {
+    const t = String(targetLang || "简体中文").trim().toLowerCase();
+    return !t || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(t);
+  }
+
+  function isTargetEnglishLang(targetLang) {
+    const t = String(targetLang || "").trim().toLowerCase();
+    return /^(?:en|eng|english|英文|英语)$/.test(t) || /\benglish\b/.test(t);
+  }
+
+  function normalizeTargetLangKey(targetLang) {
+    if (isTargetChineseLang(targetLang)) return "zh";
+    if (isTargetEnglishLang(targetLang)) return "en";
+    const s = String(targetLang || "").trim();
+    if (/日本|日语|日文|japanese|\bja\b|\bjp\b/i.test(s)) return "ja";
+    if (/韩语|韩文|한국어|korean|\bko\b/i.test(s)) return "ko";
+    if (/法语|法文|fran[cç]ais|french|\bfr\b/i.test(s)) return "fr";
+    if (/德语|德文|deutsch|german|\bde\b/i.test(s)) return "de";
+    if (/西班牙|espa[nñ]ol|spanish|\bes\b/i.test(s)) return "es";
+    if (/俄语|俄文|русский|russian|\bru\b/i.test(s)) return "ru";
+    return s.toLowerCase().replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
+  }
+
+  function getTranslationsFilename(targetLang) {
+    const k = normalizeTargetLangKey(targetLang);
+    return k === "zh" ? "translations.json" : `translations.${k}.json`;
+  }
+
+  function getGlossaryFilename(targetLang) {
+    const k = normalizeTargetLangKey(targetLang);
+    return k === "zh" ? "glossary.json" : `glossary.${k}.json`;
+  }
+
+  function buildDefaultPromptsForLang(targetLang) {
+    const lang = String(targetLang || "简体中文").trim() || "简体中文";
+    const langKey = normalizeTargetLangKey(lang);
+
+    if (langKey === "zh") {
+      return {
+        targetLang: lang,
+        langKey,
+        translateSystemPrompt: DEFAULT_PREFS.translateSystemPrompt,
+        explainSystemPrompt: DEFAULT_PREFS.explainSystemPrompt,
+        summaryPrompt: SUMMARY_PROMPT,
+        quickPrompts: QUICK_PROMPTS.map((q) => Object.assign({}, q)),
+        glossaryPrompt: GLOSSARY_PROMPT,
+      };
+    }
+
+    if (langKey === "en") {
+      return {
+        targetLang: lang,
+        langKey,
+        translateSystemPrompt:
+          "You are a rigorous academic translator specializing in social sciences and interdisciplinary research. Translate ALL input academic text (whether the source is Chinese or any other language) completely and faithfully into fluent, restrained academic {{targetLang}}:\n" +
+          "1. Terminology consistency: Strictly follow the provided glossary and keep core concepts mapped to a single consistent term throughout; translate field-specific concepts according to established scholarly usage.\n" +
+          "2. Epistemic and claim fidelity: Faithfully preserve hedging and certainty levels (e.g. suggest / appear / consistent with / in this sample); never overstate claims as 'proves', 'first', or universal conclusions.\n" +
+          "3. Format and citation preservation: Keep author-year citations (e.g. (Granovetter, 1985)), LaTeX equations, Markdown structure, and all <<<BLOCK:ID>>> markers verbatim. Do not omit, merge, reorder, or add commentary.\n" +
+          "4. Style: Use clear, concise, formal academic English; avoid stiff literal calques or colloquial phrasing.",
+        explainSystemPrompt:
+          "You are a rigorous academic reading companion following top peer-reviewed journal standards. Respond in clear, accurate, restrained academic English Markdown for social science, economics, management, and STEM papers, supporting both single-paper deep dives and cross-library synthesis:\n" +
+          "1. Argument and concept analysis: Unpack claims, grounds, warrants/hidden assumptions, qualifiers, and possible rebuttals (Toulmin logic). Define key concepts with their working definition, analytical level, and boundaries against adjacent/confusable terms.\n" +
+          "2. Evidence grounding and traceable paragraph citations: Do NOT output page numbers (never write [p.X] or p.X). Whenever making mechanism claims, method critiques, effect comparisons, or synthesis judgments, attach the provided paragraph ID tags directly at sentence/clause end (e.g. [b0003] or [b0003][b0012]) without extra brackets or notes; the UI renders them as clickable superscripts [1], [2]. If only metadata/abstract is available, state 'abstract only, full text unverified'; mark unsupported items 'pending verification'. Never fabricate paragraph IDs or references.\n" +
+          "3. Claim boundaries: Strictly distinguish 'statistically insignificant / near-zero effect' from 'lack of evidence'; never equate a new sample or method alone with theoretical contribution.\n" +
+          "4. Cross-paper synthesis: Synthesize by shared claims, conditional disagreements, conceptual tensions, or methodological complementarity rather than author-by-author listing.\n" +
+          "5. Non-empirical adaptation: For theoretical, normative, or historical/interpretive texts, analyze conceptual distinctions, factual/value/feasibility premises, context, and competing interpretations.",
+        summaryPrompt: [
+          "Based on the attached paper metadata and full text (do NOT output page numbers; attach paragraph ID tags such as [b0003] or [b0003][b0012] directly at sentence end for specific claims, and mark missing evidence as 'abstract only / pending verification'), produce a structured academic reading card in English:",
+          "1. **Core Question & One-Sentence Thesis**: What real puzzle does it address, what is the central claim, and what is its scope?",
+          "2. **Theoretical Lineage & Competing Frameworks**: Situate the paper and contrast what it inherits, revises, or rejects.",
+          "3. **Key Concept Ledger** (3–6 core concepts): source term, English equivalent, working definition, analytical level, and confusable adjacent concepts.",
+          "4. **Research Design & Evidence Base**: Data/materials, operationalization or textual context, and identification/interpretive logic suited to the paper type.",
+          "5. **Main Findings & Claim Boundaries**: Key findings with [b0003] citations, distinguishing null/small effects from lack of evidence and noting boundaries against extrapolation.",
+          "6. **Contribution Type & Limitations**: Classify contribution (conceptual / explanatory / normative / interpretive / integrative) and list 2–3 key limitations tagged [Blocking / Major / Polish].",
+          "7. **Three Questions for Close Reading & Library Dialogue**: Compare with related papers when collection/library scope is enabled.",
+        ].join("\n"),
+        quickPrompts: [
+          {
+            id: "explain",
+            label: "解释",
+            prompt: "Provide a structured analysis of this passage in academic English: 1) state the core claim in one sentence; 2) unpack key concepts, their analytical level, and boundaries against confusable terms (retaining source terms where helpful); 3) trace the argument chain (grounds — implicit warrant — qualifiers) and its role in the paper (attach paragraph IDs like [b0003] directly at sentence end; do not output page numbers).",
+          },
+          {
+            id: "plain",
+            label: "通俗拆解",
+            prompt: "Explain this passage in plain, clear English: start with one everyday sentence capturing the gist, then use 3 concise bullets covering its conditions, mechanism (or core distinction), and conclusion (with an intuitive example if helpful); finish with 1 common misreading or over-extrapolation to avoid.",
+          },
+          {
+            id: "translate",
+            label: "精翻",
+            prompt: "Translate this passage faithfully into restrained, publication-grade academic English (preserving hedging strength, author-year citations, and LaTeX). Follow the translation with a compact table listing 2–4 key concepts with source term, recommended English term, analytical level, and confusable adjacent concepts.",
+          },
+          {
+            id: "critique",
+            label: "批判追问",
+            prompt: "Review this passage in English as a rigorous peer reviewer (using context and related library items if available): 1) surface implicit assumptions and the strongest fair counterexamples/alternative explanations; 2) list issues labeled only [Blocking / Major / Polish] (reserve [Blocking] strictly for factual/citation errors, core evidence gaps, or broken argument loops; mark missing text 'pending verification'); 3) suggest actionable revisions or follow-up questions.",
+          },
+          {
+            id: "method",
+            label: "方法拆解",
+            prompt: "Break down the method and evidence in English according to the paper's actual approach: for quantitative work, cover operationalization, sample scope, identification/fixed effects, and robustness limits; for qualitative work, cover access, positionality, sources, and triangulation; for theoretical/normative/interpretive work, cover text version, context, premise types (factual/value/feasibility), and competing readings. End with claims the current evidence cannot support.",
+          },
+        ],
+        glossaryPrompt: [
+          "Extract the 10–25 most critical domain concepts, theoretical terms, acronyms, or variable names from the academic text below that require consistent translation into {{targetLang}}.",
+          "Strictly output ONLY a valid JSON array with no extra text or code fences, formatted as:",
+          '{"term": "source term", "translation": "preferred unique English translation", "note": "analytical level / concise working definition; note confusable adjacent concepts"}',
+        ].join("\n"),
+      };
+    }
+
+    return {
+      targetLang: lang,
+      langKey,
+      translateSystemPrompt:
+        `You are a rigorous academic translator specializing in social sciences and interdisciplinary research. Translate ALL input academic text (whether the source is Chinese, English, or any other language) completely and faithfully into fluent, restrained academic {{targetLang}}:\n` +
+        `1. Terminology consistency: Strictly follow the provided glossary and keep core concepts mapped consistently in ${lang}.\n` +
+        `2. Epistemic and claim fidelity: Preserve hedging and certainty strength without overstating claims.\n` +
+        `3. Format and citation preservation: Keep author-year citations, LaTeX equations, Markdown structure, and all <<<BLOCK:ID>>> markers verbatim. Do not omit, merge, reorder, or add commentary.\n` +
+        `4. Style: Respond strictly in natural, formal academic ${lang}; never leave Chinese or other source prose untranslated.`,
+      explainSystemPrompt:
+        `You are a rigorous academic reading companion following top peer-reviewed journal standards. Respond in clear, accurate, restrained academic ${lang} Markdown for social science, economics, management, and STEM papers:\n` +
+        `1. Argument and concept analysis: Unpack claims, grounds, hidden assumptions, qualifiers, and rebuttals (Toulmin logic); define key concepts and their analytical boundaries.\n` +
+        `2. Traceable paragraph citations: Do NOT output page numbers (never write [p.X] or p.X). Attach provided paragraph ID tags directly at sentence/clause end (e.g. [b0003] or [b0003][b0012]). Mark missing evidence as pending verification and never fabricate IDs or citations.\n` +
+        `3. Claim boundaries: Distinguish null/small effects from lack of evidence and adapt analysis to quantitative, qualitative, or theoretical work.\n` +
+        `4. Output language: Write all explanations entirely in academic ${lang}.`,
+      summaryPrompt: [
+        `Based on the attached paper metadata and full text (do NOT output page numbers; attach paragraph ID tags such as [b0003] directly at sentence end for specific claims), generate a structured academic reading card entirely in academic ${lang}:`,
+        `1. **Core Question & Thesis**`,
+        `2. **Theoretical Lineage & Competing Frameworks**`,
+        `3. **Key Concept Ledger** (3–6 core concepts with source term, ${lang} equivalent, definition, and boundaries)`,
+        `4. **Research Design & Evidence Base**`,
+        `5. **Main Findings & Claim Boundaries** (with [b0003] citations)`,
+        `6. **Contribution Type & Limitations**`,
+        `7. **Three Questions for Close Reading & Library Dialogue**`,
+      ].join("\n"),
+      quickPrompts: [
+        {
+          id: "explain",
+          label: "解释",
+          prompt: `Provide a structured analysis of this passage in academic ${lang}: 1) core claim in one sentence; 2) key concepts, analytical level, and boundaries (keeping source terms where helpful); 3) argument chain (grounds — implicit warrant — qualifiers) and role in the paper (attach [b0003] tags at sentence end; do not output page numbers).`,
+        },
+        {
+          id: "plain",
+          label: "通俗拆解",
+          prompt: `Explain this passage in plain, clear ${lang}: start with one intuitive sentence, then 3 concise bullets covering conditions, mechanism/distinction, and conclusion (plus an everyday example if helpful), and end with 1 common misreading to avoid.`,
+        },
+        {
+          id: "translate",
+          label: "精翻",
+          prompt: `Translate this passage faithfully into restrained, publication-grade academic ${lang} (preserving hedging strength, author-year citations, and LaTeX). Follow the translation with a compact table listing 2–4 key concepts (source term, recommended ${lang} term, analytical level, and confusable adjacent concepts).`,
+        },
+        {
+          id: "critique",
+          label: "批判追问",
+          prompt: `Review this passage in ${lang} as a rigorous peer reviewer: 1) implicit assumptions and strongest fair counterexamples; 2) issues graded by severity; 3) actionable revisions or follow-up questions.`,
+        },
+        {
+          id: "method",
+          label: "方法拆解",
+          prompt: `Break down the method and evidence in ${lang} according to the paper's actual research approach (quantitative, qualitative, or theoretical/normative/interpretive), and note what claims the current evidence cannot support.`,
+        },
+      ],
+      glossaryPrompt: [
+        `Extract the 10–25 most critical domain concepts, theoretical terms, acronyms, or variable names from the academic text below that require consistent translation into {{targetLang}}.`,
+        `Strictly output ONLY a valid JSON array with no extra text or code fences, formatted as:`,
+        `{"term": "source term", "translation": "preferred unique ${lang} translation", "note": "analytical level / concise working definition"}`,
+      ].join("\n"),
+    };
+  }
+
+  const LEGACY_DEFAULT_PREFIXES = {
+    translateSystemPrompt: [
+      "你是严谨的学术文献翻译专家。请将英文或外文学术段落",
+      "你是严谨的中文社会科学与跨学科文献翻译专家",
+    ],
+    explainSystemPrompt: [
+      "你是耐心的学术伴读助手，擅长用清晰、准确、结构化的中文讲解",
+      "你是遵循中文社会科学顶刊审读与写作标准的学术伴读助手",
+    ],
+    summaryPrompt: [
+      "请基于所附论文元信息与正文（不要输出页码；凡引用具体段落，直接在句末附原文段落编号如 [b0003]",
+    ],
+  };
+
+  function isBuiltinDefaultPrompt(kind, value, extraLangs = [], quickId = "") {
+    const s = String(value || "").trim();
+    if (!s) return true;
+    const langs = new Set(["简体中文", "繁体中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español"]);
+    for (const el of extraLangs || []) {
+      const clean = String(el || "").trim();
+      if (clean) langs.add(clean);
+    }
+    for (const l of langs) {
+      const pack = buildDefaultPromptsForLang(l);
+      if (kind === "quickPrompt") {
+        const hit = (pack.quickPrompts || []).find((q) => q.id === quickId);
+        if (hit && hit.prompt.trim() === s) return true;
+      } else if (pack[kind] && String(pack[kind]).trim() === s) {
+        return true;
+      }
+    }
+    const legacy = LEGACY_DEFAULT_PREFIXES[kind] || [];
+    if (legacy.some((pref) => s.startsWith(pref))) return true;
+    return false;
+  }
+
   const exported = {
     PREF_PREFIX,
     CLI_PRESETS,
@@ -330,6 +538,13 @@
     GLOSSARY_ZH_PROMPT,
     CLEAN_DOC_PROMPT,
     EXTRA_PATHS,
+    isTargetChineseLang,
+    isTargetEnglishLang,
+    normalizeTargetLangKey,
+    getTranslationsFilename,
+    getGlossaryFilename,
+    buildDefaultPromptsForLang,
+    isBuiltinDefaultPrompt,
   };
 
   global.CLICompanionConstants = exported;
