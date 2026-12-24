@@ -147,8 +147,9 @@ test("reader.js/reader.css fix justified inline citation wrapping and footnote <
   assert.ok(readerJs.includes('srcCol.lang = latinCnt > cjkCnt ? "en" : "zh-CN"'), "srcCol should set lang for Gecko hyphenation");
   assert.ok(readerCss.includes("box-decoration-break: clone") && readerCss.includes("white-space: normal"), "reader.css must allow inline ref wrapping");
   assert.ok(readerCss.includes('html[data-align="justify"] .cc-author-ref'), "reader.css should enable hyphens: auto for justified refs");
-  assert.ok(readerJs.includes("txt.innerHTML = MD ? MD.renderMarkdown(fn.text)"), "footnote appendix must render markdown instead of raw textContent");
-  assert.ok(readerJs.includes("srcDiv.innerHTML = MD ? MD.renderMarkdown(entry.text)"), "footnote popover must render markdown instead of raw textContent");
+  assert.ok(readerJs.includes("txt.innerHTML = renderMdSafe(fn.text)"), "footnote appendix must render markdown via renderMdSafe");
+  assert.ok(readerJs.includes("srcDiv.innerHTML = renderMdSafe(entry.text)"), "footnote popover must render markdown via renderMdSafe");
+  assert.ok(!/\bMD\b/.test(readerJs), "reader.js must not reference undefined bare global MD");
   assert.ok(readerCss.includes("overflow-wrap: anywhere"), "footnotes must wrap long URLs cleanly");
 
   // Extract parseFootnoteLead & buildFootnoteMap directly from reader.js and test real cases

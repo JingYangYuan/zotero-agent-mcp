@@ -615,13 +615,13 @@
     body.textContent = "";
     const srcDiv = document.createElement("div");
     srcDiv.className = "zr-fn-pop-src";
-    srcDiv.innerHTML = MD ? MD.renderMarkdown(entry.text) : entry.text;
+    srcDiv.innerHTML = renderMdSafe(entry.text);
     body.appendChild(srcDiv);
     const trParts = [state.translations[entry.id], ...(entry.extraIds || []).map((id) => state.translations[id])].filter(Boolean);
     if (trParts.length && !shouldSkipTranslation(state.doc)) {
       const trDiv = document.createElement("div");
       trDiv.className = "zr-fn-pop-tr";
-      trDiv.innerHTML = MD ? MD.renderMarkdown(trParts.join("\n\n")) : trParts.join(" ");
+      trDiv.innerHTML = renderMdSafe(trParts.join("\n\n"));
       body.appendChild(trDiv);
     }
 
@@ -1645,7 +1645,7 @@
         badge.textContent = fn.label;
         const txt = document.createElement("div");
         txt.className = "cc-fn-text";
-        txt.innerHTML = MD ? MD.renderMarkdown(fn.text) : fn.text;
+        txt.innerHTML = renderMdSafe(fn.text);
         const pg = document.createElement("button");
         pg.type = "button";
         pg.className = "cc-page-ref";
