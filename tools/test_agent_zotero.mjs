@@ -1716,4 +1716,93 @@ await test("Markdown renders figure-caption LaTeX, trailing-prose display math, 
   assert.ok(!/\\(?:binom|gets|widehat)\b/.test(miscPlain), `residual cmd: ${miscPlain}`);
 });
 
+await test("ensureTranslateJob deduplicates concurrent calls without self-abort and bindCheck falls back to defaults", async () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+
+  assert.ok(
+    companionJs.includes("function ensureTranslateJob(") &&
+      !companionJs.includes("async function ensureTranslateJob("),
+    "ensureTranslateJob must register synchronously without async/await before translateJobs.set",
+  );
+  assert.ok(
+    prefsJs.includes("api()?.getPrefs?.()?.[key]"),
+    "bindCheck must fall back to DEFAULT_PREFS via api().getPrefs() when pref is unset",
+  );
+
+  const fnStart = companionJs.indexOf("  function ensureTranslateJob(");
+  const fnEnd = companionJs.indexOf("\n  function ensurePreparedInBackground(", fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart, "could not slice ensureTranslateJob");
+  const fnSrc = companionJs.slice(fnStart, fnEnd);
+
+  const events = [];
+  const state = {
+    translateJobs: new Map(),
+    pausedTranslateKeys: new Set(),
+    activeRuns: new Map(),
+    translateProgress: new Map(),
+  };
+  let aborted = 0;
+  const mockFactory = new Function(
+    "global",
+    "state",
+    "Prefs",
+    "Cache",
+    "Chunker",
+    "Runner",
+    "Exporter",
+    "getLangCacheFiles",
+    "shouldSkipTranslationForDoc",
+    "abortRun",
+    "emitToTab",
+    "pushBgStatusToPanel",
+    "syncFulltextNoteIfEnabled",
+    "notify",
+    `${fnSrc}\nreturn ensureTranslateJob;`,
+  );
+  const ensureTranslateJob = mockFactory(
+    { AbortController, Zotero: { logError() {} } },
+    state,
+    { getAll: () => ({ targetLang: "zh-CN", translateGlossaryFirst: false, autoSaveTranslationToItem: false }) },
+    {
+      readJSON: async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        return {};
+      },
+      writeJSON: async () => {},
+    },
+    {
+      isTranslatableBlock: () => true,
+      translateAll: async ({ signal }) => {
+        if (signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        return { translations: { b1: "译文" }, done: 1, total: 1 };
+      },
+    },
+    {},
+    {},
+    () => ({ trFile: "tr.json", glFile: "gl.json" }),
+    () => false,
+    (k) => {
+      aborted += 1;
+      const c = state.activeRuns.get(k);
+      if (c) c.abort();
+    },
+    (_k, ev) => events.push(ev),
+    () => {},
+    async () => {},
+    () => {},
+  );
+
+  const parent = { key: "ITEM1" };
+  const doc = { blocks: [{ id: "b1", type: "paragraph", text: "Hello world" }] };
+  const p1 = ensureTranslateJob(parent, doc, { force: false, background: true });
+  const p2 = ensureTranslateJob(parent, doc, { force: false, background: false });
+  assert.strictEqual(p1, p2, "concurrent background + foreground calls must share the same job Promise");
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(aborted, 0, "non-forced concurrent call must not abort the running job");
+  assert.ok(!events.includes("translate-aborted"), "must not emit translate-aborted");
+  assert.equal(r1.done, 1);
+  assert.equal(r2.done, 1);
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

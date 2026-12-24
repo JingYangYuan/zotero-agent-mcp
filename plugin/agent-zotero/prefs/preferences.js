@@ -244,6 +244,9 @@
     let node = $(id);
     if (!node) return;
     let cur = P(key);
+    if (cur === undefined) {
+      cur = api()?.getPrefs?.()?.[key];
+    }
     node.checked = cur === undefined ? false : !!cur;
     node.addEventListener("command", () => {
       S(key, !!node.checked);

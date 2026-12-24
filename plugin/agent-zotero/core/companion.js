@@ -559,47 +559,48 @@
     return job;
   }
 
-  async function ensureTranslateJob(parent, doc, { force = false, background = false } = {}) {
-    if (!parent || !doc || !Array.isArray(doc.blocks)) return null;
+  function ensureTranslateJob(parent, doc, { force = false, background = false } = {}) {
+    if (!parent || !doc || !Array.isArray(doc.blocks)) return Promise.resolve(null);
     const itemKey = parent.key;
     if (!force && state.translateJobs.has(itemKey)) {
       return state.translateJobs.get(itemKey);
     }
     if (background && state.pausedTranslateKeys.has(itemKey)) {
-      return null;
+      return Promise.resolve(null);
     }
     if (force) {
       state.pausedTranslateKeys.delete(itemKey);
-      abortRun(`tr:${itemKey}`);
     } else if (state.pausedTranslateKeys.has(itemKey) && !background) {
       state.pausedTranslateKeys.delete(itemKey);
     }
 
-    const prefs = Prefs.getAll();
-    const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
-    if (shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
-      pushBgStatusToPanel(parent, "已就绪");
-      return { translations: {}, done: 0, total: 0, skippedChinese: true };
-    }
-    const existing = (await Cache.readJSON(itemKey, trFile, {})) || {};
-    const translatable = doc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
-    const missing = force
-      ? translatable.length
-      : translatable.filter((b) => !existing[b.id] || !String(existing[b.id]).trim()).length;
-
-    if (!force && missing === 0) {
-      return { translations: existing, done: translatable.length, total: translatable.length };
-    }
-
     const runKey = `tr:${itemKey}`;
-    abortRun(runKey);
+    if (force) {
+      abortRun(runKey);
+    }
     const ctrl = new global.AbortController();
     state.activeRuns.set(runKey, ctrl);
 
     const job = (async () => {
-      let cachedTranslations = Object.assign({}, existing);
-      let cachedGlossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
       try {
+        const prefs = Prefs.getAll();
+        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+        if (shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
+          pushBgStatusToPanel(parent, "已就绪");
+          return { translations: {}, done: 0, total: 0, skippedChinese: true };
+        }
+        const existing = (await Cache.readJSON(itemKey, trFile, {})) || {};
+        const translatable = doc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
+        const missing = force
+          ? translatable.length
+          : translatable.filter((b) => !existing[b.id] || !String(existing[b.id]).trim()).length;
+
+        if (!force && missing === 0) {
+          return { translations: existing, done: translatable.length, total: translatable.length };
+        }
+
+        let cachedTranslations = Object.assign({}, existing);
+        let cachedGlossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
         if (prefs.translateGlossaryFirst && (!cachedGlossary || !cachedGlossary.length)) {
           emitToTab(itemKey, "status", { text: "正在提取专业术语表以确保全篇译法统一…" });
           pushBgStatusToPanel(parent, "后台提取术语表…");
@@ -667,13 +668,17 @@
         return res;
       } catch (e) {
         if (e && e.name === "AbortError") {
-          emitToTab(itemKey, "translate-aborted", {});
-          pushBgStatusToPanel(parent, "已暂停翻译");
+          if (state.translateJobs.get(itemKey) === job) {
+            emitToTab(itemKey, "translate-aborted", {});
+            pushBgStatusToPanel(parent, "已暂停翻译");
+          }
           if (background) return null;
           throw e;
         }
-        emitToTab(itemKey, "translate-error", { message: e && e.message ? e.message : String(e) });
-        pushBgStatusToPanel(parent, "后台翻译失败");
+        if (state.translateJobs.get(itemKey) === job) {
+          emitToTab(itemKey, "translate-error", { message: e && e.message ? e.message : String(e) });
+          pushBgStatusToPanel(parent, "后台翻译失败");
+        }
         try { global.Zotero.logError(e); } catch (_) {}
         if (background) return null;
         throw e;
