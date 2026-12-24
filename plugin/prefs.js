@@ -299,10 +299,19 @@
     ml.addEventListener("command", () => {
       let v = ml.value;
       if (!STRINGS[v]) return;
+      let prevAzLang = "";
+      try {
+        prevAzLang = String(Zotero.Prefs.get("extensions.agent-zotero.uiLang", true) || "");
+      } catch (e) {}
       state.lang = v;
       S("uiLang", v);
       try {
         Zotero.Prefs.set("extensions.agent-zotero.uiLang", v, true);
+      } catch (e) {}
+      try {
+        if (typeof Zotero !== "undefined" && Zotero.AgentZotero && typeof Zotero.AgentZotero.syncUiLang === "function") {
+          Zotero.AgentZotero.syncUiLang(prevAzLang, v);
+        }
       } catch (e) {}
       applyI18n();
       refreshToggleLabels();

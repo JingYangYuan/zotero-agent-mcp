@@ -47,7 +47,9 @@
       qpPrompt: "快捷指令 Prompt", qpReset: "恢复此条默认",
       openDir: "打开目录", clearCache: "清理缓存", resetAll: "恢复默认",
       running: "运行中", stopped: "已停用", notReady: "未就绪",
+      cacheInfo: "已缓存文献：{count} 篇 · {dir}",
       targetLangSynced: "已切换目标语言为 {lang}（默认提示词已同步适配）",
+      uiLangSynced: "已切换界面语言（默认提示词已同步）",
     },
     "zh-TW": {
       service: "服務", enableService: "啟用服務", autosaveItem: "自動同步條目筆記",
@@ -68,7 +70,9 @@
       qpPrompt: "快捷指令 Prompt", qpReset: "恢復此條預設",
       openDir: "開啟目錄", clearCache: "清理快取", resetAll: "恢復預設",
       running: "執行中", stopped: "已停用", notReady: "未就緒",
+      cacheInfo: "已快取文獻：{count} 篇 · {dir}",
       targetLangSynced: "已切換目標語言為 {lang}（預設提示詞已同步適配）",
+      uiLangSynced: "已切換介面語言（預設提示詞已同步）",
     },
     en: {
       service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync item note",
@@ -89,7 +93,9 @@
       qpPrompt: "Quick Prompt", qpReset: "Reset prompt",
       openDir: "Open folder", clearCache: "Clear cache", resetAll: "Reset defaults",
       running: "Running", stopped: "Disabled", notReady: "Not ready",
+      cacheInfo: "Cached papers: {count} · {dir}",
       targetLangSynced: "Target language switched to {lang} (default prompts synced)",
+      uiLangSynced: "Language updated (default prompts synced)",
     },
     ja: {
       service: "サービス", enableService: "サービスを有効化", autosaveItem: "ノートを自動同期",
@@ -110,7 +116,9 @@
       qpPrompt: "クイックプロンプト", qpReset: "初期値に戻す",
       openDir: "フォルダを開く", clearCache: "キャッシュ削除", resetAll: "デフォルトに戻す",
       running: "実行中", stopped: "停止中", notReady: "未準備",
+      cacheInfo: "キャッシュ済み論文：{count} 件 · {dir}",
       targetLangSynced: "翻訳先言語を {lang} に切り替えました（デフォルトプロンプトを同期済み）",
+      uiLangSynced: "言語を切り替えました（デフォルトプロンプトを同期済み）",
     },
   };
 
@@ -178,6 +186,17 @@
     if (ab) ab.setAttribute("label", adv && !adv.hasAttribute("hidden") ? t("collapse") : t("expand"));
   }
 
+  function refreshPromptFields(langOverride) {
+    let h = api();
+    let curTarget = langOverride || String(P("targetLang") || "简体中文");
+    if ($("az-target-lang")) $("az-target-lang").value = curTarget;
+    let defs = h && typeof h.getDefaultPrompts === "function" ? h.getDefaultPrompts(curTarget) : null;
+    if ($("az-tr-sys")) $("az-tr-sys").value = String(P("translateSystemPrompt") || (defs && defs.translateSystemPrompt) || "");
+    if ($("az-ex-sys")) $("az-ex-sys").value = String(P("explainSystemPrompt") || (defs && defs.explainSystemPrompt) || "");
+    if ($("az-sum-prompt")) $("az-sum-prompt").value = String(P("summaryPrompt") || (defs && defs.summaryPrompt) || "");
+    renderQuickPromptEditor();
+  }
+
   function bindLang() {
     let ml = $("az-ui-lang");
     if (!ml) return;
@@ -186,15 +205,19 @@
       let v = ml.value;
       if (!STRINGS[v]) return;
       state.lang = v;
-      S("uiLang", v);
+      let h = api();
+      if (h && typeof h.setPref === "function") h.setPref("uiLang", v);
+      else S("uiLang", v);
       try {
         Zotero.Prefs.set("zotero-agent-mcp.uiLang", v);
       } catch (e) {}
       applyI18n();
       refreshToggleLabels();
+      refreshPromptFields();
       refreshStatus();
       renderCLIList();
       if ($("az-advanced") && !$("az-advanced").hasAttribute("hidden")) refreshAdvancedInfo();
+      toast(t("uiLangSynced"));
     });
   }
 
@@ -466,7 +489,7 @@
     if (!h || !elInfo) return;
     try {
       let stats = await h.getCacheStats();
-      elInfo.textContent = `已缓存文献：${stats.items} 篇 · ${stats.dir}`;
+      elInfo.textContent = t("cacheInfo", { count: stats.items, dir: stats.dir });
     } catch (e) {}
   }
 
@@ -622,7 +645,7 @@
       if (!mineruInput) return;
       let show = mineruInput.getAttribute("type") !== "text";
       mineruInput.setAttribute("type", show ? "text" : "password");
-      $("az-mineru-toggle").setAttribute("label", show ? "隐藏" : "显示");
+      $("az-mineru-toggle").setAttribute("label", show ? t("hide") : t("show"));
     });
     $("az-mineru-test")?.addEventListener("command", async () => {
       let btn = $("az-mineru-test");
@@ -697,11 +720,7 @@
           if (h && typeof h.setPref === "function") h.setPref("targetLang", next);
           else S("targetLang", next);
           // Immediately refresh prompt textareas to reflect language-adapted defaults
-          const defs = h && typeof h.getDefaultPrompts === "function" ? h.getDefaultPrompts(next) : null;
-          if ($("az-tr-sys")) $("az-tr-sys").value = String(P("translateSystemPrompt") || (defs && defs.translateSystemPrompt) || "");
-          if ($("az-ex-sys")) $("az-ex-sys").value = String(P("explainSystemPrompt") || (defs && defs.explainSystemPrompt) || "");
-          if ($("az-sum-prompt")) $("az-sum-prompt").value = String(P("summaryPrompt") || (defs && defs.summaryPrompt) || "");
-          renderQuickPromptEditor();
+          refreshPromptFields(next);
           toast(t("targetLangSynced", { lang: next }));
         };
         tlInput.addEventListener("change", applyTargetLang);
@@ -717,7 +736,7 @@
       if (!box) return;
       let show = box.hasAttribute("hidden");
       box.toggleAttribute("hidden", !show);
-      $("az-adv-toggle").setAttribute("label", show ? "收起" : "展开");
+      $("az-adv-toggle").setAttribute("label", show ? t("collapse") : t("expand"));
       if (show) refreshAdvancedInfo();
     });
 

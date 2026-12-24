@@ -62,10 +62,60 @@
     pausedTranslateKeys: new Set(), // itemKey paused explicitly by user
   };
 
-  const CITATION_CONTRACT = [
-    "【引用格式要求】",
-    "不要输出页码（不要写 [p.X] 或 p.X）。凡引用、概括或讨论当前论文正文具体内容处，直接在句末或分句末尾附上原文提供的段落编号标记（如 [b0003]，多段连写如 [b0003][b0012]），不要外加括号或解释；界面会自动渲染为可点击的上标编号 [1]、[2] 并跳转到本文「全文」对应段落。若引用同分类/全库其他文献，请在句末附上 [item:8位KEY]（取自 zotero-agent 返回的条目 key，例如 [item:ABCD1234]），点击可直接打开该文献 PDF。严禁编造不存在的编号或 key。",
-  ].join("\n");
+  const UI_DEFAULT_TARGET_LANGS = new Set(["简体中文", "繁体中文", "繁體中文", "English", "日本語"]);
+
+  function getEffectivePromptLang(langOverride) {
+    if (langOverride !== undefined && String(langOverride || "").trim()) {
+      const s = String(langOverride).trim();
+      return (typeof Constants.uiLangToTargetLang === "function" && Constants.uiLangToTargetLang(s)) || s;
+    }
+    const target = String(Prefs.get("targetLang") || "").trim();
+    if (target) return target;
+    const ui = String(Prefs.get("uiLang") || "").trim();
+    const mapped = typeof Constants.uiLangToTargetLang === "function" ? Constants.uiLangToTargetLang(ui) : "";
+    return mapped || "简体中文";
+  }
+
+  function getCitationContract(langOverride) {
+    const lang = getEffectivePromptLang(langOverride);
+    if (typeof Constants.buildCitationContractForLang === "function") {
+      return Constants.buildCitationContractForLang(lang);
+    }
+    return "";
+  }
+
+  function getPromptLabels(langOverride) {
+    const lang = getEffectivePromptLang(langOverride);
+    if (typeof Constants.buildPromptLabelsForLang === "function") {
+      return Constants.buildPromptLabelsForLang(lang);
+    }
+    return {
+      metaHeader: "【论文元信息】",
+      title: "标题",
+      authors: "作者",
+      year: "年份",
+      publication: "期刊/来源",
+      abstract: "摘要",
+      focusHeader: "【当前关注段落/选中内容",
+      fulltextHeader: "【论文正文全文（含段落编号锚点）】",
+      excerptHeader: "【论文正文节选（含段落编号锚点）】",
+      historyHeader: "【近期对话】",
+      userRole: "用户",
+      assistantRole: "助手",
+      currentQuestionHeader: "【当前问题】",
+      currentTaskHeader: "【当前任务】",
+      sourcePassage: "当前原文：",
+      translationPassage: "当前译文：",
+      selectedText: "选中片段：",
+      testPrompt: "请只回复：CLI 连接成功",
+      testSystemPrompt: "用一句简短中文回复。",
+    };
+  }
+
+  function getEffectiveExplainSystemPrompt(prefs) {
+    const raw = String((prefs && prefs.explainSystemPrompt) || Prefs.get("explainSystemPrompt") || "").trim();
+    return raw || getLangDefaultPrompts().explainSystemPrompt;
+  }
 
   function getBackendMap(prefKey) {
     try {
@@ -154,40 +204,65 @@
     return { label: fallbackLabel || id, prompt: "" };
   }
 
-  function handleTargetLangChange(prevLang, nextLang) {
+  function syncPromptsForLang(nextLang, prevLangs = [], { includeTranslate = true } = {}) {
     const next = String(nextLang || "简体中文").trim() || "简体中文";
-    const prev = String(prevLang || "简体中文").trim() || "简体中文";
     const nextPack = getLangDefaultPrompts(next);
     const isDefaultFn =
       typeof Constants.isBuiltinDefaultPrompt === "function" ? Constants.isBuiltinDefaultPrompt : () => false;
+    const isLabelFn =
+      typeof Constants.isBuiltinQuickLabel === "function" ? Constants.isBuiltinQuickLabel : () => false;
+    const extraLangs = (prevLangs || []).filter(Boolean).concat([next]);
+    let changed = false;
 
-    for (const key of ["translateSystemPrompt", "explainSystemPrompt", "summaryPrompt"]) {
+    const keys = includeTranslate
+      ? ["translateSystemPrompt", "explainSystemPrompt", "summaryPrompt"]
+      : ["explainSystemPrompt", "summaryPrompt"];
+    for (const key of keys) {
       const cur = Prefs.get(key);
-      if (isDefaultFn(key, cur, [prev, next])) {
+      if (isDefaultFn(key, cur, extraLangs) && cur !== nextPack[key]) {
         Prefs.set(key, nextPack[key]);
+        changed = true;
       }
     }
 
     const rawQp = Prefs.get("quickPromptsJson");
-    if (rawQp) {
+    if (!rawQp) {
+      Prefs.set("quickPromptsJson", JSON.stringify(nextPack.quickPrompts || []));
+      changed = true;
+    } else {
       try {
         const parsed = JSON.parse(String(rawQp));
         if (Array.isArray(parsed) && parsed.length) {
-          let changed = false;
+          let qpChanged = false;
           const updated = parsed.map((it) => {
             if (!it || !it.id) return it;
             const match = (nextPack.quickPrompts || []).find((q) => q.id === it.id);
             if (!match) return it;
-            if (isDefaultFn("quickPrompt", it.prompt, [prev, next], it.id)) {
-              if (it.prompt !== match.prompt) changed = true;
-              return Object.assign({}, it, { prompt: match.prompt });
+            let nextItem = it;
+            if (isDefaultFn("quickPrompt", it.prompt, extraLangs, it.id) && it.prompt !== match.prompt) {
+              nextItem = Object.assign({}, nextItem, { prompt: match.prompt });
+              qpChanged = true;
             }
-            return it;
+            if (isLabelFn(it.id, it.label) && it.label !== match.label) {
+              nextItem = Object.assign({}, nextItem, { label: match.label });
+              qpChanged = true;
+            }
+            return nextItem;
           });
-          if (changed) Prefs.set("quickPromptsJson", JSON.stringify(updated));
+          if (qpChanged) {
+            Prefs.set("quickPromptsJson", JSON.stringify(updated));
+            changed = true;
+          }
         }
       } catch (e) {}
     }
+    return changed;
+  }
+
+  function handleTargetLangChange(prevLang, nextLang) {
+    const next = String(nextLang || "简体中文").trim() || "简体中文";
+    const prev = String(prevLang || "简体中文").trim() || "简体中文";
+    syncPromptsForLang(next, [prev], { includeTranslate: true });
 
     const qps = getEffectiveQuickPrompts();
     pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps });
@@ -198,6 +273,73 @@
       } else {
         emitToTab(k, "prompts-updated", { quickPrompts: qps });
       }
+    }
+  }
+
+  function handleUiLangChange(prevUiLang, nextUiLang) {
+    const nextMapped =
+      typeof Constants.uiLangToTargetLang === "function" ? Constants.uiLangToTargetLang(nextUiLang) : "";
+    if (!nextMapped) return;
+    const prevMapped =
+      typeof Constants.uiLangToTargetLang === "function" ? Constants.uiLangToTargetLang(prevUiLang) : "";
+    const curTarget = String(Prefs.get("targetLang") || "简体中文").trim();
+    if (!curTarget || UI_DEFAULT_TARGET_LANGS.has(curTarget)) {
+      if (curTarget !== nextMapped) Prefs.set("targetLang", nextMapped);
+      handleTargetLangChange(curTarget || prevMapped || "简体中文", nextMapped);
+      return;
+    }
+    syncPromptsForLang(nextMapped, [prevMapped, curTarget], { includeTranslate: false });
+    const qps = getEffectiveQuickPrompts();
+    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps });
+    for (const k of state.openTabs.keys()) {
+      emitToTab(k, "prompts-updated", { quickPrompts: qps });
+    }
+  }
+
+  function reconcilePromptsWithLanguage() {
+    let savedUiLang = String(Prefs.get("uiLang") || "").trim();
+    if (!savedUiLang) {
+      try {
+        savedUiLang = String(global.Zotero.Prefs.get("zotero-agent-mcp.uiLang") || "").trim();
+      } catch (e) {}
+    }
+    const curTarget = String(Prefs.get("targetLang") || "简体中文").trim() || "简体中文";
+    const uiTarget =
+      typeof Constants.uiLangToTargetLang === "function" ? Constants.uiLangToTargetLang(savedUiLang) : "";
+    const isDefaultFn =
+      typeof Constants.isBuiltinDefaultPrompt === "function" ? Constants.isBuiltinDefaultPrompt : () => false;
+
+    if (uiTarget && uiTarget !== "简体中文" && curTarget === "简体中文") {
+      const curEx = String(Prefs.get("explainSystemPrompt") || "").trim();
+      if (isDefaultFn("explainSystemPrompt", curEx, ["简体中文"]) && /[\u3400-\u9fff]/.test(curEx)) {
+        Prefs.set("targetLang", uiTarget);
+        syncPromptsForLang(uiTarget, ["简体中文"], { includeTranslate: true });
+        return;
+      }
+    }
+    if (curTarget !== "简体中文") {
+      syncPromptsForLang(curTarget, ["简体中文"], { includeTranslate: true });
+      return;
+    }
+    // Same-language upgrade for unmodified built-in zh-CN prompts lacking the anti-pronoun citation rule
+    const curEx = String(Prefs.get("explainSystemPrompt") || "").trim();
+    if (
+      curEx &&
+      !curEx.includes("严禁把 [bXXXX]") &&
+      (curEx.startsWith("你是耐心的学术伴读助手，擅长用清晰、准确、结构化的中文讲解") ||
+        (curEx.startsWith("你是遵循中文社会科学顶刊审读与写作标准的学术伴读助手") &&
+          curEx.endsWith("不强套回归/变量话术。")))
+    ) {
+      Prefs.set("explainSystemPrompt", Constants.DEFAULT_PREFS.explainSystemPrompt);
+    }
+    const curSum = String(Prefs.get("summaryPrompt") || "").trim();
+    if (
+      curSum &&
+      !curSum.includes("严禁将 [bXXXX]") &&
+      curSum.startsWith("请基于所附论文元信息与正文（不要输出页码；凡引用具体段落，直接在句末附原文段落编号如 [b0003]") &&
+      curSum.endsWith("提出对比问题）。")
+    ) {
+      Prefs.set("summaryPrompt", Constants.SUMMARY_PROMPT);
     }
   }
 
@@ -779,38 +921,42 @@
     }
   }
 
-  function getItemMetaSummary(item) {
+  function getItemMetaSummary(item, lang) {
     if (!item) return "";
+    const labels = getPromptLabels(lang);
     const parts = [];
     try {
       const title = getItemTitle(item);
-      parts.push(`标题：${title}`);
+      parts.push(`${labels.title}: ${title}`);
       const creators = item.getCreators ? item.getCreators() : [];
       if (creators.length) {
         const names = creators
           .slice(0, 6)
           .map((c) => [c.lastName, c.firstName].filter(Boolean).join(", ") || c.name || "")
           .filter(Boolean);
-        if (names.length) parts.push(`作者：${names.join("; ")}`);
+        if (names.length) parts.push(`${labels.authors}: ${names.join("; ")}`);
       }
       const date = item.getField ? item.getField("date") : "";
-      if (date) parts.push(`年份：${date}`);
+      if (date) parts.push(`${labels.year}: ${date}`);
       const pub = item.getField ? item.getField("publicationTitle") : "";
-      if (pub) parts.push(`期刊/来源：${pub}`);
+      if (pub) parts.push(`${labels.publication}: ${pub}`);
       const abs = item.getField ? item.getField("abstractNote") : "";
-      if (abs) parts.push(`摘要：${abs.slice(0, 1200)}`);
+      if (abs) parts.push(`${labels.abstract}: ${abs.slice(0, 1200)}`);
     } catch (e) {}
     return parts.join("\n");
   }
 
   function buildPaperContext(item, doc, prefs, focusText = "", focusPage = null, focusBlockId = "") {
+    const lang = getEffectivePromptLang(prefs && prefs.targetLang);
+    const labels = getPromptLabels(lang);
     const sections = [];
-    const meta = getItemMetaSummary(item);
-    if (meta) sections.push(`【论文元信息】\n${meta}`);
+    const meta = getItemMetaSummary(item, lang);
+    if (meta) sections.push(`${labels.metaHeader}\n${meta}`);
 
     if (focusText) {
       const loc = focusBlockId ? ` [${focusBlockId}]` : "";
-      sections.push(`【当前关注段落/选中内容${loc}】\n${focusText.trim()}`);
+      const closeBracket = labels.focusHeader.startsWith("[") ? "]" : "】";
+      sections.push(`${labels.focusHeader}${loc}${closeBracket}\n${focusText.trim()}`);
     }
 
     if (prefs.includeFulltextContext !== false && doc && Array.isArray(doc.blocks) && doc.blocks.length) {
@@ -825,7 +971,7 @@
         buf += line;
       }
       if (buf.trim()) {
-        sections.push(`【论文正文${unlimited ? "全文" : "节选"}（含段落编号锚点）】\n${buf.trim()}`);
+        sections.push(`${unlimited ? labels.fulltextHeader : labels.excerptHeader}\n${buf.trim()}`);
       }
     }
     return sections.join("\n\n");
@@ -933,24 +1079,103 @@
     }
   }
 
-  function buildMcpLibraryDirective(parentItem, scope = "collection") {
+  function buildMcpLibraryDirective(parentItem, scope = "collection", langOverride) {
     const title = getItemTitle(parentItem);
     const libID = parentItem.libraryID ?? 1;
     const itemKey = parentItem.key || "";
+    const lang = getEffectivePromptLang(langOverride);
+    const langKey =
+      typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(lang) : "zh";
+    const isTrad =
+      langKey === "zh" &&
+      typeof Constants.isTargetTraditionalChinese === "function" &&
+      Constants.isTargetTraditionalChinese(lang);
 
+    const colLines = [];
     if (scope === "collection") {
       const colIDs = parentItem.getCollections ? parentItem.getCollections() : [];
-      const colLines = [];
       for (const cid of colIDs) {
         const col = global.Zotero.Collections?.get ? global.Zotero.Collections.get(cid) : null;
         if (!col) continue;
         let count = "";
         try {
           const ch = col.getChildItems ? col.getChildItems() : [];
-          count = `，约 ${ch.filter((it) => it && it.isRegularItem && it.isRegularItem()).length} 篇`;
+          const n = ch.filter((it) => it && it.isRegularItem && it.isRegularItem()).length;
+          count = langKey === "zh" ? `，约 ${n} 篇` : langKey === "ja" ? `（約 ${n} 件）` : `, ~${n} items`;
         } catch (e) {}
         colLines.push(`- "${col.name || ""}" (collection: "${col.key || cid}"${count})`);
       }
+    }
+
+    if (langKey === "ja") {
+      const header = scope === "collection"
+        ? "【横断検索範囲：このコレクション（zotero-agent MCP 読み取り専用）】"
+        : "【横断検索範囲：ライブラリ全体（zotero-agent MCP 読み取り専用）】";
+      return [
+        header,
+        `現在の論文：「${title}」（itemKey: ${itemKey}, libraryID: ${libID}）`,
+        scope === "collection"
+          ? (colLines.length ? `所属コレクション：\n${colLines.join("\n")}` : "所属コレクション：未分類（zotero_collections で確認可能）。")
+          : "",
+        "他の文献の内容は既知と仮定せず、必要に応じて zotero-agent MCP の読み取り専用ツールを呼び出してください：",
+        scope === "collection"
+          ? "1. 検索：zotero_search（scope=\"collection\", collection=\"<key>\", compact=true）"
+          : "1. 検索：zotero_search（scope=\"search\", query=\"<キーワード>\", compact=true；必要に応じて zotero_collections）",
+        "2. 詳細：zotero_get_item（key と include=[\"children\",\"annotations\"]）",
+        "3. 全文：最も関連性の高い 2〜5 本のみ zotero_get_fulltext（max_chars=12000 程度）",
+        "4. 引用書式：現在の論文は [bXXXX]、他文献は [item:8桁KEY] を文末に付記してください。著者名や文献名を明記してから付記し、[bXXXX] / [item:KEY] を主語・目的語・代名詞に使わないでください。",
+        "書き込み・変更・削除ツールは呼び出さないでください。",
+      ].filter(Boolean).join("\n");
+    }
+
+    if (langKey !== "zh") {
+      const scopeLabel = scope === "collection" ? "Current Collection" : "Entire Library";
+      return [
+        `[Cross-Paper Scope: ${scopeLabel} (read-only zotero-agent MCP)]`,
+        `Current paper: "${title}" (itemKey: ${itemKey}, libraryID: ${libID})`,
+        scope === "collection"
+          ? (colLines.length ? `Collections:\n${colLines.join("\n")}` : "Collections: not assigned yet; check with zotero_collections if needed.")
+          : "",
+        "Do not assume you have seen other papers; query on demand with read-only zotero-agent MCP tools:",
+        scope === "collection"
+          ? "1. Search: zotero_search (scope=\"collection\", collection=\"<key>\", compact=true)"
+          : "1. Search: zotero_search (scope=\"search\", query=\"<keywords>\", compact=true; optionally zotero_collections)",
+        "2. Details: zotero_get_item (key, include=[\"children\",\"annotations\"])",
+        "3. Full text: zotero_get_fulltext for only the 2–5 most relevant papers (e.g. max_chars=12000)",
+        "4. Citations: attach [bXXXX] for passages in the current paper and [item:8-char-KEY] for other papers strictly at sentence end. Always write the author/year or paper title first—NEVER use [bXXXX] or [item:KEY] as a subject, object, or pronoun.",
+        `Synthesize by shared claims, disagreements, tensions, and complementarity (exclude the current paper). Never invoke write/modify/delete tools.${langKey !== "en" ? ` Respond strictly in ${lang}.` : ""}`,
+      ].filter(Boolean).join("\n");
+    }
+
+    if (isTrad) {
+      if (scope === "collection") {
+        return [
+          "【跨文獻檢索範圍：本分類（透過 zotero-agent MCP 唯讀按需回呼）】",
+          `當前論文：《${title}》（itemKey: ${itemKey}，libraryID: ${libID}）`,
+          colLines.length
+            ? `所屬分類：\n${colLines.join("\n")}`
+            : "所屬分類：當前條目暫未歸入具體分類，可先用 zotero_collections 確認。",
+          "請直接呼叫 zotero-agent MCP 唯讀工具按需查詢：",
+          "1. 列表/檢索：zotero_search（優先傳 scope=\"collection\", collection=\"<分類key>\", compact=true）",
+          "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
+          "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
+          "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
+          "禁止呼叫任何寫入、修改或刪除工具。",
+        ].join("\n");
+      }
+      return [
+        "【跨文獻檢索範圍：全庫（透過 zotero-agent MCP 唯讀按需回呼）】",
+        `當前論文：《${title}》（itemKey: ${itemKey}，libraryID: ${libID}）`,
+        "請直接呼叫 zotero-agent MCP 唯讀工具按需查詢：",
+        "1. 檢索：zotero_search（傳 scope=\"search\", query=\"<關鍵詞>\", compact=true；可輔以 zotero_collections）",
+        "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
+        "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
+        "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
+        "禁止呼叫任何寫入、修改或刪除工具。",
+      ].join("\n");
+    }
+
+    if (scope === "collection") {
       return [
         "【跨文献检索范围：本分类（通过 zotero-agent MCP 只读按需回调）】",
         `当前论文：《${title}》（itemKey: ${itemKey}，libraryID: ${libID}）`,
@@ -961,7 +1186,7 @@
         "1. 列表/检索：zotero_search（优先传 scope=\"collection\", collection=\"<分类key>\", compact=true；也可按关键词 query 检索）；",
         "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
         "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
-        "4. 引用方式：引用当前论文段落附 [bXXXX]（跳转本文「全文」）；引用其他文献在句末直接附 [item:8位KEY]（例如 [item:ABCD1234]，点击直接打开该文献 PDF）。",
+        "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
         "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
       ].join("\n");
     }
@@ -973,19 +1198,19 @@
       "1. 检索：zotero_search（传 scope=\"search\", query=\"<关键词>\", compact=true；可辅以 zotero_collections 浏览分类树）；",
       "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
       "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
-      "4. 引用方式：引用当前论文段落附 [bXXXX]（跳转本文「全文」）；引用其他文献在句末直接附 [item:8位KEY]（例如 [item:ABCD1234]，点击直接打开该文献 PDF）。",
+      "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
       "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
     ].join("\n");
   }
 
-  async function buildLibraryContext(parentItem, question = "", scope = "item") {
+  async function buildLibraryContext(parentItem, question = "", scope = "item", langOverride) {
     if (!parentItem || (scope !== "collection" && scope !== "library")) return "";
     if (!global.Zotero?.Items) return "";
 
     // Primary path: lightweight zotero-agent MCP callback directive (never blows up prompt length!)
     const zamStatus = getZoteroAgentStatus();
     if (zamStatus.installed && zamStatus.enabled) {
-      return buildMcpLibraryDirective(parentItem, scope);
+      return buildMcpLibraryDirective(parentItem, scope, langOverride);
     }
 
     // Fallback when Zotero-Agent MCP is not installed/enabled: strictly bounded metadata-only index
@@ -1666,6 +1891,8 @@
       }
       const citeIndex = parsedDoc ? cacheDocAndIndex(itemKey, parsedDoc) : initialCiteIndex;
 
+      const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
+      const promptLabels = getPromptLabels(promptLang);
       let context = buildPaperContext(parent, parsedDoc, prefs, quote, page, blockId);
       const libScope = prefs.libraryScope || "item";
       let enableMcp = false;
@@ -1673,16 +1900,16 @@
       if (libScope === "collection" || libScope === "library") {
         mcpConfigPath = await ensureReadonlyMcpConfig();
         enableMcp = Boolean(mcpConfigPath);
-        const libCtx = await buildLibraryContext(parent, question, libScope);
+        const libCtx = await buildLibraryContext(parent, question, libScope, promptLang);
         if (libCtx) context += `\n\n${libCtx}`;
       }
       const historyLines = messages
         .slice(0, -2)
         .slice(-6)
         .filter((m) => m.text && !m.error)
-        .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.text.slice(0, 800)}`);
-      const historyText = historyLines.length ? `【近期对话】\n${historyLines.join("\n")}\n\n` : "";
-      const fullPrompt = `${context}\n\n${historyText}${CITATION_CONTRACT}\n\n【当前问题】\n${question}`;
+        .map((m) => `${m.role === "user" ? promptLabels.userRole : promptLabels.assistantRole}: ${m.text.slice(0, 800)}`);
+      const historyText = historyLines.length ? `${promptLabels.historyHeader}\n${historyLines.join("\n")}\n\n` : "";
+      const fullPrompt = `${context}\n\n${historyText}${getCitationContract(promptLang)}\n\n${promptLabels.currentQuestionHeader}\n${question}`;
 
       let lastPushTs = 0;
       let pushTimer = null;
@@ -1724,7 +1951,7 @@
 
       const res = await Runner.run({
         prompt: fullPrompt,
-        systemPrompt: prefs.explainSystemPrompt,
+        systemPrompt: getEffectiveExplainSystemPrompt(prefs),
         prefs,
         modelOverride: activeModel,
         thinkingOverride: activeThinking,
@@ -3513,9 +3740,10 @@
         const prefs = Prefs.getAll();
         const docParsed = attachment ? await PdfParser.parseAttachment(attachment, parent.key, prefs) : null;
         const ctx = buildPaperContext(parent, docParsed, prefs);
+        const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
         const res = await Runner.run({
-          prompt: `${ctx}\n\n${getEffectiveSummaryPrompt()}`,
-          systemPrompt: prefs.explainSystemPrompt,
+          prompt: `${ctx}\n\n${getCitationContract(promptLang)}\n\n${getEffectiveSummaryPrompt()}`,
+          systemPrompt: getEffectiveExplainSystemPrompt(prefs),
           prefs,
         });
         await Exporter.saveChildNote(parent, `全文导读：${getItemTitle(parent)}`, res.text);
@@ -3888,10 +4116,12 @@
           if (block) {
             focusParts.push(`原文段落：\n${block.text}`);
             if (cachedTranslations[block.id]) {
-              focusParts.push(`当前译文：\n${cachedTranslations[block.id]}`);
+              focusParts.push(`${getPromptLabels(prefs && prefs.targetLang).translationPassage}\n${cachedTranslations[block.id]}`);
             }
           }
-          if (selection) focusParts.push(`选中片段：\n${selection}`);
+          const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
+          const promptLabels = getPromptLabels(promptLang);
+          if (selection) focusParts.push(`${promptLabels.selectedText}\n${selection}`);
           const focusText = focusParts.join("\n\n");
 
           const ctx = buildPaperContext(
@@ -3904,8 +4134,8 @@
           );
           const q = mode === "summary" ? getEffectiveSummaryPrompt() : question;
           const res = await Runner.run({
-            prompt: `${ctx}\n\n${CITATION_CONTRACT}\n\n【当前任务】\n${q}`,
-            systemPrompt: prefs.explainSystemPrompt,
+            prompt: `${ctx}\n\n${getCitationContract(promptLang)}\n\n${promptLabels.currentTaskHeader}\n${q}`,
+            systemPrompt: getEffectiveExplainSystemPrompt(prefs),
             prefs,
             signal: ctrl.signal,
             onDelta: (_delta, full) => emit("cli-delta", { full }),
@@ -4032,9 +4262,12 @@
 
       setPref(key, value) {
         const prevLang = key === "targetLang" ? Prefs.get("targetLang") : null;
+        const prevUiLang = key === "uiLang" ? Prefs.get("uiLang") : null;
         Prefs.set(key, value);
         if (key === "targetLang" && String(prevLang || "").trim() !== String(value || "").trim()) {
           handleTargetLangChange(prevLang, value);
+        } else if (key === "uiLang" && String(prevUiLang || "").trim() !== String(value || "").trim()) {
+          handleUiLangChange(prevUiLang, value);
         }
         if (key === "cliBackend") {
           for (const k of state.openTabs.keys()) {
@@ -4145,6 +4378,7 @@
 
     try {
       Prefs.ensureDefaults();
+      reconcilePromptsWithLanguage();
       if (global.AgentZoteroMinerU && typeof global.AgentZoteroMinerU.restoreToken === "function") {
         await global.AgentZoteroMinerU.restoreToken(Prefs);
       }
@@ -4328,15 +4562,19 @@
     getPrefs: () => Prefs.getAll(),
     setPref: (k, v) => {
       const prevLang = k === "targetLang" ? Prefs.get("targetLang") : null;
+      const prevUiLang = k === "uiLang" ? Prefs.get("uiLang") : null;
       Prefs.set(k, v);
       if (k === "targetLang" && String(prevLang || "").trim() !== String(v || "").trim()) {
         handleTargetLangChange(prevLang, v);
+      } else if (k === "uiLang" && String(prevUiLang || "").trim() !== String(v || "").trim()) {
+        handleUiLangChange(prevUiLang, v);
       }
     },
+    syncUiLang: (prevLang, nextLang) => handleUiLangChange(prevLang, nextLang),
     setEnabled: (flag) => setServiceEnabled(flag),
     isEnabled: () => isServiceEnabled(),
     getZoteroAgentStatus: () => getZoteroAgentStatus(),
-    buildLibraryContext: (parent, question, scope) => buildLibraryContext(parent, question, scope),
+    buildLibraryContext: (parent, question, scope, lang) => buildLibraryContext(parent, question, scope, lang),
     resetPrefs: () => Prefs.resetAll(),
     getDefaultPrompts: (langOverride) => getLangDefaultPrompts(langOverride),
     notifyPromptsChanged: () => {
@@ -4349,13 +4587,15 @@
       }
     },
     detectCLIs: () => Runner.detectCLIs(Prefs.getAll()),
-    testCLI: (prompt, backendOverride) =>
-      Runner.run({
-        prompt: prompt || "请只回复：CLI 连接成功",
-        systemPrompt: "用一句简短中文回复。",
+    testCLI: (prompt, backendOverride) => {
+      const labels = getPromptLabels();
+      return Runner.run({
+        prompt: prompt || labels.testPrompt,
+        systemPrompt: labels.testSystemPrompt,
         prefs: Prefs.getAll(),
         backendOverride,
-      }),
+      });
+    },
     getCacheStats: () => Cache.getStats(),
     clearCache: () => Cache.clearAll(),
     openCacheDir: async () => {

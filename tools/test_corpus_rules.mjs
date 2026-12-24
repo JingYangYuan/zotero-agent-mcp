@@ -472,6 +472,39 @@ test("Target-language prompt adaptation, language-scoped cache, and uiLang align
   assert.ok(azXhtml.includes('id="az-ui-lang"') && azXhtml.includes('id="az-target-lang-list"'), "Agent-Zotero prefs must include az-ui-lang & az-target-lang-list");
   assert.ok(azPrefsJs.includes('Zotero.Prefs.set("zotero-agent-mcp.uiLang", v)'), "Agent-Zotero prefs must sync uiLang to Zotero-Agent");
   assert.ok(zamPrefsJs.includes('Zotero.Prefs.set("extensions.agent-zotero.uiLang", v, true)'), "Zotero-Agent prefs must sync uiLang to Agent-Zotero");
+  assert.ok(zamPrefsJs.includes("Zotero.AgentZotero.syncUiLang(prevAzLang, v)"), "Zotero-Agent prefs must trigger Agent-Zotero prompt sync");
+  assert.ok(azPrefsJs.includes('refreshPromptFields()') && !azPrefsJs.includes('elInfo.textContent = `已缓存文献：'), "Agent-Zotero prefs must refresh prompt fields on uiLang switch and localize cache info");
+
+  // 6. Localized quick-prompt labels, citation contracts & anti-pronoun sentence-completeness rules
+  const pZhTw = Constants.buildDefaultPromptsForLang("繁體中文");
+  assert.equal(pZh.quickPrompts[0].label, "解释");
+  assert.equal(pZhTw.quickPrompts[0].label, "解釋");
+  assert.equal(pEn.quickPrompts[0].label, "Explain");
+  assert.equal(pJa.quickPrompts[0].label, "解説");
+  assert.equal(Constants.buildDefaultPromptsForLang("Français").quickPrompts[0].label, "Explain");
+  assert.ok(/[\u3400-\u9fff]/.test(pZhTw.explainSystemPrompt) && pZhTw.explainSystemPrompt.includes("嚴禁把 [bXXXX]"));
+  assert.ok(pJa.explainSystemPrompt.includes("日本語") && pJa.explainSystemPrompt.includes("絶対に用いないでください"));
+  assert.ok(Constants.DEFAULT_PREFS.explainSystemPrompt.includes("严禁把 [bXXXX]"));
+  assert.ok(pEn.explainSystemPrompt.includes("NEVER use [bXXXX] or [item:KEY]"));
+
+  const ccZh = Constants.buildCitationContractForLang("简体中文");
+  const ccZhTw = Constants.buildCitationContractForLang("繁體中文");
+  const ccEn = Constants.buildCitationContractForLang("English");
+  const ccJa = Constants.buildCitationContractForLang("日本語");
+  assert.ok(ccZh.includes("[b0003]") && ccZh.includes("严禁把 [bXXXX]"));
+  assert.ok(ccZhTw.includes("[b0003]") && ccZhTw.includes("嚴禁把 [bXXXX]"));
+  assert.ok(ccEn.includes("[b0003]") && ccEn.includes("[item:ABCD1234]") && ccEn.includes("NEVER use [bXXXX] or [item:KEY]") && !/[\u3400-\u9fff]/.test(ccEn));
+  assert.ok(ccJa.includes("[b0003]") && ccJa.includes("[item:ABCD1234]") && ccJa.includes("絶対に用いないでください"));
+
+  // 7. Static check that companion.js wires getCitationContract, reconcilePromptsWithLanguage & syncUiLang
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(
+    companionJs.includes("reconcilePromptsWithLanguage();") &&
+      companionJs.includes("getCitationContract(promptLang)") &&
+      companionJs.includes("syncUiLang: (prevLang, nextLang) => handleUiLangChange(prevLang, nextLang)") &&
+      companionJs.includes("严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词"),
+    "companion.js must reconcile prompts on startup, use localized citation contracts, and enforce anti-pronoun rule",
+  );
 });
 
 test("Settings i18n isolation, concise labels, custom example, and PDF note attachment wiring", () => {
