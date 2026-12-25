@@ -2654,4 +2654,20 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
   );
 });
 
+await test("agent.js embeds official SVG icons for Grok, Hermes, and Oh My Pi (omp)", () => {
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(
+    agentJs.includes("M9.27 15.29l7.978-5.897") && agentJs.includes("grok: {"),
+    "agent.js must include official LobeHub Grok SVG mark",
+  );
+  assert.ok(
+    agentJs.includes("M5.938 12.835c.127-.039") && agentJs.includes("hermes: {"),
+    "agent.js must include official LobeHub NousResearch/Hermes SVG mark",
+  );
+  assert.ok(
+    agentJs.includes("az-omp-__ID__") && agentJs.includes("M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z"),
+    "agent.js must include official Oh My Pi (omp) gradient SVG logo",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
