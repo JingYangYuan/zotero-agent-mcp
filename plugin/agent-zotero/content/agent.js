@@ -464,7 +464,7 @@
     const prevCount = contextChanged ? 0 : state.lastRenderedMsgCount;
     const hasMsgs = Array.isArray(state.messages) && state.messages.length > 0;
     if (center) center.hidden = hasMsgs;
-    if (chips) chips.hidden = !hasMsgs;
+    if (chips) chips.hidden = !hasMsgs || state.isVirtualScope;
     box.textContent = "";
     if (!hasMsgs) {
       state.lastRenderedMsgCount = 0;
@@ -973,15 +973,7 @@
     if (!box) return;
     box.textContent = "";
     if (state.isVirtualScope) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "az-chip";
-      b.textContent = state.literatureReviewLabel || "文献综述";
-      b.addEventListener("click", () => {
-        state.forceScrollBottomOnce = true;
-        state.bridge?.literatureReview?.();
-      });
-      box.appendChild(b);
+      box.hidden = true;
       return;
     }
     for (const qp of (state.quickPrompts || []).slice(0, 4)) {
@@ -1044,6 +1036,8 @@
       syncScopeSelectForVirtualScope();
       renderChips();
       renderCenterPresets();
+      const chips = $("az-chips");
+      if (chips) chips.hidden = !state.messages.length || state.isVirtualScope;
     }
     if (payload.batchParsePrompt !== undefined) {
       renderBatchParsePrompt(payload.batchParsePrompt);

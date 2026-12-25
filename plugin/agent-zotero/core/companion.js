@@ -5217,7 +5217,7 @@
     if (!createXul) return;
     const mi = createXul("menuitem");
     mi.id = COL_MENU_ID;
-    mi.setAttribute("label", "Agent-Zotero：伴读本分类");
+    mi.setAttribute("label", "在Agent中打开本分类");
     mi.setAttribute("class", "menuitem-iconic");
     mi.setAttribute("image", getURI("icons", "icon-16.svg"));
     mi.addEventListener("command", () => {

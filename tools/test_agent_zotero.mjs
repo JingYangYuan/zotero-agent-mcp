@@ -2197,7 +2197,12 @@ await test("Batch parse prompt (no auto-translate), open-reader-only scope, 4-ch
   }
   assert.ok(agentCss.includes(".az-batch-bar") && agentCss.includes(".az-bp-actions"));
   assert.ok(
+    companionJs.includes('mi.setAttribute("label", "在Agent中打开本分类")'),
+    "collection context menu label should be 在Agent中打开本分类",
+  );
+  assert.ok(
     agentJs.includes("if (state.isVirtualScope)") &&
+      agentJs.includes("if (chips) chips.hidden = !hasMsgs || state.isVirtualScope;") &&
       agentJs.includes("state.bridge?.literatureReview?.()") &&
       agentJs.includes("function renderBatchParsePrompt(") &&
       agentJs.includes("function renderBatchParseBar(") &&
