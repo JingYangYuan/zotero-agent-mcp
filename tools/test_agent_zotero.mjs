@@ -2225,4 +2225,35 @@ await test("Companion chat preserves per-tab scroll position across tab switches
   );
 });
 
+await test("Reader & companion follow Zotero/OS theme live in two modes (light / black) with no stale override", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+
+  assert.ok(
+    companionJs.includes("function isZoteroDarkMode(") &&
+      companionJs.includes('extensions.zotero.colorScheme') &&
+      companionJs.includes('function resolveReadingTheme(win) {\n    return isZoteroDarkMode(win) ? "black" : "light";\n  }') &&
+      companionJs.includes("function broadcastThemeChange(") &&
+      companionJs.includes('emitToTab(k, "theme-changed", { theme })') &&
+      companionJs.includes('registerObserver(prefName, () => broadcastThemeChange())') &&
+      companionJs.includes('win.matchMedia("(prefers-color-scheme: dark)")'),
+    "companion.js must detect and live-broadcast light/black theme changes",
+  );
+  assert.ok(!readerHtml.includes('data-theme="light"') && !readerHtml.includes("data-theme-pick="), "reader.html should not hardcode light theme or render 4-swatch theme picker");
+  assert.ok(!agentHtml.includes('data-theme="light"'), "agent.html should not hardcode light theme");
+  assert.ok(readerCss.includes("@media (prefers-color-scheme: dark)") && agentCss.includes("@media (prefers-color-scheme: dark)"), "CSS must match dark mode on first paint");
+  assert.ok(
+    readerJs.includes('if (type === "theme-changed")') &&
+      !readerJs.includes('setPref("readerTheme"') &&
+      readerJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";') &&
+      agentJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";'),
+    "reader.js and agent.js must stay strictly light/black and never persist stale readerTheme",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

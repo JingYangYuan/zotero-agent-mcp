@@ -62,6 +62,7 @@
     pausedTranslateKeys: new Set(), // itemKey paused explicitly by user
     batchParseJob: null,
     pendingBatchParsePrompt: null,
+    themePrefObservers: [],
   };
 
   const UI_DEFAULT_TARGET_LANGS = new Set(["简体中文", "繁体中文", "繁體中文", "English", "日本語"]);
@@ -1223,11 +1224,60 @@
     }
   }
 
-  function resolveReadingTheme() {
-    const saved = String(Prefs.get("readerTheme") || "").trim();
-    if (["light", "sepia", "dark", "black"].includes(saved)) return saved;
-    if (getZoteroDarkThemePref() === "black") return "black";
-    return "light";
+  function isZoteroDarkMode(win) {
+    try {
+      const cs = String(global.Zotero.Prefs.get("extensions.zotero.colorScheme", true) || "")
+        .trim()
+        .toLowerCase();
+      if (cs === "light") return false;
+      if (cs === "dark") return true;
+    } catch (e) {}
+    try {
+      const w =
+        win ||
+        state.activeAgentWin ||
+        (global.Zotero.getMainWindow && global.Zotero.getMainWindow());
+      if (w && typeof w.matchMedia === "function") {
+        return Boolean(w.matchMedia("(prefers-color-scheme: dark)").matches);
+      }
+      if (w && w.document && typeof w.getComputedStyle === "function") {
+        const probe = w.document.body || w.document.documentElement;
+        if (probe) {
+          const bg = w.getComputedStyle(probe).backgroundColor || "";
+          const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/);
+          if (m && (m[4] === undefined || Number(m[4]) > 0.2)) {
+            const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+            return lum < 128;
+          }
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function resolveReadingTheme(win) {
+    return isZoteroDarkMode(win) ? "black" : "light";
+  }
+
+  function broadcastThemeChange(win) {
+    try {
+      const theme = resolveReadingTheme(win);
+      const wins =
+        global.Zotero && typeof global.Zotero.getMainWindows === "function"
+          ? global.Zotero.getMainWindows()
+          : win
+          ? [win]
+          : [];
+      for (const w of wins) {
+        const panel = w && w.document && w.document.getElementById("az-agent-panel");
+        if (panel && panel.style) panel.style.background = getThemeSurfaceBg(theme);
+      }
+      pushAgentPanelUpdate(state.activeAgentItem, null, { theme });
+      for (const k of state.openTabs.keys()) {
+        emitToTab(k, "theme-changed", { theme });
+      }
+      insertToolbarButtonsIntoExistingReaders();
+    } catch (e) {}
   }
 
   function getURI(kind, relPath) {
@@ -2107,8 +2157,7 @@
       if (win && typeof win.matchMedia === "function" && win.matchMedia("(prefers-color-scheme: dark)").matches) {
         return true;
       }
-      const prefTheme = getZoteroDarkThemePref();
-      if (prefTheme === "black" || prefTheme === "dark") return true;
+      if (isZoteroDarkMode(win)) return true;
     } catch (e) {}
     return false;
   }
@@ -5203,6 +5252,22 @@
     } catch (e) {
       global.Zotero.logError(e);
     }
+    try {
+      if (typeof win.matchMedia === "function") {
+        const mq = win.matchMedia("(prefers-color-scheme: dark)");
+        const onSchemeChange = () => broadcastThemeChange(win);
+        if (typeof mq.addEventListener === "function") {
+          mq.addEventListener("change", onSchemeChange);
+          const prev = state.windowCleanup.get(win) || [];
+          prev.push(() => {
+            try {
+              mq.removeEventListener("change", onSchemeChange);
+            } catch (e) {}
+          });
+          state.windowCleanup.set(win, prev);
+        }
+      }
+    } catch (e) {}
   }
 
   function onMainWindowUnload(win) {
@@ -5223,6 +5288,7 @@
 
     try {
       Prefs.ensureDefaults();
+      if (Prefs.get("readerTheme")) Prefs.set("readerTheme", "");
       reconcilePromptsWithLanguage();
       reconcileBackendModelPrefs();
       if (global.AgentZoteroMinerU && typeof global.AgentZoteroMinerU.restoreToken === "function") {
@@ -5230,6 +5296,15 @@
       }
     } catch (e) {
       global.Zotero.logError(e);
+    }
+
+    if (global.Zotero.Prefs && typeof global.Zotero.Prefs.registerObserver === "function") {
+      try {
+        for (const prefName of ["colorScheme", "reader.darkTheme"]) {
+          const sym = global.Zotero.Prefs.registerObserver(prefName, () => broadcastThemeChange());
+          if (sym !== undefined && sym !== null) state.themePrefObservers.push(sym);
+        }
+      } catch (e) {}
     }
 
     if (global.Zotero.uiReadyPromise) {
@@ -5327,6 +5402,17 @@
         global.Zotero.Notifier.unregisterObserver(state.tabNotifierID);
       } catch (e) {}
       state.tabNotifierID = null;
+    }
+
+    if (Array.isArray(state.themePrefObservers) && state.themePrefObservers.length) {
+      if (global.Zotero.Prefs && typeof global.Zotero.Prefs.unregisterObserver === "function") {
+        for (const sym of state.themePrefObservers) {
+          try {
+            global.Zotero.Prefs.unregisterObserver(sym);
+          } catch (e) {}
+        }
+      }
+      state.themePrefObservers = [];
     }
 
     try {

@@ -417,12 +417,8 @@
   }
 
   function applyTheme(theme) {
-    const valid = ["light", "sepia", "dark", "black"].includes(theme) ? theme : "light";
+    const valid = theme === "dark" || theme === "black" ? "black" : "light";
     document.documentElement.setAttribute("data-theme", valid);
-    document.querySelectorAll("[data-theme-pick]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.themePick === valid);
-    });
-    if (state.bridge) state.bridge.setPref("readerTheme", valid);
   }
 
   const VALID_FONTS = ["serif", "sans", "song", "kai", "hei", "fangsong", "georgia", "mono"];
@@ -2868,6 +2864,10 @@
   /* ================= Event Bridge from Host ================= */
 
   window.onCLICompanionEvent = function (type, payload) {
+    if (type === "theme-changed") {
+      applyTheme(payload && payload.theme);
+      return;
+    }
     if (type === "status") {
       const txt = String(payload?.text || "").trim();
       if ($("loading-state") && !$("loading-state").hidden && txt) {
@@ -3742,13 +3742,27 @@
       applyFontFamily(state.prefs.readerFont || "serif");
       const defaultTheme =
         theme ||
-        state.prefs.readerTheme ||
-        (init.zoteroDarkTheme === "black"
+        (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
           ? "black"
-          : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "dark"
           : "light");
       applyTheme(defaultTheme);
+      if (window.matchMedia && typeof window.matchMedia === "function") {
+        try {
+          const mq = window.matchMedia("(prefers-color-scheme: dark)");
+          if (typeof mq.addEventListener === "function") {
+            mq.addEventListener("change", (ev) => {
+              const host = getHostAPI();
+              const next =
+                host && typeof host.getReadingTheme === "function"
+                  ? host.getReadingTheme()
+                  : ev.matches
+                  ? "black"
+                  : "light";
+              applyTheme(next);
+            });
+          }
+        } catch (e) {}
+      }
 
       const wantMineru =
         state.prefs.pdfParser === "mineru" && Boolean(String(state.prefs.mineruApiToken || "").trim());

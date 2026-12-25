@@ -231,7 +231,7 @@
   }
 
   function applyTheme(theme) {
-    const valid = ["light", "sepia", "dark", "black"].includes(theme) ? theme : "light";
+    const valid = theme === "dark" || theme === "black" ? "black" : "light";
     document.documentElement.setAttribute("data-theme", valid);
   }
 
@@ -1167,6 +1167,23 @@
     }
 
     applyTheme(init.theme || "light");
+    if (window.matchMedia && typeof window.matchMedia === "function") {
+      try {
+        const mq = window.matchMedia("(prefers-color-scheme: dark)");
+        if (typeof mq.addEventListener === "function") {
+          mq.addEventListener("change", (ev) => {
+            const host = getHostAPI();
+            const next =
+              host && typeof host.getReadingTheme === "function"
+                ? host.getReadingTheme()
+                : ev.matches
+                ? "black"
+                : "light";
+            applyTheme(next);
+          });
+        }
+      } catch (e) {}
+    }
     applyFont(init.font || init.snapshot?.font || "serif");
     applyTypography(init.fontSize ?? init.snapshot?.fontSize, init.lineHeight ?? init.snapshot?.lineHeight);
     state.customTemplate = init.customTemplate || init.snapshot?.customTemplate || "";
