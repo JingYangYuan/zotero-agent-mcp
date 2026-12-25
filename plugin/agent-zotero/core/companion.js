@@ -6535,6 +6535,7 @@
       });
     },
     getCacheStats: () => Cache.getStats(),
+    scanTranslationHealth: () => Cache.scanTranslationHealth(),
     clearCache: () => Cache.clearAll(),
     openCacheDir: async () => {
       try {

@@ -48,6 +48,13 @@
       openDir: "打开目录", clearCache: "清理缓存", resetAll: "恢复默认",
       running: "运行中", stopped: "已停用", notReady: "未就绪",
       cacheInfo: "已缓存文献：{count} 篇 · {dir}",
+      trHealthChecking: "正在检查译文…",
+      trHealthRescan: "一键重新扫描",
+      trHealthEmpty: "暂无已缓存译文",
+      trHealthOk: "译文检查正常（共 {scanned} 篇，未发现损坏）",
+      trHealthBad: "检测到 {count} 篇译文存在损坏或截断",
+      trHealthToastOk: "重新扫描完成：未发现损坏的译文",
+      trHealthToastBad: "重新扫描完成：检测到 {count} 篇译文存在损坏或截断",
       targetLangSynced: "已切换目标语言为 {lang}（默认提示词已同步适配）",
       uiLangSynced: "已切换界面语言（默认提示词已同步）",
     },
@@ -71,6 +78,13 @@
       openDir: "開啟目錄", clearCache: "清理快取", resetAll: "恢復預設",
       running: "執行中", stopped: "已停用", notReady: "未就緒",
       cacheInfo: "已快取文獻：{count} 篇 · {dir}",
+      trHealthChecking: "正在檢查譯文…",
+      trHealthRescan: "一鍵重新掃描",
+      trHealthEmpty: "暫無已快取譯文",
+      trHealthOk: "譯文檢查正常（共 {scanned} 篇，未發現損壞）",
+      trHealthBad: "偵測到 {count} 篇譯文存在損壞或截斷",
+      trHealthToastOk: "重新掃描完成：未發現損壞的譯文",
+      trHealthToastBad: "重新掃描完成：偵測到 {count} 篇譯文存在損壞或截斷",
       targetLangSynced: "已切換目標語言為 {lang}（預設提示詞已同步適配）",
       uiLangSynced: "已切換介面語言（預設提示詞已同步）",
     },
@@ -94,6 +108,13 @@
       openDir: "Open folder", clearCache: "Clear cache", resetAll: "Reset defaults",
       running: "Running", stopped: "Disabled", notReady: "Not ready",
       cacheInfo: "Cached papers: {count} · {dir}",
+      trHealthChecking: "Checking translations…",
+      trHealthRescan: "Rescan",
+      trHealthEmpty: "No cached translations",
+      trHealthOk: "Translations healthy ({scanned} checked, 0 corrupted)",
+      trHealthBad: "{count} translated paper(s) appear corrupted or truncated",
+      trHealthToastOk: "Rescan done: no corrupted translations found",
+      trHealthToastBad: "Rescan done: {count} paper(s) appear corrupted or truncated",
       targetLangSynced: "Target language switched to {lang} (default prompts synced)",
       uiLangSynced: "Language updated (default prompts synced)",
     },
@@ -117,6 +138,13 @@
       openDir: "フォルダを開く", clearCache: "キャッシュ削除", resetAll: "デフォルトに戻す",
       running: "実行中", stopped: "停止中", notReady: "未準備",
       cacheInfo: "キャッシュ済み論文：{count} 件 · {dir}",
+      trHealthChecking: "翻訳をチェック中…",
+      trHealthRescan: "一括再スキャン",
+      trHealthEmpty: "キャッシュ済み翻訳はありません",
+      trHealthOk: "翻訳は正常です（{scanned} 件確認、破損なし）",
+      trHealthBad: "{count} 件の翻訳に破損または欠落が見つかりました",
+      trHealthToastOk: "再スキャン完了：破損した翻訳はありません",
+      trHealthToastBad: "再スキャン完了：{count} 件の翻訳に破損または欠落があります",
       targetLangSynced: "翻訳先言語を {lang} に切り替えました（デフォルトプロンプトを同期済み）",
       uiLangSynced: "言語を切り替えました（デフォルトプロンプトを同期済み）",
     },
@@ -129,6 +157,7 @@
     detected: {},
     showMore: false,
     toastTimer: null,
+    lastTrHealth: null,
     quickPrompts: [],
     defaultPrompts: { summaryPrompt: "", quickPrompts: [] },
   };
@@ -216,6 +245,7 @@
       refreshPromptFields();
       refreshStatus();
       renderCLIList();
+      if (state.lastTrHealth) renderTranslationHealth(state.lastTrHealth);
       if ($("az-advanced") && !$("az-advanced").hasAttribute("hidden")) refreshAdvancedInfo();
       toast(t("uiLangSynced"));
     });
@@ -485,6 +515,46 @@
     }
   }
 
+  function renderTranslationHealth(res) {
+    let elText = $("az-tr-health-text");
+    if (!elText) return;
+    state.lastTrHealth = res || { scanned: 0, corrupted: 0 };
+    const scanned = Number(state.lastTrHealth.scanned) || 0;
+    const corrupted = Number(state.lastTrHealth.corrupted) || 0;
+    if (scanned === 0) {
+      elText.textContent = t("trHealthEmpty");
+      elText.style.color = "";
+    } else if (corrupted === 0) {
+      elText.textContent = t("trHealthOk", { scanned });
+      elText.style.color = "#2da44e";
+    } else {
+      elText.textContent = t("trHealthBad", { count: corrupted });
+      elText.style.color = "#bf8700";
+    }
+  }
+
+  async function scanTranslationHealth(showToast = false) {
+    let h = api();
+    let elText = $("az-tr-health-text");
+    let btn = $("az-btn-rescan-tr");
+    if (!h || typeof h.scanTranslationHealth !== "function" || !elText) return;
+    setBusy(btn, true);
+    if (showToast) elText.textContent = t("trHealthChecking");
+    try {
+      let res = await h.scanTranslationHealth();
+      renderTranslationHealth(res);
+      if (showToast) {
+        const corrupted = Number(res && res.corrupted) || 0;
+        toast(corrupted > 0 ? t("trHealthToastBad", { count: corrupted }) : t("trHealthToastOk"));
+      }
+    } catch (e) {
+      elText.textContent = String((e && e.message) || e);
+      elText.style.color = "#cf222e";
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
   async function refreshAdvancedInfo() {
     let h = api();
     let elInfo = $("az-cache-info");
@@ -742,6 +812,7 @@
     bindCheck("az-auto-translate", "autoTranslateOnOpen");
     bindCheck("az-glossary-first", "translateGlossaryFirst");
     bindCheck("az-include-ctx", "includeFulltextContext");
+    $("az-btn-rescan-tr")?.addEventListener("command", () => scanTranslationHealth(true));
 
     $("az-adv-toggle")?.addEventListener("command", () => {
       let box = $("az-advanced");
@@ -784,6 +855,7 @@
       if (!h) return;
       await h.clearCache();
       await refreshAdvancedInfo();
+      await scanTranslationHealth(false);
       toast("已清理全部本地缓存");
     });
     $("az-btn-reset")?.addEventListener("command", () => {
@@ -800,7 +872,10 @@
       toast("已恢复默认设置");
     });
 
-    window.requestAnimationFrame(() => detectCLIs(false));
+    window.requestAnimationFrame(() => {
+      detectCLIs(false);
+      scanTranslationHealth(false);
+    });
   }
 
   function start() {

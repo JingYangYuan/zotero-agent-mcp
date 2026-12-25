@@ -1313,6 +1313,10 @@
       .replace(/ß/g, "ss")
       .replace(/æ/g, "ae")
       .replace(/œ/g, "oe")
+      .replace(/\u0131/g, "i")
+      .replace(/\u0130/g, "i")
+      .replace(/[\u2018\u2019\u02bc]/g, "'")
+      .replace(/[\u2010\u2011\u2012\u2013]/g, "-")
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "");
   }
@@ -1322,9 +1326,21 @@
     const byNum = new Map();
     const byId = new Map();
     let prevEntry = null;
+
+    const addYearKey = (yr, entry) => {
+      if (!yr) return;
+      const key = String(yr).toLowerCase().slice(0, 4) === yr.toLowerCase() || /^(?:forthcoming|in press|n\.d\.)$/.test(yr)
+        ? yr.toLowerCase()
+        : yr.slice(0, 4);
+      if (!byYear.has(key)) byYear.set(key, []);
+      const arr = byYear.get(key);
+      if (!arr.includes(entry)) arr.push(entry);
+    };
+
     for (const b of blocks || []) {
       if (!b || b.type !== "reference") continue;
       const txt = String(b.text || "")
+        .replace(/<((?:https?|ftp):\/\/[^>\s]+)>/gi, "$1")
         .replace(/<[^>]+>/g, "")
         .replace(/\\([*_&#%$~[\]+])/g, "$1")
         .trim();
@@ -1339,23 +1355,154 @@
         if (!byNum.has(num)) byNum.set(num, baseEntry);
       }
 
-      const head = strippedText.slice(0, 140);
-      const isDitto = /^(?:——|—{1,3}|-{1,3}|_{2,}|\.)[.,．\s]*(?=(?:18|19|20)\d{2})/.test(head);
-      // Prefer dual-year "(1921) 1968" / "[1921] 1968", then single year in first 140 chars, then full text
-      const dualYm = head.match(/[\[(]((?:18|19|20)\d{2})[\])]\s*((?:18|19|20)\d{2})([a-z])?(?=[\s.,:;)）]|$)/);
-      const ym = dualYm
-        ? null
-        : head.match(/((?:18|19|20)\d{2})([a-z])?/) ||
-          strippedText.match(/(?:^|[,，.\s(（])((?:18|19|20)\d{2})([a-z])?(?:[,，.\s)）:：]|$)/);
-      if (!dualYm && !ym) continue;
-      const yearBase = dualYm ? dualYm[2] : ym[1];
-      const yearFull = dualYm
-        ? (dualYm[2] + (dualYm[3] || "")).toLowerCase()
-        : (ym[1] + (ym[2] || "")).toLowerCase();
-      const extraYears = dualYm ? [dualYm[1]] : [];
-      const ymIdx = dualYm ? dualYm.index : ym.index;
-      const authorSliceEnd = Math.min(120, ymIdx > 0 ? ymIdx : 120);
-      let authorPart = strippedText.slice(0, authorSliceEnd).replace(/[\s([（]+$/, "").trim();
+      const head = strippedText.slice(0, 160);
+      const isDitto = /^(?:——|—{1,3}|–{1,3}|-{1,3}|_+|\.)[.,，．\s]*(?=(?:18|19|20)\d{2}(?:[a-z]\b|\D|$)|[A-Z\u00C0-\u024F_])/.test(head);
+
+      // Prefer explicit dual-year patterns first
+      const dualBracketRe = /[\[(]((?:18|19|20)\d{2})\s*(?:\(((?:18|19|20)\d{2})([a-z])?\)|\s+(?:and|&)\s+((?:18|19|20)\d{2}))[\])](?:\s*((?:18|19|20)\d{2})([a-z])?)?/i;
+      const dualCommaRe = /\(\s*((?:18|19|20)\d{2})([a-z])?\s*[,，]\s*((?:18|19|20)\d{2})([a-z])?\s*\)/;
+      const dualAdjacentRe = /[\[(]((?:18|19|20)\d{2})[\])]\s*((?:18|19|20)\d{2})([a-z])?(?=[\s.,:;)）;；]|$)/;
+      const dualTrailRe = /\b((?:18|19|20)\d{2})([a-z])?\s*[\[(]((?:18|19|20)\d{2})[\])]/;
+      const dualSlashRe = /\b((?:18|19|20)\d{2})\/((?:18|19|20)\d{2})([a-z])?\b/;
+      const specialStatusRe = /(?:^|[\s.,;:(（\[])(forthcoming|in\s+press|n\.\s*d\.)(?=$|[\s.,;:.)）\]])/i;
+      const nonAccessText = strippedText.replace(
+        /\[(?:last\s+)?accessed[^\]]*\]|\b(?:last\s+)?(?:accessed|retrieved)(?:\s+on|\s+from)?\b[^.;\[\]]{0,45}/gi,
+        (m) => " ".repeat(m.length),
+      );
+      const nonAccessHead = nonAccessText.slice(0, 160);
+
+      let yearBase = "";
+      let yearFull = "";
+      let extraYears = [];
+      let ymIdx = -1;
+
+      const dbm = nonAccessHead.match(dualBracketRe);
+      const dcm = !dbm ? nonAccessHead.match(dualCommaRe) : null;
+      const dam = !dbm && !dcm ? nonAccessHead.match(dualAdjacentRe) : null;
+      const dtm = !dbm && !dcm && !dam ? nonAccessHead.match(dualTrailRe) : null;
+      const dsm = !dbm && !dcm && !dam && !dtm ? nonAccessHead.match(dualSlashRe) : null;
+
+      if (dbm) {
+        ymIdx = dbm.index;
+        if (dbm[2]) {
+          // [1911 (1934)]
+          yearBase = dbm[2];
+          yearFull = (dbm[2] + (dbm[3] || "")).toLowerCase();
+          extraYears = [dbm[1]];
+        } else if (dbm[5]) {
+          // [1835 and 1840] 1945
+          yearBase = dbm[5];
+          yearFull = (dbm[5] + (dbm[6] || "")).toLowerCase();
+          extraYears = [dbm[1], dbm[4]].filter(Boolean);
+        } else {
+          yearBase = dbm[1];
+          yearFull = dbm[1];
+        }
+      } else if (dcm) {
+        // (1975, 1909)
+        ymIdx = dcm.index;
+        yearBase = dcm[1];
+        yearFull = (dcm[1] + (dcm[2] || "")).toLowerCase();
+        extraYears = [dcm[3]];
+      } else if (dam) {
+        ymIdx = dam.index;
+        yearBase = dam[2];
+        yearFull = (dam[2] + (dam[3] || "")).toLowerCase();
+        extraYears = [dam[1]];
+      } else if (dtm) {
+        ymIdx = dtm.index;
+        yearBase = dtm[1];
+        yearFull = (dtm[1] + (dtm[2] || "")).toLowerCase();
+        extraYears = [dtm[3]];
+      } else if (dsm) {
+        ymIdx = dsm.index;
+        yearBase = dsm[2];
+        yearFull = (dsm[2] + (dsm[3] || "")).toLowerCase();
+        extraYears = [dsm[1]];
+      } else {
+        // Check explicit "Forthcoming." / "In press." / "n.d." right after author list (NOT author initials like "De Graaf, N. D.,")
+        const hasRealNonAccessYear = /\b(?:18|19|20)\d{2}\b(?!s\b)/.test(nonAccessText);
+        const statusPre = nonAccessHead.match(/^([^"“]{2,140}?)[.,\s]+(forthcoming|in\s+press|n\.d\.|n\.\s+d\.)(?=$|[\s.,;:.)）\]])/i);
+        const looksLikeInitials = statusPre && /^N\.\s*D\.$/i.test(statusPre[2]) && statusPre[2] === "N. D." && /^\s*,\s*[A-Z]/.test(nonAccessHead.slice(statusPre[0].length));
+        if (
+          statusPre &&
+          !looksLikeInitials &&
+          (!hasRealNonAccessYear || /^(?:forthcoming|in\s+press)$/i.test(statusPre[2].replace(/\s+/g, " "))) &&
+          !/\b(?:18|19|20)\d{2}\b(?!s\b)/.test(statusPre[1])
+        ) {
+          const stNorm = statusPre[2].toLowerCase().replace(/\s+/g, " ");
+          yearBase = stNorm === "n. d." ? "n.d." : stNorm;
+          yearFull = yearBase;
+          ymIdx = statusPre[1].length;
+        } else {
+          // Prefer standalone publication year (skip decades like "2000s", ranges like "1940—2018", journal issues like "375(2095)", IDs like "12077", and access dates)
+          const yearTokenRe = /(?:^|[\s,，、.．。!！?？(（\[【;；:：《》“”‘’"'—–－载])((?:18|19|20)\d{2})([a-z])?(?=$|[\s,，、.．。!！?？)）\]】\]:：;；\-–—－(（/年月《「『【“”‘’"'])/g;
+          const collectYears = (src) => {
+            const cands = [];
+            let m;
+            yearTokenRe.lastIndex = 0;
+            while ((m = yearTokenRe.exec(src)) !== null) {
+              const yrStart = m.index + m[0].indexOf(m[1]);
+              const yrEnd = yrStart + m[1].length + (m[2] ? 1 : 0);
+              const before = src.slice(Math.max(0, yrStart - 12), yrStart);
+              const after = src.slice(yrEnd, yrEnd + 20);
+              // Skip decades (2000s), multi-digit IDs (No. 12077), and journal issue numbers like 375(2095)
+              if (/^s\b/.test(after)) continue;
+              if (/\d$/.test(before) || /^\d/.test(after)) continue;
+              if (/\d\(\s*$/.test(before) && /^\s*\)/.test(after)) continue;
+              // Do NOT treat ISO dates (YYYY-MM or YYYY-MM-DD) as year ranges!
+              const isIsoDate = /^[–—\-]\d{2}(?:[–—\-]\d{2})?\b/.test(after);
+              const isRange =
+                !isIsoDate &&
+                (/^[\s]*[–—\-]\s*(?:18|19|20)?\d{2}\b/.test(after) || /(?:18|19|20)\d{2}\s*[–—\-]\s*$/.test(before));
+              const inParens =
+                /[(\[]\s*$/.test(before) &&
+                /^\s*(?:[)\]]|-\d{2}(?:-\d{2})?\s*[)\]]|,\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|[A-Z][a-z]+|\d{4}))/i.test(after);
+              const afterDotOrComma = /[.,，．]\s*$/.test(before);
+              cands.push({ yr: m[1], suf: m[2] || "", idx: yrStart, isRange, inParens, afterDotOrComma });
+            }
+            if (cands.length === 0) {
+              const cjkYrRe = /[\u4e00-\u9fff]((?:18|19|20)\d{2})(?=年)/g;
+              let cm;
+              while ((cm = cjkYrRe.exec(src)) !== null) {
+                cands.push({ yr: cm[1], suf: "", idx: cm.index + 1, isRange: false, inParens: false, afterDotOrComma: false });
+              }
+            }
+            return cands;
+          };
+          const headCands = collectYears(nonAccessHead).filter((c) => !c.isRange);
+          // Prefer earliest high-confidence publication year (inParens or afterDotOrComma) before later title/survey years
+          const bestHead =
+            headCands.find((c) => c.inParens || c.afterDotOrComma) ||
+            headCands[0] ||
+            null;
+          let picked = bestHead;
+          if (!picked) {
+            const fullCands = collectYears(nonAccessText).filter((c) => !c.isRange);
+            picked =
+              fullCands.find((c) => c.inParens || c.afterDotOrComma) ||
+              fullCands[0] ||
+              null;
+          }
+          if (picked) {
+            yearBase = picked.yr;
+            yearFull = (picked.yr + picked.suf).toLowerCase();
+            ymIdx = picked.idx;
+          } else {
+            const sm = nonAccessText.match(specialStatusRe);
+            if (sm) {
+              const stNorm = sm[1].toLowerCase().replace(/\s+/g, " ");
+              yearBase = stNorm === "n. d." ? "n.d." : stNorm;
+              yearFull = yearBase;
+              ymIdx = sm.index;
+            }
+          }
+        }
+      }
+      if (!yearBase) continue;
+
+      const authorSliceEnd = Math.min(140, ymIdx > 0 ? ymIdx : 140);
+      let authorPart = strippedText.slice(0, authorSliceEnd).replace(/[\s([（,，.]+$/, "").trim();
       let authorLower = foldLatin(authorPart);
       let firstSurname = "";
       let firstInitial = "";
@@ -1365,13 +1512,26 @@
         firstSurname = prevEntry.firstSurname;
         firstInitial = prevEntry.firstInitial;
       } else {
-        const fm = authorLower.match(/^([a-z][a-z'\u2019-]+)\s*,\s*([a-z])/);
-        if (fm) {
+        const dotOrg = authorLower.match(/^([a-z]\.(?:[a-z]\.)+)/);
+        const leadInit = !dotOrg ? authorLower.match(/^(?:[a-z]\.\s*)+([a-z\u0400-\u04ff][a-z\u0400-\u04ff'-]+)/) : null;
+        const partSur = !dotOrg && !leadInit
+          ? authorLower.match(/^((?:van\s+de(?:r|n)?|de\s+los|de\s+la|van|von|vom|de|del|della|la|le|di|du|da|al)\s+[a-z][a-z'-]+)/)
+          : null;
+        const fm = !dotOrg && !leadInit && !partSur ? authorLower.match(/^([a-z\u0400-\u04ff][a-z\u0400-\u04ff'-]+)\s*,\s*([a-z\u0400-\u04ff])/) : null;
+        const fm2 = !dotOrg && !leadInit && !partSur && !fm ? authorLower.match(/^([a-z\u0400-\u04ff][a-z\u0400-\u04ff'-]+)/) : null;
+        if (dotOrg) {
+          firstSurname = dotOrg[1].replace(/[.\s]+/g, "");
+        } else if (leadInit) {
+          firstSurname = leadInit[1];
+          const im = authorLower.match(/^([a-z])\./);
+          if (im) firstInitial = im[1];
+        } else if (partSur) {
+          firstSurname = partSur[1];
+        } else if (fm) {
           firstSurname = fm[1];
           firstInitial = fm[2];
-        } else {
-          const fm2 = authorLower.match(/^([a-z][a-z'\u2019-]+)/);
-          if (fm2) firstSurname = fm2[1];
+        } else if (fm2) {
+          firstSurname = fm2[1];
         }
       }
       const entry = Object.assign(baseEntry, {
@@ -1383,12 +1543,8 @@
         firstInitial,
       });
       prevEntry = entry;
-      if (!byYear.has(yearBase)) byYear.set(yearBase, []);
-      byYear.get(yearBase).push(entry);
-      for (const ey of extraYears) {
-        if (!byYear.has(ey)) byYear.set(ey, []);
-        byYear.get(ey).push(entry);
-      }
+      addYearKey(yearBase, entry);
+      for (const ey of extraYears) addYearKey(ey, entry);
     }
     return { byYear, byNum, byId };
   }
@@ -1406,13 +1562,20 @@
     let score = c.yearFull === yearFull ? 5 : 0;
 
     if (hasCjk) {
+      const normRefAuth = c.authorPart.replace(/[·．]/g, ". ").replace(/\s+/g, " ");
+      const normRefText = c.text.slice(0, 140).replace(/[·．]/g, ". ").replace(/\s+/g, " ");
       const names = cleanAuthor
         .replace(/等$/, "")
         .split(/[、,，\s和与及]+/)
         .filter((x) => x.length >= 2);
+      const normFull = cleanAuthor.replace(/等$/, "").replace(/[·．]/g, ". ").replace(/\s+/g, " ").trim();
+      if (normFull.length >= 3 && (normRefAuth.includes(normFull) || normRefText.includes(normFull))) {
+        return score + (normRefAuth.startsWith(normFull) ? 16 : 14);
+      }
       let matched = 0;
       for (const nm of names) {
-        if (c.authorPart.includes(nm) || c.text.slice(0, 120).includes(nm)) {
+        const nNorm = nm.replace(/[·．]/g, ". ");
+        if (normRefAuth.includes(nNorm) || normRefText.includes(nNorm)) {
           score += matched === 0 ? 10 : 6;
           matched++;
         }
@@ -1420,33 +1583,59 @@
       return matched > 0 ? score : 0;
     }
 
-    // 1. Multi-word organization substring match (e.g. "Ministry of Public Security" -> "Ministry of Public Security of the PRC")
+    // 1. Multi-word organization substring match (tolerant to dots/spaces, leading "the", and "and" <-> "&")
     const cleanLower = foldLatin(cleanAuthor);
+    const cleanOrgNorm = cleanLower.replace(/^the\s+/, "").replace(/\s+and\s+/g, " & ").replace(/\./g, "").replace(/\s+/g, " ").trim();
+    const refOrgNorm = c.authorLower.replace(/^the\s+/, "").replace(/\s+and\s+/g, " & ").replace(/\./g, "").replace(/\s+/g, " ").trim();
+    const cleanCompact = cleanLower.replace(/[.\s]+/g, "");
+    const refAuthCompact = c.authorLower.replace(/[.\s]+/g, "");
     if (cleanLower.length >= 4 && cleanLower.includes(" ") && c.authorLower.includes(cleanLower)) {
       return score + 14;
     }
-
-    // 2. Organization acronym match (e.g. "CLB" -> "China Labour Bulletin", "WCWA" -> "... (WCWA)")
-    if (/^[A-Z]{2,8}$/.test(cleanAuthor)) {
-      const ac = cleanAuthor.toLowerCase();
-      if (new RegExp(`\\b${escRe(ac)}\\b`, "i").test(c.authorLower)) return score + 14;
-      if (getAcronym(c.authorPart) === ac) return score + 12;
+    if (cleanOrgNorm.length >= 6 && cleanOrgNorm.includes(" ") && refOrgNorm.includes(cleanOrgNorm)) {
+      return score + 14;
+    }
+    if (cleanCompact.length >= 7 && refAuthCompact.startsWith(cleanCompact)) {
+      return score + 14;
     }
 
-    // 3. Standard author surname / initial / full first name / particle surname / co-author matching
+    // Do not let a multi-word organization name (e.g. "Union Taxi Cooperative") fall through
+    // to single-word personal surname matching (which would mislink to "Taxi and Limousine Commission").
+    if (
+      cleanLower.includes(" ") &&
+      /\b(?:cooperative|commission|corporation|company|association|institute|union|bank|office|bureau|department|ministry|foundation|council|committee|board|consortium|organization|organisation|federation|center|centre|university|agency|authority|fund)\b/.test(
+        cleanLower,
+      )
+    ) {
+      return 0;
+    }
+
+    // 2. Organization acronym match (e.g. "CLB" -> "China Labour Bulletin", "EU-OSHA", "WCWA")
+    if (/^[A-Z]{2,8}(?:-[A-Z]{2,8})?$/.test(cleanAuthor)) {
+      const ac = cleanAuthor.toLowerCase();
+      if (new RegExp(`(?:^|[^a-z0-9])${escRe(ac)}(?:$|[^a-z0-9])`, "i").test(c.authorLower)) return score + 14;
+      if (getAcronym(c.authorPart) === ac.replace(/-/g, "")) return score + 12;
+    }
+
+    // 3. Standard author surname / initial / full first name / particle surname / domain org / co-author matching
     if (!parsed.length) return 0;
     const first = parsed[0];
+    const firstDomainBase = first.surname.replace(/\.(?:com|org|net|gov|edu|co\.uk|uk|de|fr|io|coop)$/i, "");
     const hasSurnameMatch = (term) => {
       if (!term) return false;
       const ft = foldLatin(term);
-      const re = new RegExp(`(?:^|[^a-z0-9])${escRe(ft)}(?:$|[^a-z0-9])`, "i");
+      const re = new RegExp(`(?:^|[^a-z0-9\u0400-\u04ff])${escRe(ft)}(?:$|[^a-z0-9\u0400-\u04ff])`, "i");
       return re.test(c.authorLower);
     };
-    if (c.firstSurname === first.surname || (first.surname.includes(" ") && hasSurnameMatch(first.surname))) {
+    if (
+      c.firstSurname === first.surname ||
+      (firstDomainBase !== first.surname && c.firstSurname === firstDomainBase) ||
+      (first.surname.includes(" ") && hasSurnameMatch(first.surname))
+    ) {
       score += 10;
       if (first.initial && c.firstInitial === first.initial) score += 4;
       else if (first.initial && c.firstInitial && c.firstInitial !== first.initial && !first.firstName) score -= 8;
-    } else if (hasSurnameMatch(first.surname)) {
+    } else if (hasSurnameMatch(first.surname) || (firstDomainBase !== first.surname && hasSurnameMatch(firstDomainBase))) {
       score += first.firstName ? 8 : 4;
     } else if (first.altSurname && hasSurnameMatch(first.altSurname)) {
       score += 8;
@@ -1463,14 +1652,16 @@
 
   function lookupReference(refMap, rawAuthorPart, rawYear) {
     if (!refMap || !rawYear) return null;
-    const yearFull = String(rawYear).toLowerCase();
-    const yearBase = yearFull.slice(0, 4);
+    const rawYearNorm = String(rawYear).trim().toLowerCase().replace(/\s+/g, " ");
+    const isSpecialYear = /^(?:forthcoming|in press|n\.?\s*d\.?)$/.test(rawYearNorm);
+    const yearFull = isSpecialYear ? (rawYearNorm === "n. d." || rawYearNorm === "nd" ? "n.d." : rawYearNorm) : rawYearNorm;
+    const yearBase = isSpecialYear ? yearFull : yearFull.slice(0, 4);
 
     let cleanAuthor = String(rawAuthorPart || "").replace(/\s+/g, " ").trim();
     // Strip trailing original-edition year like "Max Weber [1921]" or "Weber (1921)"
     cleanAuthor = cleanAuthor.replace(/\s*[\[(](?:18|19|20)\d{2}[\])]\s*$/, "").trim();
     const leadSignalRe =
-      /^(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|as\s+in|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from|similarly|however|thus|hence|therefore|moreover|furthermore|instead|indeed|actually|finally|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|参见|参照|参考|根据|依据|按照|正如|如同|见|如|另见|引自|详见|例如|比如|类似|而|但|且|以及)(?:[,，:\s]+|$)/i;
+      /^(?:(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|and|or|further|strikingly|including|as(?:\s+in)?|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|collected\s+in\s+directories\s+of|directories\s+of|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from|similarly|however|thus|hence|therefore|moreover|furthermore|instead|indeed|actually|finally|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise)[,，:\s]+|(?:参见|参照|参考|根据|依据|按照|正如|如同|另见|引自|详见|例如|比如|例见|即如|类似|收录于|以及)[,，:\s]*|(?:见|如|按|而|但|且|或)(?:[,，:\s]+|(?=[A-Z\u00C0-\u024F])))/i;
     let prevA = "";
     while (cleanAuthor !== prevA) {
       prevA = cleanAuthor;
@@ -1482,27 +1673,30 @@
       cleanAuthor = cleanAuthor.replace(/^[\u3400-\u9fff，,、：:\s]+/, "").trim();
     }
     cleanAuthor = cleanAuthor.replace(/(?:'s|’s|s['’])$/i, (m) => (m.toLowerCase().startsWith("s") ? "s" : "")).trim();
-    if (!cleanAuthor || cleanAuthor.length > 100) return null;
+    if (!cleanAuthor || cleanAuthor.length > 120) return null;
 
     const parseAuthorCandidates = (authorStr) => {
-      const strippedEtAl = authorStr.replace(/\bet\s+al\.?(?:['’]s?)?/gi, "").replace(/\s*(?:等人|等)\s*$/g, "");
-      const hasLatin = /[A-Za-z\u00C0-\u024F]{2,}/.test(strippedEtAl);
+      const strippedEtAl = authorStr.replace(/\bet\.?\s+al\.?(?:['’]s?)?/gi, "").replace(/\s*(?:等人|等)\s*$/g, "");
+      const hasLatin = /[A-Za-z\u00C0-\u024F\u0400-\u04ff]{2,}/.test(strippedEtAl);
       const isCjk = /[\u3400-\u9fff]/.test(authorStr) && !hasLatin;
       const pts = isCjk
         ? []
         : strippedEtAl
-            .split(/\s+and\s+|\s*(?:&|＆|和|与|及|[,，、])\s*/i)
+            .split(/\s+(?:and|or)\s+|\s*(?:&|＆|和|与|及|或|[,，、])\s*/i)
             .map((s) => s.replace(/(?:'s|’s)$/i, "").trim())
             .filter(Boolean);
-      const particleRe = /\b((?:van|von|vom|de|del|della|la|le|di|du|da)\s+[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/i;
+      const particleRe = /\b((?:van\s+de(?:r|n)?|de\s+los|de\s+la|van|von|vom|de|del|della|la|le|di|du|da|al)\s+[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/i;
       const prs = pts
         .map((p) => {
-          const pClean = p.replace(/([a-z\u00C0-\u024F])-\s*([a-z\u00C0-\u024F])/gi, "$1$2").trim();
+          // Only collapse line-break hyphens followed by whitespace; preserve hyphenated surnames like Ben-Ner, EU-OSHA
+          const pClean = p.replace(/([a-z\u00C0-\u024F])-\s+([a-z\u00C0-\u024F])/gi, "$1$2").trim();
           const pm = pClean.match(particleRe);
           if (pm) return { initial: "", surname: foldLatin(pm[1]), altSurname: foldLatin(pm[1].split(/\s+/).pop()) };
-          const initFirst = pClean.match(/^([A-Z\u00C0-\u024F])\.\s*(?:[A-Z\u00C0-\u024F]\.\s*)?([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/);
+          const dom = pClean.match(/^([A-Za-z0-9][A-Za-z0-9-]*(?:\.[a-z]{2,})+)$/i);
+          if (dom) return { initial: "", surname: foldLatin(dom[1]) };
+          const initFirst = pClean.match(/^([A-Z\u00C0-\u024F])\.\s*(?:[A-Z\u00C0-\u024F]\.\s*)?([A-Za-z\u00C0-\u024F\u0400-\u04ff][A-Za-z\u00C0-\u024F\u0400-\u04ff'\u2019-]+)$/);
           if (initFirst) return { initial: foldLatin(initFirst[1]), surname: foldLatin(initFirst[2]) };
-          const plain = pClean.match(/^([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)(?:\s+([A-Z\u00C0-\u024F])\.?)?$/);
+          const plain = pClean.match(/^([A-Za-z\u00C0-\u024F\u0400-\u04ff][A-Za-z\u00C0-\u024F\u0400-\u04ff'\u2019-]+)(?:\s+([A-Z\u00C0-\u024F])\.?)?$/);
           if (plain) return { initial: plain[2] ? foldLatin(plain[2]) : "", surname: foldLatin(plain[1]) };
           const fullName = pClean.match(/([A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)(?:\s+[A-Z\u00C0-\u024F]\.?)?\s+([A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/);
           if (fullName) {
@@ -1536,7 +1730,7 @@
 
     // Clause-embedded author fallback (e.g. "These data are described more fully in Park et al.")
     if (!hasCjk && /\s/.test(cleanAuthor)) {
-      const clauseRe = /\b(?:see|in|by|of|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z])/gi;
+      const clauseRe = /\b(?:see|in|by|of|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z\u00C0-\u024F])/gi;
       let lastEnd = -1;
       let cm;
       while ((cm = clauseRe.exec(cleanAuthor)) !== null) {
@@ -1559,15 +1753,16 @@
     }
 
     // Safe ±1 year fallback (handles online-first vs print-issue drift like Fu, 2016 -> Fu, D. (2017))
-    // Only triggers when strictly ONE reference by the exact first surname / org matches within ±1 year.
-    if (parsed.length === 1 || hasCjk || /^[A-Z]{2,8}$/.test(cleanAuthor)) {
+    // For multi-author citations, require higher confidence (score >= 14, i.e. first + co-author match) and unique hit.
+    if (!isSpecialYear && (parsed.length >= 1 || hasCjk || /^[A-Z]{2,8}(?:-[A-Z]{2,8})?$/.test(cleanAuthor))) {
+      const minScore = parsed.length >= 2 ? 14 : 10;
       const yrNum = parseInt(yearBase, 10);
       const nearHits = [];
       for (const delta of [-1, 1]) {
         const nearList = refMap.byYear.get(String(yrNum + delta)) || [];
         for (const c of nearList) {
           const s = scoreCandidate(c, cleanAuthor, yearFull, hasCjk, parts, parsed);
-          if (s >= 10) nearHits.push(c);
+          if (s >= minScore) nearHits.push(c);
         }
       }
       if (nearHits.length === 1) {
@@ -1732,43 +1927,59 @@
     };
 
     const bracketBodyRe = /^([\[［])\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*([\]］])$/;
+    const multiBracketBodyRe = /^(?:\s*(?:[\[［]\s*\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*\s*[\]］]|[\d\-–—~～,，、;；\s]+))+$/;
+    const singleBracketGlobalRe = /([\[［])\s*(\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*)\s*([\]］])/g;
 
-    // 1. Handle MinerU superscript math spans like <span class="cc-math-inline"><sup>[8,12-13]</sup></span>
+    const buildMultiBracketSup = (rawText) => {
+      if (!multiBracketBodyRe.test(rawText)) return null;
+      const sup = document.createElement("sup");
+      sup.className = "cc-fn-sup cc-num-ref-sup";
+      let any = false;
+      let last = 0;
+      singleBracketGlobalRe.lastIndex = 0;
+      let gm;
+      while ((gm = singleBracketGlobalRe.exec(rawText)) !== null) {
+        if (gm.index > last) sup.appendChild(document.createTextNode(rawText.slice(last, gm.index)));
+        const built = buildBracketFrag(gm[1], gm[2], gm[3], true);
+        if (built) {
+          sup.appendChild(built.frag);
+          any = true;
+        } else {
+          sup.appendChild(document.createTextNode(gm[0]));
+        }
+        last = singleBracketGlobalRe.lastIndex;
+      }
+      if (last < rawText.length) sup.appendChild(document.createTextNode(rawText.slice(last)));
+      return any ? sup : null;
+    };
+
+    // 1. Handle MinerU superscript math spans like <span class="cc-math-inline"><sup>[8,12-13]</sup></span> or <sup>[3][4]</sup>
     root.querySelectorAll("span.cc-math-inline").forEach((sp) => {
       if (sp.children.length !== 1 || sp.firstElementChild.tagName !== "SUP") return;
       const raw = sp.textContent.replace(/\\/g, "").trim();
-      const bm = raw.match(bracketBodyRe);
-      if (!bm) return;
-      const built = buildBracketFrag(bm[1], bm[2], bm[3], true);
-      if (!built) return;
-      const sup = document.createElement("sup");
-      sup.className = "cc-fn-sup cc-num-ref-sup";
-      sup.appendChild(built.frag);
+      const sup = buildMultiBracketSup(raw);
+      if (!sup) return;
       sp.replaceWith(sup);
     });
 
-    // 1b. Handle real HTML <sup>[8,12-13]</sup> / <sup>[15]</sup> numeric citation elements
+    // 1b. Handle real HTML <sup>[8,12-13]</sup> / <sup>[15]</sup> / <sup>[3][4]</sup> numeric citation elements
     root.querySelectorAll("sup").forEach((supEl) => {
       if (supEl.classList.contains("cc-fn-sup") || supEl.classList.contains("cc-num-ref-sup")) return;
       if (supEl.closest("code, pre, a, button, .cc-math-inline, .cc-math-block")) return;
       const raw = supEl.textContent.replace(/\\/g, "").trim();
-      const bm = raw.match(bracketBodyRe);
-      if (!bm) return;
-      const built = buildBracketFrag(bm[1], bm[2], bm[3], true);
-      if (!built) return;
-      const sup = document.createElement("sup");
-      sup.className = "cc-fn-sup cc-num-ref-sup";
-      sup.appendChild(built.frag);
+      const sup = buildMultiBracketSup(raw);
+      if (!sup) return;
       supEl.replaceWith(sup);
     });
 
     // 2. Handle plain text [15], ［15］, [8,12-13], [4][11][12], and literal <sup>[15]</sup>
+    // Skip .cc-math-inline / .cc-math-block so math intervals like $[0,1]$ are never mislinked as ref [1]!
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
-      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref, .cc-num-ref-sup")) continue;
+      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref, .cc-num-ref-sup, .cc-math-inline, .cc-math-block")) continue;
       if (/[\[［]\s*\d{1,3}(?:\s*[,，、;；\-–—~～]\s*\d{1,3})*\s*[\]］]/.test(n.nodeValue)) {
         textNodes.push(n);
       }
@@ -1804,18 +2015,21 @@
 
   function enhanceAuthorYearRefsInEl(root, blockId, refMap) {
     if (!root || !refMap || !refMap.byYear || refMap.byYear.size === 0) return;
+    const yrPat = "(?:(?:18|19|20)\\d{2}[a-z]?|forthcoming|in\\s+press|n\\.\\s*d\\.)";
+    const hasYearLikeRe = new RegExp(`\\b${yrPat}`, "i");
+    const preCheckRe = /[（(\[][^（）()]{0,520}(?:(?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)[^（）()]{0,80}[）)\]]/i;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
-      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref")) continue;
-      if (/[（(][^（）()]{0,220}(?:18|19|20)\d{2}[a-z]?[^（）()]{0,40}[）)]/.test(n.nodeValue)) {
+      if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref, .cc-math-block")) continue;
+      if (preCheckRe.test(n.nodeValue)) {
         textNodes.push(n);
       }
     }
 
-    const parenRe = /([（(])([^（）()]{1,220})([）)])/g;
+    const parenRe = /([（(])([^（）()]{1,520})([）)])|(\[)((?:18|19|20)\d{2}[a-z]?(?:\s*\/\s*(?:18|19|20)\d{2}[a-z]?)?|forthcoming|in\s+press|n\.\s*d\.)(\])/gi;
     const mkRefBtn = (label, refEntry) => {
       const prefix = refEntry.approximate
         ? `原文标 ${refEntry.citedYear}，参考文献为 ${refEntry.yearBase}（疑为首发/刊期年份差）：`
@@ -1830,7 +2044,9 @@
     };
 
     const extractNarrativeAuthor = (beforeText) => {
-      let tail = String(beforeText || "").slice(-120);
+      const nonAuthorLeadWordRe =
+        /^(?:similarly|however|thus|hence|therefore|moreover|furthermore|further|instead|indeed|actually|finally|first|second|third|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|overall|again|alternatively|crucially|particularly|especially|typically|generally|usually|often|sometimes|occasionally|recently|previously|earlier|later|next|then|now|here|there|still|yet|also|even|only|just|although|though|whereas|while|because|since|unless|until|relatedly|strikingly|remarkably|notwithstanding|additionally|accordingly|evidently|apparently|arguably|unsurprisingly|fortuitously|fortunately|unfortunately|ironically|curiously|interestingly|example|instance|addition|contrast|fact|summary|short|conclusion|parallel|particular|general|turn|essence|practice|theory|reality|principle|retrospect|contrast|germany|china|america|france|japan|europe|australia|canada|britain|england|sweden|norway|denmark|finland|netherlands|italy|spain|india|brazil|russia|korea|singapore|taiwan|usa|uk|french|german|british|american|chinese|japanese|european|australian|united\s+states|barnes\s*&\s*noble|deliveroo)$/i;
+      let tail = String(beforeText || "").slice(-140);
       // Strip trailing reporting clauses (", who write") & possessives ("'s", "’s", "s’")
       tail = tail
         .replace(/,\s*who\s+(?:write|writes|wrote|argue|argues|argued|note|notes|noted|find|finds|found|show|shows|shown|observe|observes|observed|suggest|suggests|report|reports|estimate|estimates|point\s+out|claim|claims)\s*$/i, "")
@@ -1839,15 +2055,15 @@
         .replace(/\s+$/, "");
 
       // English (including Chinese-translated connectors like "Edelman 和 Luca", "Dawes、McTavish 和 Shaklee",
-      // "Berger 与 Luckman", "Margaret Stark 等人", and full/particle names)
-      const capToken = "(?:[A-Z\\u00C0-\\u024F]\\.\\s*|[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+|(?:van|von|vom|de|del|della|la|le|di|du|da)\\s+[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+)";
+      // "Berger 与 Luckman", "Margaret Stark 等人", "et. al", and full/particle names)
+      const capToken = "(?:[A-Z\\u00C0-\\u024F]\\.\\s*|[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+|(?:van\\s+de(?:r|n)?|de\\s+los|de\\s+la|van|von|vom|de|del|della|la|le|di|du|da)\\s+[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+)";
       const nameSeq = `${capToken}(?:\\s+${capToken}){0,2}`;
       const orgRe = tail.match(
         /((?:[A-Z][A-Za-z'&-]+\s+){1,6}(?:of|for|in|the|on)?\s*(?:[A-Z][A-Za-z'&-]+\s*){1,3})$/,
       );
       const en = tail.match(
         new RegExp(
-          `(?:^|[^\\w\\u00C0-\\u024F'\\u2019-])(${nameSeq}(?:\\s*(?:and|&|＆|和|与|及|,|、)\\s*${nameSeq}){0,4}(?:\\s*(?:et\\s+al\\.?|等人|等))?)\\s*$`,
+          `(?:^|[^\\w\\u00C0-\\u024F'\\u2019-])(${nameSeq}(?:\\s*(?:and|&|＆|和|与|及|,|、)\\s*${nameSeq}){0,4}(?:\\s*(?:et\\.?\\s+al\\.?|等人|等))?)\\s*$`,
           "i",
         ),
       );
@@ -1858,24 +2074,31 @@
         for (let i = 0; i < tokens.length; i++) {
           const w = tokens[i];
           const isCap = /^[A-Z\u00C0-\u024F]/.test(w);
-          const isConnOrPart = /^(?:van|von|vom|de|del|della|la|le|di|du|da|and|&|＆|和|与|及|et|al\.?|等人|等)$/i.test(w);
+          const isConnOrPart = /^(?:van|von|vom|de|del|della|la|le|di|du|da|and|&|＆|和|与|及|et\.?|al\.?|等人|等)$/i.test(w);
           if (!isCap && !isConnOrPart && !/^[A-Z\u00C0-\u024F].*[、,]$/.test(w)) start = i + 1;
         }
         cand = tokens.slice(start).join(" ").trim();
-        // Strip leading transition adverbs / prepositional phrases with commas (e.g. "Similarly, Voss et al.")
-        cand = cand
-          .replace(
-            /^(?:(?:Similarly|However|Thus|Hence|Therefore|Moreover|Furthermore|Instead|Indeed|Actually|Finally|First|Second|Third|Specifically|Notably|Interestingly|Importantly|Surprisingly|Conversely|Meanwhile|Nevertheless|Nonetheless|Consequently|Accordingly|Otherwise|Fortunately|Unfortunately|Likewise|Overall|Again|Alternatively|Crucially|Particularly|Especially|Typically|Generally|Usually|Often|Sometimes|Occasionally|Recently|Previously|Earlier|Later|Next|Then|Now|Here|There|Still|Yet|Also|Even|Only|Just|For\s+[A-Z][a-z]+),\s*)+/i,
-            "",
-          )
-          .replace(/^(?:See|As|In|By|For|From|Like|With|And|But|While|Since|Also|After|Cf\.?|MIT|Harvard|Stanford|Yale|Oxford|Cambridge|Nobel|Professor|Prof\.?|Dr\.?)\s+/i, "")
-          .replace(/^[A-Za-z]+,\s+(?=[A-Z\u00C0-\u024F][a-z\u00C0-\u024F]+\s+(?:et\s+al\.?|and|&|和|与|及))/i, (m, offset, str) => {
-            const w = m.replace(/,\s*$/, "").toLowerCase();
-            return /^(?:similarly|however|thus|hence|therefore|moreover|furthermore|instead|indeed|actually|finally|first|second|third|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|overall|again|alternatively|earlier|later|next|then|now|here|there|still|yet|also|even|only|just|example|instance|addition|contrast|fact|summary|short|conclusion|germany|china|america|france|japan|europe)$/.test(w)
-              ? ""
-              : m;
-          })
-          .trim();
+        // Strip leading transition adverbs / conjunctions / places separated by commas (tightened against greedy capture)
+        let prevCand = "";
+        while (cand !== prevCand) {
+          prevCand = cand;
+          cand = cand
+            .replace(/^(?:for\s+(?:example|instance|details|[A-Z][a-z]+)|in\s+(?:addition|contrast|fact|summary|short|conclusion|particular|general|turn|essence|practice|theory|reality|principle|retrospect)|on\s+the\s+other\s+hand|by\s+contrast|for\s+[A-Z][a-z]+),\s+/i, "")
+            .replace(/^(?:See|As|In|By|For|From|Like|With|And|But|While|Since|Also|After|Cf\.?|MIT|Harvard|Stanford|Yale|Oxford|Cambridge|Nobel|Professor|Prof\.?|Dr\.?|Although|Though|Whereas|Because|Unless|Until|Further|Strikingly|Relatedly)\s+/i, "")
+            .replace(/^([A-Za-z\u00C0-\u024F\s&]+),\s+(?=(?:and\s+|&\s*)?[A-Z\u00C0-\u024F])/i, (m, prefix) => {
+              const pTrim = prefix.trim();
+              if (nonAuthorLeadWordRe.test(pTrim)) return "";
+              // Multi-place / transition prefix ending in "and <Place>," before a single author ("United States, Germany and Sweden, Thelen")
+              const words = pTrim.split(/[\s,]+/).filter(Boolean);
+              if (words.length >= 2 && words.every((w) => /^(?:and|or|&|of|the|in)$/i.test(w) || nonAuthorLeadWordRe.test(w))) return "";
+              // Single adverb ending in "-ly" followed by comma + author clause ("Relatedly, Acquisti and Gross")
+              if (/ly$/i.test(pTrim) && pTrim.length >= 5) return "";
+              // Trailing comma right before "and/&, Author" when prefix is a non-surname word ("French, and Young")
+              return m;
+            })
+            .replace(/^(?:and|or|&)\s+/i, "")
+            .trim();
+        }
         // Strip leading bare CJK connectors attached to English names (e.g. "以及 Younkin 和 Kuppuswamy")
         cand = cand.replace(/^(?:以及|参照|参考|根据|依据|按照|正如|如同|例如|比如|参见|类似|而|但|且|如|见|据|按|像|和|与|及)+\s*/, "").trim();
         if (cand && /[A-Z\u00C0-\u024F]/.test(cand)) return cand;
@@ -1893,6 +2116,51 @@
       return "";
     };
 
+    const splitCitationSegments = (innerText) => {
+      // Split into alternating [{isSep:false, text}, {isSep:true, text}, ...] while preserving exact connectors
+      const splitRe = new RegExp(
+        `((?:18|19|20)\\d{2}[a-z]?(?:\\s*[:：]\\s*(?:pp?\\.?\\s*)?[\\d\\-–—ivxlcIVXLC]+)?|forthcoming|in\\s+press|n\\.\\s*d\\.)(\\s*[;；]\\s*|\\s*亦见\\s*|\\s*(?:[,，]?\\s*(?:and|or|&|＆|和|与|及|或)|、)\\s+(?=(?!(?:Ch(?:ap)?|Sec|Fig|Table|Vol|No|Ed|Panel|Appendix|Part|Eq(?:uation)?|Note|Model|And|Or|Cf|pp?\\.\\s*\\d|p\\.\\s*\\d|chapter|第|表)\\b)[A-Z\\u00C0-\\u024F\\u3400-\\u9fff])|\\s*,\\s*(?=(?!(?:Ch(?:ap)?|Sec|Fig|Table|Vol|No|Ed|Panel|Appendix|Part|Eq(?:uation)?|Note|Model|And|Or|Cf|pp?\\.\\s*\\d|p\\.\\s*\\d|chapter|the\\s+same|especially|esp\\.?|for\\s+(?:a|an|details|examples?|review|overview|further|this|discussion)|reviewed\\s+above|italics|original|compiled|cited|第|表|和第|以及第)\\b)[A-Z\\u00C0-\\u024F\\u3400-\\u9fff])|\\s+(?=[\\u4e00-\\u9fff]{2,5}(?:等|[\\s,，、]|(?:18|19|20)\\d{2})))`,
+        "gi",
+      );
+      const rawTokens = [];
+      let cur = 0;
+      let sm;
+      splitRe.lastIndex = 0;
+      while ((sm = splitRe.exec(innerText)) !== null) {
+        const sepStart = sm.index + sm[1].length;
+        const sepEnd = sm.index + sm[0].length;
+        const sepText = innerText.slice(sepStart, sepEnd);
+        // Do not split if this separator is a bare ";" handled below—both work identically as sep
+        if (sepStart > cur) rawTokens.push({ isSep: false, text: innerText.slice(cur, sepStart) });
+        if (sepText) {
+          const isPlainComma = /^\s*,\s*$/.test(sepText);
+          rawTokens.push({ isSep: true, text: isPlainComma ? "\u0001" : sepText });
+        }
+        cur = sepEnd;
+      }
+      if (cur < innerText.length) rawTokens.push({ isSep: false, text: innerText.slice(cur) });
+
+      // Further split remaining plain chunks on ";" / "；"
+      const finalTokens = [];
+      for (const tok of rawTokens) {
+        if (tok.isSep) {
+          finalTokens.push(tok);
+          continue;
+        }
+        const parts = tok.text.split(/([;；])/);
+        for (const p of parts) {
+          if (!p) continue;
+          finalTokens.push({ isSep: p === ";" || p === "；", text: p });
+        }
+      }
+      return finalTokens;
+    };
+
+    const zhTrailRe =
+      /\s*((?:的名录中|中引用的文献|所引用的著作|所讨论的|所述|的综述|的方法衡量|所言|原文强调|中的记录|中综述|构建并使用|定义的[^，；。）)]*|等人?|[,，]?\s*(?:尤其是?|特别是?)?第\s*\d+\s*[页章](?:和第\s*\d+\s*[页章])?|[,，]?\s*表\s*\d+(?:[-–]\d+)?[，,\s]*第\s*\d+\s*页))\s*$/;
+    const enTrailRe =
+      /(?:[,，;:]?\s+(?:for\s+(?:a\s+)?(?:reviews?|details|examples?|overview|summary|further\s+discussion|discussions?\s+of\s+[^;)]{1,40}|a\s+notable\s+exception|an\s+extended\s+discussion|this\s+argument|a\s+more\s+detailed\s+[^;)]{1,40})|reviewed\s+above|italics\s+in\s+original|original\s+emphasis|especially\s+pp?\.\s*[\d\-–—ivxlcIVXLC]+|chapters?\s+\d+(?:\s*(?:and|-|–)\s*\d+)?|ch\.\s*\d+))\s*\.?$/i;
+
     for (const tn of textNodes) {
       const src = tn.nodeValue;
       parenRe.lastIndex = 0;
@@ -1902,32 +2170,52 @@
       const frag = document.createDocumentFragment();
 
       while ((m = parenRe.exec(src)) !== null) {
-        const openP = m[1];
-        const inner = m[2];
-        const closeP = m[3];
-        if (!/(?:18|19|20)\d{2}[a-z]?/.test(inner)) continue;
+        const openP = m[1] || m[4];
+        const inner = m[2] !== undefined ? m[2] : m[5];
+        const closeP = m[3] || m[6];
+        if (!hasYearLikeRe.test(inner)) continue;
 
-        // Narrative citation: Author Name (1983) / Author (2017, 2018, 2019) / 边燕杰（2004）
+        // Square brackets are only allowed for narrative bracketed years like "Gawer and Cusumano [2002]"
         const innerTrim = inner.trim();
-        if (/^(?:18|19|20)\d{2}[a-z]?(?:\s*[:：,，]\s*(?:(?:pp?\.\s*)?[\d\-–—]+|(?:18|19|20)\d{2}[a-z]?))*$/.test(innerTrim)) {
+        const isNarrativeYearExpr =
+          /^(?:(?:18|19|20)\d{2}[a-z]?(?:\s*\/\s*(?:18|19|20)\d{2}[a-z]?)?|forthcoming|in\s+press|n\.\s*d\.)(?:\s*[:：,，;；]\s*(?:(?:pp?\.\s*|ch(?:ap)?\.?\s*|第\s*)?[\d\-–—ivxlcIVXLC]+(?:\s*(?:页|章)(?:和第\s*\d+\s*(?:页|章))?)?|(?:18|19|20)\d{2}[a-z]?|[a-z](?=\s*(?:[,，;；]|$))))*$/i.test(
+            innerTrim,
+          );
+        if (openP === "[" && !isNarrativeYearExpr) continue;
+
+        // Narrative citation: Author Name (1983) / Author (2017, 2018, 2019) / Author [2002] / 边燕杰（2004） / 李骏(2016;2018) / (1916/1944)
+        if (isNarrativeYearExpr) {
           const narrAuthor = extractNarrativeAuthor(src.slice(0, m.index));
           if (narrAuthor) {
-            const parts = inner.split(/(\s*[,，]\s*)/);
+            const parts = inner.split(/(\s*[,，;；]\s*)/);
             const nFrag = document.createDocumentFragment();
             let anyHit = false;
+            let lastNarrYearBase = "";
             nFrag.appendChild(document.createTextNode(openP));
             for (const part of parts) {
-              if (/^\s*[,，]\s*$/.test(part)) {
+              if (/^\s*[,，;；]\s*$/.test(part)) {
                 nFrag.appendChild(document.createTextNode(part));
                 continue;
               }
-              const ym = part.trim().match(/^((?:18|19|20)\d{2}[a-z]?)(?:\s*[:：].*)?$/);
-              const hit = ym ? lookupReference(refMap, narrAuthor, ym[1]) : null;
+              const pTrim = part.trim();
+              const slashYm = pTrim.match(/^((?:18|19|20)\d{2}[a-z]?)\s*\/\s*((?:18|19|20)\d{2}[a-z]?)$/);
+              const ym = !slashYm ? pTrim.match(/^((?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)(?:\s*[:：].*)?$/i) : null;
+              const compactLetter = !slashYm && !ym && lastNarrYearBase ? pTrim.match(/^([a-z])$/i) : null;
+              let hit = null;
+              if (slashYm) {
+                hit = lookupReference(refMap, narrAuthor, slashYm[2]) || lookupReference(refMap, narrAuthor, slashYm[1]);
+                if (hit) lastNarrYearBase = slashYm[2].slice(0, 4);
+              } else if (ym) {
+                hit = lookupReference(refMap, narrAuthor, ym[1]);
+                if (hit && /^\d{4}/.test(ym[1])) lastNarrYearBase = ym[1].slice(0, 4);
+              } else if (compactLetter) {
+                hit = lookupReference(refMap, narrAuthor, lastNarrYearBase + compactLetter[1]);
+              }
               if (hit) {
                 const lead = (part.match(/^\s*/) || [""])[0];
                 const trail = (part.match(/\s*$/) || [""])[0];
                 if (lead) nFrag.appendChild(document.createTextNode(lead));
-                nFrag.appendChild(mkRefBtn(part.trim(), hit));
+                nFrag.appendChild(mkRefBtn(pTrim, hit));
                 if (trail) nFrag.appendChild(document.createTextNode(trail));
                 anyHit = true;
               } else {
@@ -1944,41 +2232,25 @@
             }
           }
         }
+        if (openP === "[") continue;
 
-        // Expand comma-separated multi-work citations (e.g. "Bakos and Bailey 1997, Parker and Van Alstyne 2005",
-        // "Burtch et al. 2013, 2015, Rhue 2015") and missing semicolons between consecutive Chinese author-year items
-        const expandedInner = inner
-          .replace(
-            /((?:18|19|20)\d{2}[a-z]?(?:\s*[:：]\s*(?:pp?\.\s*)?[\d\-–—]+)?)\s*,\s*(?=(?!(?:Ch(?:ap)?|Sec|Fig|Table|Vol|No|Ed|Panel|Appendix|Part|Eq(?:uation)?|Note|Model|And|Or|Cf)\b)[A-Z\u3400-\u9fff])/g,
-            "$1\u0001",
-          )
-          .replace(
-            /((?:18|19|20)\d{2}[a-z]?)\s+(?=[\u4e00-\u9fff]{2,5}(?:等|[\s,，、]|(?:18|19|20)\d{2}))/g,
-            "$1\u0000",
-          );
-        const segs = expandedInner.split(/([;；\u0000\u0001])/);
+        const tokens = splitCitationSegments(inner);
         let parenChanged = false;
         let lastAuthor = "";
+        let lastYearBase = "";
         const segFrag = document.createDocumentFragment();
         segFrag.appendChild(document.createTextNode(openP));
 
-        for (let si = 0; si < segs.length; si++) {
-          const seg = segs[si];
-          if (seg === ";" || seg === "；") {
-            segFrag.appendChild(document.createTextNode(seg));
-            continue;
-          }
-          if (seg === "\u0001") {
-            segFrag.appendChild(document.createTextNode(", "));
-            continue;
-          }
-          if (seg === "\u0000") {
-            segFrag.appendChild(document.createTextNode(" "));
+        for (let si = 0; si < tokens.length; si++) {
+          const tok = tokens[si];
+          const seg = tok.text;
+          if (tok.isSep) {
+            segFrag.appendChild(document.createTextNode(seg === "\u0001" ? ", " : seg));
             continue;
           }
           const leadWs = (seg.match(/^\s*/) || [""])[0];
           const trailWs = (seg.match(/\s*$/) || [""])[0];
-          const trimmed = seg.trim();
+          let trimmed = seg.trim();
 
           // Glued 8-digit years (e.g. "彭泗清 20002003" -> "2000" & "2003")
           const gluedYrs = trimmed.match(/^(.+?)[,，\s]*((?:18|19|20)\d{2})((?:18|19|20)\d{2})$/);
@@ -1993,33 +2265,49 @@
               segFrag.appendChild(h2 ? mkRefBtn(gluedYrs[3], h2) : document.createTextNode(gluedYrs[3]));
               if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
               lastAuthor = aText;
+              lastYearBase = gluedYrs[3];
               parenChanged = true;
               continue;
             }
           }
 
-          // Match "Author, 1993" / "Author 1970, 1971, 1976" / "边燕杰，2004" / "边燕杰等2011"
+          // Strip trailing Chinese/English explanatory clauses before matching year (restored outside button as trailPlain)
+          let strippedTrail = "";
+          let ztm;
+          while ((ztm = trimmed.match(zhTrailRe)) !== null && ztm[1]) {
+            strippedTrail = ztm[0] + strippedTrail;
+            trimmed = trimmed.slice(0, ztm.index).trim();
+          }
+          const etm = !strippedTrail ? trimmed.match(enTrailRe) : null;
+          if (etm) {
+            strippedTrail = etm[0];
+            trimmed = trimmed.slice(0, etm.index).trim();
+          }
+
+          // Match "Author, 1993" / "Author 1970, 1971, 1976" / "Kuran，1991、1995、1997" / "Author, 2016a,b" / "边燕杰，2004"
           const multiCm = trimmed.match(
-            /^([^,，\d]+?)([,，\s]+)((?:18|19|20)\d{2}[a-z]?(?:\s*[,，]\s*(?:18|19|20)\d{2}[a-z]?)+)$/,
+            /^([^,，\d]+?)([,，\s]+)((?:18|19|20)\d{2}[a-z]?(?:\s*[,，、]\s*(?:(?:18|19|20)\d{2}[a-z]?|[a-z]))+)$/i,
           );
           const locatorRe =
-            "(?:\\s*[:：,，]\\s*(?:(?:pp?\\.?|chaps?\\.?|ch\\.?|secs?\\.?|figs?\\.?|tables?\\.?|esp\\.?|vol\\.?|no\\.?|n\\.?)\\s*)?[\\d\\-–—\\s,，a-zA-Z.]{1,36})?\\.?$";
+            "(?:\\s*[:：,，]\\s*(?:(?:pp?\\.?|chaps?\\.?|ch\\.?|secs?\\.?|figs?\\.?|tables?\\.?|esp\\.?|vol\\.?|no\\.?|n\\.?|第)\\s*)?[\\d\\-–—\\s,，a-zA-Z.页章表]+)?\\.?$";
           const cm = !multiCm
             ? trimmed.match(
                 new RegExp(
-                  `^(.+?)[,，\\s]+(?:[\\[(](?:18|19|20)\\d{2}[\\])]\\s+)?((?:18|19|20)\\d{2}[a-z]?)${locatorRe}`,
+                  `^(.+?)[,，\\s]+(?:[\\[(](?:18|19|20)\\d{2}[\\])]\\s+)?((?:18|19|20)\\d{2}[a-z]?(?:\\s*(?:\\/|\\s*[\\[(])\\s*(?:18|19|20)\\d{2}[a-z]?\\s*[\\])]?)?|forthcoming|in\\s+press|n\\.\\s*d\\.)${locatorRe}`,
+                  "i",
                 ),
               ) || trimmed.match(/^([\u4e00-\u9fff]{2,6}等?)\s*((?:18|19|20)\d{2}[a-z]?)$/)
             : null;
           const yrOnly =
             !multiCm && !cm
-              ? trimmed.match(/^((?:18|19|20)\d{2}[a-z]?)(?:\s*[:：,，]\s*(?:pp?\.\s*)?[\d\-–—\s,，]+)?$/)
+              ? trimmed.match(/^((?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)(?:\s*[:：,，]\s*(?:pp?\.\s*|第\s*)?[\d\-–—\s,，ivxlcIVXLC页章]+)?$/i)
               : null;
+          const letterOnly = !multiCm && !cm && !yrOnly && lastYearBase ? trimmed.match(/^([a-z])$/i) : null;
 
           if (multiCm) {
             const aText = multiCm[1].trim();
             const aSep = multiCm[2];
-            const yrs = multiCm[3].split(/(\s*[,，]\s*)/);
+            const yrs = multiCm[3].split(/(\s*[,，、]\s*)/);
             const mkBtn = (label, refEntry) =>
               createInlineRefEl(
                 "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : ""),
@@ -2029,23 +2317,29 @@
                 `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
               );
             let anyHit = false;
+            let localYearBase = "";
             const tempFrag = document.createDocumentFragment();
             if (leadWs) tempFrag.appendChild(document.createTextNode(leadWs));
             tempFrag.appendChild(document.createTextNode(aText + aSep));
             for (const part of yrs) {
-              if (/^\s*[,，]\s*$/.test(part)) {
+              if (/^\s*[,，、]\s*$/.test(part)) {
                 tempFrag.appendChild(document.createTextNode(part));
                 continue;
               }
-              const hit = lookupReference(refMap, aText, part);
+              const pTrim = part.trim();
+              const yrQuery = /^\d{4}/.test(pTrim) ? pTrim : localYearBase ? localYearBase + pTrim : "";
+              const hit = yrQuery ? lookupReference(refMap, aText, yrQuery) : null;
               if (hit) {
-                tempFrag.appendChild(mkBtn(part, hit));
+                if (/^\d{4}/.test(pTrim)) localYearBase = pTrim.slice(0, 4);
+                tempFrag.appendChild(mkBtn(pTrim, hit));
                 anyHit = true;
                 lastAuthor = aText;
+                lastYearBase = localYearBase;
               } else {
                 tempFrag.appendChild(document.createTextNode(part));
               }
             }
+            if (strippedTrail) tempFrag.appendChild(document.createTextNode(strippedTrail));
             if (trailWs) tempFrag.appendChild(document.createTextNode(trailWs));
             if (anyHit) {
               segFrag.appendChild(tempFrag);
@@ -2058,10 +2352,21 @@
 
           let entry = null;
           if (cm) {
-            entry = lookupReference(refMap, cm[1], cm[2]);
+            const yrTok = cm[2];
+            if (yrTok.includes("/")) {
+              const [y1, y2] = yrTok.split("/").map((x) => x.trim());
+              entry = lookupReference(refMap, cm[1], y2) || lookupReference(refMap, cm[1], y1);
+              if (entry) lastYearBase = y2.slice(0, 4);
+            } else {
+              entry = lookupReference(refMap, cm[1], yrTok);
+              if (entry && /^\d{4}/.test(yrTok)) lastYearBase = yrTok.slice(0, 4);
+            }
             if (entry) lastAuthor = cm[1];
           } else if (yrOnly && lastAuthor) {
             entry = lookupReference(refMap, lastAuthor, yrOnly[1]);
+            if (entry && /^\d{4}/.test(yrOnly[1])) lastYearBase = yrOnly[1].slice(0, 4);
+          } else if (letterOnly && lastAuthor && lastYearBase) {
+            entry = lookupReference(refMap, lastAuthor, lastYearBase + letterOnly[1]);
           }
 
           if (entry) {
@@ -2071,15 +2376,15 @@
               : "";
             let leadPlain = "";
             let btnLabel = trimmed;
-            let trailPlain = "";
+            let trailPlain = strippedTrail;
             if (cm && btnLabel.endsWith(".")) {
               btnLabel = btnLabel.slice(0, -1);
-              trailPlain = ".";
+              trailPlain = "." + trailPlain;
             }
             const sigMatch =
               cm &&
               btnLabel.match(
-                /^((?:(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|as\s+in|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from|参见|见|如|另见|引自|详见|例如)[,，:\s]+)+)(.+)$/i,
+                /^((?:(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|and|or|further|strikingly|including|as(?:\s+in)?|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|collected\s+in\s+directories\s+of|directories\s+of|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from)[,，:\s]+|(?:参见|另见|引自|详见|例如|比如|例见|即如|收录于|根据|依据|以及)[,，:\s]*|(?:见|如|按|或)[,，:\s]+)+)(.+)$/i,
               );
             if (sigMatch && sigMatch[2]) {
               leadPlain = sigMatch[1];
@@ -2090,8 +2395,12 @@
                 leadPlain = zhLead[1];
                 btnLabel = btnLabel.slice(leadPlain.length);
               }
-            } else if (cm && !/[\u3400-\u9fff]/.test(btnLabel)) {
-              const clauseRe = /\b(?:see|in|by|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z])/gi;
+            } else if (
+              cm &&
+              !/[\u3400-\u9fff]/.test(btnLabel) &&
+              !/^(?:(?:U\.?\s*S\.?|U\.?\s*K\.?)\s+)?(?:The\s+)?[A-Z][A-Za-z.&'-]*(?:\s+(?:of|for|the|and|on|[A-Z][A-Za-z.&'-]*)){0,6}\s+(?:Department|Ministry|Bureau|Office|Commission|Bank|Association|Institute|University|Organization|Organisation|Federation|Council|Committee|Board|Agency|Authority|Fund|Consortium)\b/.test(btnLabel)
+            ) {
+              const clauseRe = /\b(?:see|in|by|of|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z\u00C0-\u024F])/gi;
               let lastEnd = -1;
               let clm;
               while ((clm = clauseRe.exec(btnLabel)) !== null) {

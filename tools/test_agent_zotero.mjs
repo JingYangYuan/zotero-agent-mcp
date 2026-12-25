@@ -2944,11 +2944,12 @@ await test("reader.js footnote map prevents per-page cross-matching, supports le
     replaceWith(frag) {
       const parent = this.parentElement;
       if (!parent) return;
-      const idx = parent.children.indexOf(this);
+      const list = parent.childNodes || parent.children;
+      const idx = list.indexOf(this);
       if (idx === -1) return;
       const items = frag.nodeType === 11 ? frag.children : [frag];
       for (const it of items) it.parentElement = parent;
-      parent.children.splice(idx, 1, ...items);
+      list.splice(idx, 1, ...items);
     },
   });
   const makeEl = (tag) => {
@@ -2981,7 +2982,11 @@ await test("reader.js footnote map prevents per-page cross-matching, supports le
         nodeType: 11,
         children: [],
         appendChild(c) {
-          frag.children.push(c);
+          if (c && c.nodeType === 11) {
+            frag.children.push(...c.children);
+          } else {
+            frag.children.push(c);
+          }
           return c;
         },
       };
@@ -2990,7 +2995,7 @@ await test("reader.js footnote map prevents per-page cross-matching, supports le
     createTreeWalker: (root) => {
       const nodes = [];
       const walk = (node) => {
-        for (const c of node.children || []) {
+        for (const c of node.childNodes || node.children || []) {
           if (c.nodeType === 3) nodes.push(c);
           else walk(c);
         }
@@ -3099,6 +3104,386 @@ await test("reader.js footnote map prevents per-page cross-matching, supports le
   assert.equal(endnoteMap.isPerPage, false, "highNum >= 11 must prevent false per-page mode");
   assert.equal(lookupFootnote(endnoteMap, 2, "②")?.id, "en_2", "endnote mode must keep byGlobal fallback");
   assert.equal(lookupFootnote(endnoteMap, 2, "12")?.id, "en_12");
+});
+
+await test("reader.js citation matching fixes hyphens, folded Latin, 4F7HX9WP multi-cites, refMap parsing & numeric math guards", () => {
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const s1 = readerJs.indexOf("  function extractLeadingRefNums(");
+  const e1 = readerJs.indexOf("\n  function clearRefTargetHighlight(", s1);
+  const s2 = readerJs.indexOf("  function createInlineRefEl(");
+  const e2 = readerJs.indexOf("\n  function updateBlockTranslation(", s2);
+  assert.ok(s1 > 0 && e1 > s1 && s2 > e1 && e2 > s2, "could not slice citation helpers from reader.js");
+
+  const makeNode = (type, value = "") => ({
+    nodeType: type,
+    nodeValue: value,
+    parentElement: null,
+    children: [],
+    replaceWith(frag) {
+      const parent = this.parentElement;
+      if (!parent) return;
+      const list = parent.childNodes || parent.children;
+      const idx = list.indexOf(this);
+      if (idx === -1) return;
+      const items = frag.nodeType === 11 ? frag.children : [frag];
+      for (const it of items) it.parentElement = parent;
+      list.splice(idx, 1, ...items);
+    },
+  });
+  const matchesSimple = (el, sel) => {
+    const s = sel.trim();
+    if (!s) return false;
+    const cls = el.className ? el.className.split(/\s+/).filter(Boolean) : [];
+    const m = s.match(/^([a-z0-9]+)?(?:\.([a-z0-9_-]+))?$/i);
+    if (!m) return false;
+    if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+    if (m[2] && !cls.includes(m[2])) return false;
+    return true;
+  };
+  const makeEl = (tag, className = "") => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className,
+      dataset: {},
+      textContent: "",
+      title: "",
+      childNodes: [],
+      get children() {
+        return el.childNodes.filter((c) => c.nodeType === 1);
+      },
+      parentElement: null,
+      get firstElementChild() {
+        return el.childNodes.find((c) => c.nodeType === 1) || null;
+      },
+      classList: { contains: (c) => el.className.split(/\s+/).includes(c) },
+      setAttribute() {},
+      closest(sel) {
+        const sels = sel.split(/\s*,\s*/);
+        let cur = el;
+        while (cur) {
+          if (cur.nodeType === 1 && sels.some((s) => matchesSimple(cur, s))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      addEventListener() {},
+      appendChild(child) {
+        if (child.nodeType === 11) {
+          for (const it of child.children) {
+            it.parentElement = el;
+            el.childNodes.push(it);
+          }
+        } else {
+          child.parentElement = el;
+          el.childNodes.push(child);
+        }
+        return child;
+      },
+      replaceWith(frag) {
+        const parent = this.parentElement;
+        if (!parent) return;
+        const idx = parent.childNodes.indexOf(this);
+        if (idx === -1) return;
+        const items = frag.nodeType === 11 ? frag.children : [frag];
+        for (const it of items) it.parentElement = parent;
+        parent.childNodes.splice(idx, 1, ...items);
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const c of node.childNodes || []) {
+            if (c.nodeType === 1) {
+              if (matchesSimple(c, sel)) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  };
+  const fakeDoc = {
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (v) => makeNode(3, v),
+    createDocumentFragment: () => {
+      const frag = {
+        nodeType: 11,
+        children: [],
+        appendChild(c) {
+          if (c && c.nodeType === 11) {
+            frag.children.push(...c.children);
+          } else {
+            frag.children.push(c);
+          }
+          return c;
+        },
+      };
+      return frag;
+    },
+    createTreeWalker: (root) => {
+      const nodes = [];
+      const walk = (node) => {
+        for (const c of node.childNodes || node.children || []) {
+          if (c.nodeType === 3) nodes.push(c);
+          else walk(c);
+        }
+      };
+      walk(root);
+      let idx = 0;
+      return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+    },
+  };
+  const citeCtx = {
+    document: fakeDoc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    Map,
+    Set,
+    RegExp,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    parseInt,
+    Boolean,
+    jumpToReferenceBlock() {},
+  };
+  vm.runInContext(
+    `${readerJs.slice(s1, e1)}\n${readerJs.slice(s2, e2)}\nglobalThis.C = { buildReferenceMap, lookupReference, enhanceNumericRefsInEl, enhanceAuthorYearRefsInEl };`,
+    vm.createContext(citeCtx),
+  );
+  const { buildReferenceMap, lookupReference, enhanceNumericRefsInEl, enhanceAuthorYearRefsInEl } = citeCtx.C;
+
+  const collectRefs = (root) => {
+    const hits = [];
+    const walk = (node) => {
+      for (const c of node.childNodes || node.children || []) {
+        if (c.nodeType === 1) {
+          if (c.className && c.className.includes("cc-author-ref")) {
+            hits.push({ id: c.dataset.refId, label: c.textContent, title: c.title });
+          }
+          walk(c);
+        }
+      }
+    };
+    walk(root);
+    return hits;
+  };
+  const flattenText = (node) => {
+    if (node.nodeType === 3) return node.nodeValue;
+    const kids = node.childNodes || node.children || [];
+    return kids.length ? kids.map(flattenText).join("") : (node.textContent || "");
+  };
+
+  // Build comprehensive reference map covering all #33 fixes
+  const refBlocks = [
+    { id: "r_ioo", type: "reference", text: "The Internet of Ownership, 2016. Directory. Available at: <https://ioo.coop/directory/>." },
+    { id: "r_pcc", type: "reference", text: "Platform Cooperativism Consortium, 2021. Directory. Available at: <https://directory.platform.coop/>." },
+    { id: "r_ben", type: "reference", text: "Ben-Ner, A. 1988. Comparative empirical observations on worker-owned and capitalist firms." },
+    { id: "r_pet", type: "reference", text: "Peticca-Harris, A., deGama, N., & Ravishankar, M. N. 2018. Postcapitalist precarious work." },
+    { id: "r_euo", type: "reference", text: "EU-OSHA. 2015a. A review on the future of work." },
+    { id: "r_cal", type: "reference", text: "Çalışkan, K., & Callon, M. 2009. Economization, part 1." },
+    { id: "r_odo", type: "reference", text: "O'Donovan, C. 2016. Uber driver lawsuits." },
+    { id: "r_del", type: "reference", text: "Deliveroo. 2021. Annual report." },
+    { id: "r_alj", type: "reference", text: "Al Jazeera. 2017. Gig economy report." },
+    { id: "r_usd", type: "reference", text: "U.S. Department of Labor. 2015. Misclassification guide." },
+    { id: "r_no", type: "reference", text: "World Bank. No. 12077, (2006b). Policy Research Working Paper." },
+    { id: "r_rng", type: "reference", text: "Autor, D., Chin, C., Salomons, A., & Seegmiller, B. 2024. New Frontiers: The Origins and Content of New Work, 1940–2018 [J]. QJE, 2024." },
+    { id: "r_iso", type: "reference", text: "OECD. 2016-01-28. Automation and Independent Work." },
+    { id: "r_sch", type: "reference", text: "Schumpeter, J. A. [1911 (1934)]. The Theory of Economic Development." },
+    { id: "r_fc", type: "reference", text: "Cortés, P., & Pan, J. Forthcoming. Children and the Remaining Gender Gap in the 2000s." },
+    { id: "r_ip", type: "reference", text: "Fairhurst, G., & Cooren, F. In press. Leadership as hybrid." },
+    { id: "r_nd", type: "reference", text: "US Energy Information Administration. n.d. Electricity overview." },
+    { id: "r_ilo1", type: "reference", text: "ILO. 2014. World of Work Report." },
+    { id: "r_ilo2", type: "reference", text: "–. 2015a. Non-standard forms of employment." },
+    { id: "r_ev", type: "reference", text: "D. S. Evans. 2003. Some Empirical Aspects of Multi-sided Platform Industries." },
+    { id: "r_bls", type: "reference", text: "U.S. Bureau of Labor Statistics. 2018. Contingent and Alternative Employment Arrangements." },
+    { id: "r_cyr", type: "reference", text: "Гимпельсон, В. Е. 2019. Рынок труда в России." },
+    { id: "r_kur1", type: "reference", text: "Kuran, T. 1991. Now out of never." },
+    { id: "r_kur2", type: "reference", text: "Kuran, T. 1995. Private truths, public lies." },
+    { id: "r_kur3", type: "reference", text: "Kuran, T. 1997. Islam and Mammon." },
+    { id: "r_lj1", type: "reference", text: "李骏. 2016. 社会网络与收入." },
+    { id: "r_lj2", type: "reference", text: "李骏. 2018. 城市化与流动." },
+    { id: "r_a16a", type: "reference", text: "Acemoglu, D. 2016a. Robots and jobs." },
+    { id: "r_a16b", type: "reference", text: "Acemoglu, D. 2016b. Tasks and automation." },
+    { id: "r_gaw", type: "reference", text: "Gawer, A., & Cusumano, M. A. [2002]. Platform Leadership." },
+    { id: "r_pol", type: "reference", text: "Polanyi, K. 1944/2001. The Great Transformation." },
+    { id: "r_gil", type: "reference", text: "Gilson, R., Sabel, C., & Scott, R. 2009. Contracting for Innovation." },
+    { id: "r_lan", type: "reference", text: "Landes, D. 1998. The Wealth and Poverty of Nations." },
+    { id: "r_col", type: "reference", text: "Colfer, L. J., & Baldwin, C. Y. 2016. The mirroring hypothesis." },
+    { id: "r_hur", type: "reference", text: "Hurst, E., & Pugsley, B. W. 2015. Non-pecuniary benefits." },
+    { id: "r_bel", type: "reference", text: "Bellon, A., et al. 2021. Personal wealth and entrepreneurship." },
+    { id: "r_n1", type: "reference", text: "[1] First numeric reference." },
+    { id: "r_n3", type: "reference", text: "[3] Third numeric reference." },
+    { id: "r_n4", type: "reference", text: "[4] Fourth numeric reference." },
+    { id: "r_n13", type: "reference", text: "[13] Thirteenth numeric reference." },
+    { id: "r_n14", type: "reference", text: "[14] Fourteenth numeric reference." },
+  ];
+  const rm = buildReferenceMap(refBlocks);
+
+  // 1. Hyphenated surnames, folded Latin, domains, org spacing & dot-initial orgs
+  assert.equal(lookupReference(rm, "Ben-Ner", "1988")?.id, "r_ben");
+  assert.equal(lookupReference(rm, "Ben\u2010Ner", "1988")?.id, "r_ben");
+  assert.equal(lookupReference(rm, "Peticca-Harris et al.", "2018")?.id, "r_pet");
+  assert.equal(lookupReference(rm, "EU-OSHA", "2015a")?.id, "r_euo");
+  assert.equal(lookupReference(rm, "Caliskan & Callon", "2009")?.id, "r_cal");
+  assert.equal(lookupReference(rm, "O’Donovan", "2016")?.id, "r_odo");
+  assert.equal(lookupReference(rm, "Deliveroo.co.uk", "2021")?.id, "r_del");
+  assert.equal(lookupReference(rm, "AlJazeera", "2017")?.id, "r_alj");
+  assert.equal(lookupReference(rm, "U.S Department of Labor", "2015")?.id, "r_usd");
+
+  // 2. buildReferenceMap parsing fixes
+  assert.ok(rm.byId.get("r_ioo").text.includes("https://ioo.coop/directory/"), "angle-bracket URL must be preserved");
+  assert.equal(rm.byId.get("r_no").yearBase, "2006", "No. 12077 must not be parsed as year 2077");
+  assert.equal(rm.byId.get("r_rng").yearBase, "2024", "1940–2018 title range must not steal publication year 2024");
+  assert.equal(rm.byId.get("r_iso").yearBase, "2016", "ISO date 2016-01-28 must parse year 2016");
+  assert.equal(lookupReference(rm, "Schumpeter", "1934")?.id, "r_sch");
+  assert.equal(lookupReference(rm, "Schumpeter", "1911")?.id, "r_sch");
+  assert.equal(rm.byId.get("r_fc").yearBase, "forthcoming", "forthcoming must not grab 2000s decade");
+  assert.equal(lookupReference(rm, "Cortés and Pan", "forthcoming")?.id, "r_fc");
+  assert.equal(lookupReference(rm, "Fairhurst & Cooren", "in press")?.id, "r_ip");
+  assert.equal(lookupReference(rm, "US Energy Information Administration", "n.d.")?.id, "r_nd");
+  assert.equal(lookupReference(rm, "ILO", "2015a")?.id, "r_ilo2", "en-dash ditto must inherit ILO");
+  assert.equal(rm.byId.get("r_ev").firstSurname, "evans");
+  assert.equal(rm.byId.get("r_bls").firstSurname, "us");
+  assert.equal(rm.byId.get("r_cyr").firstSurname, "гимпельсон");
+
+  // 3. 4F7HX9WP multi-cites, Chinese wrappers, variants, narrative comma guard & long parens
+  const checkAuthorYear = (text) => {
+    const root = makeEl("div");
+    root.appendChild(makeNode(3, text));
+    enhanceAuthorYearRefsInEl(root, "b1", rm);
+    return { hits: collectRefs(root), flat: flattenText(root) };
+  };
+
+  const en4f = checkAuthorYear("(collected in directories of The Internet of Ownership, 2016 and Platform Cooperativism Consortium, 2021)");
+  assert.deepEqual(en4f.hits.map((h) => h.id), ["r_ioo", "r_pcc"]);
+  assert.equal(en4f.flat, "(collected in directories of The Internet of Ownership, 2016 and Platform Cooperativism Consortium, 2021)");
+
+  const zh4f = checkAuthorYear("（收录于 The Internet of Ownership, 2016 和 Platform Cooperativism Consortium, 2021 的名录中）");
+  assert.deepEqual(zh4f.hits.map((h) => h.id), ["r_ioo", "r_pcc"]);
+  assert.deepEqual(zh4f.hits.map((h) => h.label), ["The Internet of Ownership, 2016", "Platform Cooperativism Consortium, 2021"]);
+  assert.equal(zh4f.flat, "（收录于 The Internet of Ownership, 2016 和 Platform Cooperativism Consortium, 2021 的名录中）");
+
+  const orMulti = checkAuthorYear("(Hurst and Pugsley, 2015 or Bellon et al., 2021)");
+  assert.deepEqual(orMulti.hits.map((h) => h.id), ["r_hur", "r_bel"]);
+
+  const kuran = checkAuthorYear("（Kuran，1991、1995、1997）");
+  assert.deepEqual(kuran.hits.map((h) => h.id), ["r_kur1", "r_kur2", "r_kur3"]);
+
+  const lijun = checkAuthorYear("李骏(2016;2018)");
+  assert.deepEqual(lijun.hits.map((h) => h.id), ["r_lj1", "r_lj2"]);
+
+  const compact = checkAuthorYear("(Acemoglu, 2016a,b)");
+  assert.deepEqual(compact.hits.map((h) => h.id), ["r_a16a", "r_a16b"]);
+
+  const brkYr = checkAuthorYear("Gawer and Cusumano [2002]");
+  assert.deepEqual(brkYr.hits.map((h) => h.id), ["r_gaw"]);
+
+  const slashYr = checkAuthorYear("Polanyi (1944/2001)");
+  assert.deepEqual(slashYr.hits.map((h) => h.id), ["r_pol"]);
+
+  const etAlTypo = checkAuthorYear("(Gilson et. al, 2009)");
+  assert.deepEqual(etAlTypo.hits.map((h) => h.id), ["r_gil"]);
+
+  const zhCh = checkAuthorYear("Landes (1998, 第19章和第20章)");
+  assert.deepEqual(zhCh.hits.map((h) => h.id), ["r_lan"]);
+
+  const narrComma = checkAuthorYear("Although, Colfer and Baldwin (2016)");
+  assert.deepEqual(narrComma.hits.map((h) => h.id), ["r_col"]);
+
+  // Long parenthetical (>220 and <=520 chars) still links cleanly
+  const longParen =
+    "(see Ben-Ner, 1988; Peticca-Harris et al., 2018; EU-OSHA, 2015a; Caliskan & Callon, 2009; O’Donovan, 2016; Deliveroo.co.uk, 2021; AlJazeera, 2017; U.S Department of Labor, 2015; Platform Cooperativism Consortium, 2021; The Internet of Ownership, 2016; Hurst and Pugsley, 2015)";
+  assert.ok(longParen.length > 220 && longParen.length <= 520, `len=${longParen.length}`);
+  const longRes = checkAuthorYear(longParen);
+  assert.ok(
+    longRes.hits.map((h) => h.id).includes("r_ben") &&
+      longRes.hits.map((h) => h.id).includes("r_pet") &&
+      longRes.hits.map((h) => h.id).includes("r_euo") &&
+      longRes.hits.length >= 10,
+    `expected >=10 hits in long paren, got ${JSON.stringify(longRes.hits.map((h) => h.id))}`,
+  );
+
+  // 4. enhanceNumericRefsInEl: chained sup [3][4] & [13][14] link; math interval $[0,1]$ MUST NOT link
+  const numRoot = makeEl("div");
+  const supEl = makeEl("sup");
+  supEl.textContent = "[3][4]";
+  supEl.appendChild(makeNode(3, "[3][4]"));
+  numRoot.appendChild(supEl);
+  const mathSupWrap = makeEl("span", "cc-math-inline");
+  mathSupWrap.textContent = "[13][14]";
+  const mathSupInner = makeEl("sup");
+  mathSupInner.textContent = "[13][14]";
+  mathSupInner.appendChild(makeNode(3, "[13][14]"));
+  mathSupWrap.appendChild(mathSupInner);
+  numRoot.appendChild(mathSupWrap);
+  const mathInterval = makeEl("span", "cc-math-inline");
+  mathInterval.appendChild(makeNode(3, "[0,1]"));
+  numRoot.appendChild(mathInterval);
+
+  enhanceNumericRefsInEl(numRoot, "b2", rm);
+  const numHits = collectRefs(numRoot);
+  assert.deepEqual(numHits.map((h) => h.id), ["r_n3", "r_n4", "r_n13", "r_n14"], "must link chained sup citations and never mislink math [0,1]");
+});
+
+test("cache.js detects corrupted/truncated translations and prefs exposes one-click rescan", () => {
+  const pluginRoot = path.join(rootDir, "plugin/agent-zotero");
+  const cacheCode = fs.readFileSync(path.join(pluginRoot, "core/cache.js"), "utf8");
+  const cacheCtx = {
+    module: { exports: {} },
+    PathUtils: { join: (...parts) => parts.join("/") },
+    Zotero: { Profile: { dir: "/mock" }, logError: () => {} },
+    IOUtils: {},
+  };
+  cacheCtx.globalThis = cacheCtx;
+  vm.runInNewContext(cacheCode, cacheCtx);
+  const { inspectTranslationHealth } = cacheCtx.CLICompanionCache;
+
+  const healthyDoc = {
+    blocks: [
+      { id: "b1", type: "paragraph", text: "This study builds on Acemoglu (2018) and Autor (2019) to show clear labor market polarization across urban districts over several decades." },
+      { id: "b2", type: "paragraph", text: "The authors interviewed forty platform workers during the spring fieldwork and documented how algorithmic dispatch reshapes daily schedules across the city.5" },
+    ],
+  };
+  const healthyTr = {
+    b1: "本文基于 Acemoglu（2018）和 Autor（2019）的研究，揭示了数十年来城市地区的劳动力市场极化现象。",
+    b2: "作者在春季田野调查中访谈了四十名平台劳动者，并记录了算法派单如何重塑整座城市的日常工作安排。5",
+  };
+  assert.equal(inspectTranslationHealth(healthyDoc, healthyTr).corrupted, false);
+
+  // Empty parentheses + year loss (836ULNPN-style)
+  const emptyParenTr = {
+    b1: "本文基于（  ）和（  ）的研究，揭示了劳动力市场极化现象。",
+    b2: healthyTr.b2,
+  };
+  const epRes = inspectTranslationHealth(healthyDoc, emptyParenTr);
+  assert.equal(epRes.corrupted, true);
+  assert.ok(epRes.emptyParens >= 2 && epRes.yearLoss >= 1);
+
+  // Truncated mid-sentence / dangling paren (LCZEUR8C / T4PD6SSL-style)
+  const longDoc = {
+    blocks: [{ id: "b1", type: "paragraph", text: "A".repeat(400) + "." }],
+  };
+  assert.equal(inspectTranslationHealth(longDoc, { b1: "这是一个在半截截断的译文（Pacanowsky & O’Donnell-Trujillo, 1983;" }).corrupted, true);
+  assert.equal(inspectTranslationHealth(longDoc, { b1: "图 4 看起来类似于极化的图形，工资持续上升" }).corrupted, true);
+
+  // Block ID drift (KJAS3UN5-style)
+  assert.equal(inspectTranslationHealth(longDoc, { b1: "$$\\frac{x}{y} = z$$" }).drift, 1);
+
+  // LLM meta-note (RT78U4FL-style)
+  assert.equal(inspectTranslationHealth(healthyDoc, { b1: "（注：本段译文已并入上文，此处保留原块结构：）" }).metaNotes, 1);
+
+  // Preferences & companion wiring
+  const prefsXhtml = fs.readFileSync(path.join(pluginRoot, "prefs/preferences.xhtml"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(pluginRoot, "prefs/preferences.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(pluginRoot, "core/companion.js"), "utf8");
+  assert.ok(prefsXhtml.includes('id="az-tr-health-text"') && prefsXhtml.includes('id="az-btn-rescan-tr"'));
+  assert.ok(prefsJs.includes("scanTranslationHealth") && prefsJs.includes("trHealthBad"));
+  assert.ok(companionJs.includes("scanTranslationHealth: () => Cache.scanTranslationHealth()"));
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);
