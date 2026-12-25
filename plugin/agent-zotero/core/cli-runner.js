@@ -148,6 +148,34 @@
     return env;
   }
 
+    const nativeTargets = [
+      ["@openai/codex-darwin-arm64", "aarch64-apple-darwin", "codex"],
+      ["@openai/codex-darwin-x64", "x86_64-apple-darwin", "codex"],
+      ["@openai/codex-linux-arm64", "aarch64-unknown-linux-musl", "codex"],
+      ["@openai/codex-linux-x64", "x86_64-unknown-linux-musl", "codex"],
+    ];
+
+  async function resolveNativeCodexBinary(commandPath) {
+    const raw = String(commandPath || "").trim();
+    if (!raw || !global.IOUtils?.exists) return raw;
+    // Already pointing directly to a vendor native binary
+    if (/\/vendor\/[^/]+\/bin\/codex(?:\.exe)?$/i.test(raw)) return raw;
+    const prefix = raw.replace(/\/bin\/codex(?:\.js)?$/i, "");
+    const bases = [
+      `${prefix}/lib/node_modules/@openai/codex/node_modules`,
+      `${prefix}/node_modules`,
+    ];
+    for (const base of bases) {
+      for (const [pkg, triple, exe] of nativeTargets) {
+        const candidate = `${base}/${pkg}/vendor/${triple}/bin/${exe}`;
+        try {
+          if (await global.IOUtils.exists(candidate)) return candidate;
+        } catch (e) {}
+      }
+    }
+    return raw;
+  }
+
   async function resolveExecutable(nameOrPath) {
     const raw = String(nameOrPath || "").trim();
     if (!raw) return null;
@@ -1769,7 +1797,7 @@
       } catch (e) {}
       killTimer = global.setTimeout(() => {
         try {
-          proc.kill(15);
+          proc.kill(500);
         } catch (e) {}
       }, 150);
     };
@@ -2028,7 +2056,8 @@
       command: commandPath,
       arguments: ["app-server"],
       environment: env,
-      environmentAppend: true,
+      environmentAppend: false,
+      disclaim: true,
       workdir,
       stdin: "pipe",
       stdout: "pipe",
@@ -2090,7 +2119,7 @@
       } catch (e) {}
       killTimer = global.setTimeout(() => {
         try {
-          proc.kill(15);
+          proc.kill(500);
         } catch (e) {}
       }, 150);
     };
@@ -2443,7 +2472,12 @@
         });
 
     // Ensure custom command resolves to absolute path too
-    const resolvedCmd = (await resolveExecutable(spec.command)) || spec.command;
+    let resolvedCmd = (await resolveExecutable(spec.command)) || spec.command;
+    // Bypass Codex's Node wrapper (which calls process.execve() into a hardened-runtime
+    // native Mach-O binary and can be killed with SIGKILL/-9 under Gecko Subprocess).
+    if (backend === "codex") {
+      resolvedCmd = await resolveNativeCodexBinary(resolvedCmd);
+    }
     const env = buildEnvironment(prefs);
 
     // Work in isolated tmp dir so CLI agents never pollute or read arbitrary project files
@@ -2543,6 +2577,7 @@
     // Codex `exec --json` emits full messages at item completion only.
     // Prefer `codex app-server` (JSON-RPC 2.0) for true token-by-token streaming,
     // falling back to `codex exec --json` if init fails before any tokens emit.
+    let codexAppServerErr = "";
     if (backend === "codex") {
       const fullPrompt = systemPrompt
         ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
@@ -2564,6 +2599,7 @@
         if (!asErr || !asErr.appServerInitFailed || asErr.sawDelta || asErr.aborted) {
           throw asErr;
         }
+        codexAppServerErr = String(asErr.message || asErr || "");
       }
     }
 
@@ -2605,7 +2641,8 @@
       command: resolvedCmd,
       arguments: spec.args,
       environment: env,
-      environmentAppend: true,
+      environmentAppend: backend !== "codex",
+      disclaim: backend === "codex",
       workdir,
       stdin: "pipe",
       stdout: "pipe",
@@ -2618,7 +2655,7 @@
     const onAbort = () => {
       aborted = true;
       try {
-        proc.kill(15);
+        proc.kill(500);
       } catch (e) {}
     };
     if (signal) {
@@ -2634,7 +2671,7 @@
         ? global.setTimeout(() => {
             timedOut = true;
             try {
-              proc.kill(15);
+              proc.kill(500);
             } catch (e) {}
           }, timeoutMs)
         : null;
@@ -2686,7 +2723,7 @@
         ) {
           completionKillTimer = global.setTimeout(() => {
             try {
-              proc.kill(15);
+              proc.kill(500);
             } catch (e) {}
           }, 800);
         }
@@ -2741,7 +2778,7 @@
         throw new Error(state.error);
       }
       if (exitCode !== 0 && !state.text.trim()) {
-        const detail = extractConciseCliError(stderrText) || stderrText.trim().slice(0, 600);
+        const detail = extractConciseCliError(stderrText) || stderrText.trim().slice(0, 600) || codexAppServerErr;
         throw new Error(`CLI 退出异常（code ${exitCode}）${detail ? ": " + detail : ""}`);
       }
       if (!state.text.trim() && stderrText.trim()) {
@@ -2806,7 +2843,7 @@
     const timer = global.setTimeout(() => {
       timedOut = true;
       try {
-        proc.kill(15);
+        proc.kill(500);
       } catch (e) {}
     }, timeoutMs);
 
@@ -2833,6 +2870,7 @@
     getSearchPaths,
     buildEnvironment,
     resolveExecutable,
+    resolveNativeCodexBinary,
     splitShellArgs,
     buildCommandSpec,
     parseClaudeLine,

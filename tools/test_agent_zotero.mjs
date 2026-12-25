@@ -2613,4 +2613,45 @@ await test("Virtual-scope literature review strips [bXXXX] red citations & both 
   );
 });
 
+await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex bypasses Node execve wrapper", () => {
+  const PdfParser = sandbox.CLICompanionPdfParser;
+  const over200 = {
+    engine: "pymupdf",
+    pages: 211,
+    totalPages: 211,
+    blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Building China" }],
+    warnings: ["MinerU 失败已自动回退本地解析：MinerU 解析失败：number of pages exceeds limit (200 pages), please split the file and try again"],
+  };
+  assert.equal(PdfParser.isPermanentMineruSkip(over200), true, "211-page PDF must be marked permanent MinerU skip");
+  assert.equal(PdfParser.isCacheCompatible(over200, "mineru", true), true, "211-page local fallback must satisfy mineru cache check");
+
+  const normalFallback = {
+    engine: "pymupdf",
+    pages: 18,
+    totalPages: 18,
+    blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Short paper" }],
+    warnings: ["MinerU 失败已自动回退本地解析：network timeout"],
+  };
+  assert.equal(PdfParser.isPermanentMineruSkip(normalFallback), false, "transient failure should not be permanently skipped");
+  assert.equal(PdfParser.isCacheCompatible(normalFallback, "mineru", true), false, "transient fallback should still retry MinerU");
+
+  const explicitSkip = {
+    engine: "pymupdf",
+    pages: 120,
+    totalPages: 120,
+    mineruSkipReason: "PDF 超过 MinerU 200MB 上限",
+    blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Huge PDF" }],
+  };
+  assert.equal(PdfParser.isCacheCompatible(explicitSkip, "mineru", true), true, "explicit mineruSkipReason must satisfy mineru cache check");
+
+  const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
+  assert.ok(
+    runnerJs.includes("async function resolveNativeCodexBinary(") &&
+      runnerJs.includes("disclaim: true") &&
+      runnerJs.includes("environmentAppend: false") &&
+      !runnerJs.includes("proc.kill(15)"),
+    "cli-runner.js must launch native Codex binary cleanly and use ms timeout (not signal 15) in proc.kill()",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

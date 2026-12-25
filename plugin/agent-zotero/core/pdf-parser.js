@@ -128,11 +128,27 @@
     return splitPlainTextIntoBlocks(txt, "zotero-fulltext");
   }
 
+  function isPermanentMineruSkip(cached) {
+    if (!cached) return false;
+    if (cached.mineruSkipReason) return true;
+    const pages = Number(cached.totalPages || cached.pages || 0);
+    if (pages > 200) return true;
+    const warnings = Array.isArray(cached.warnings) ? cached.warnings : [];
+    return warnings.some((w) =>
+      /number of pages exceeds limit|exceeds.*200\s*pages|file size exceeds|exceeds.*200\s*mb|too many pages/i.test(
+        String(w || ""),
+      ),
+    );
+  }
+
   function isCacheCompatible(cached, mode, hasMineruKey) {
     if (!cached || !Array.isArray(cached.blocks) || !cached.blocks.length) return false;
     const eng = String(cached.engine || "");
     if (mode === "mineru" && hasMineruKey) {
-      if (eng !== "mineru") return false;
+      if (eng !== "mineru") {
+        // Respect cached local fallback when cloud MinerU permanently rejected the PDF (e.g. >200 pages / >200MB)
+        return isPermanentMineruSkip(cached);
+      }
       const MinerU = global.AgentZoteroMinerU;
       if (
         MinerU &&
@@ -166,6 +182,7 @@
     const pdfPath = attachmentItem ? await attachmentItem.getFilePathAsync() : "";
     const onStatus = options.onStatus || null;
     let doc = null;
+    let mineruSkipReason = "";
     const errors = [];
 
     if (mode === "mineru" && pdfPath) {
@@ -180,7 +197,15 @@
           });
         } catch (e) {
           if (e && e.name === "AbortError") throw e;
-          errors.push(`MinerU 失败已自动回退本地解析：${e.message || e}`);
+          const msg = e.message || String(e);
+          if (
+            /number of pages exceeds limit|exceeds.*200\s*pages|file size exceeds|exceeds.*200\s*mb|too many pages/i.test(
+              msg,
+            )
+          ) {
+            mineruSkipReason = msg;
+          }
+          errors.push(`MinerU 失败已自动回退本地解析：${msg}`);
         }
       } else {
         errors.push("未填写 MinerU API Key，已自动回退本地 PyMuPDF 解析（可在 设置 → Agent-Zotero 填写）。");
@@ -220,12 +245,16 @@
     doc.pdfPath = pdfPath;
     doc.parsedAt = new Date().toISOString();
     doc.warnings = errors;
+    if (mineruSkipReason) {
+      doc.mineruSkipReason = mineruSkipReason;
+    }
     await Cache.writeJSON(cacheKey, "doc.json", doc);
     return doc;
   }
 
   const exported = {
     splitPlainTextIntoBlocks,
+    isPermanentMineruSkip,
     isCacheCompatible,
     parseAttachment,
   };
