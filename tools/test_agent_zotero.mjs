@@ -2385,4 +2385,90 @@ await test("Dedicated fine-translation pipeline (glossary, local context, no MCP
   );
 });
 
+await test("OpenCode ACP streaming, ZCode stream-json & model discovery, and 5s batch-parse auto-hide", () => {
+  const zcSpec = Runner.buildCommandSpec({
+    backend: "zcode",
+    commandPath: "/Users/test/.local/bin/zcode",
+    prompt: "hello",
+  });
+  assert.equal(zcSpec.mode, "zcode-stream-json");
+  assert.ok(
+    zcSpec.args.includes("--output-format") &&
+      zcSpec.args[zcSpec.args.indexOf("--output-format") + 1] === "stream-json" &&
+      !zcSpec.args.includes("--json"),
+    "zcode spec must emit --output-format stream-json and omit --json",
+  );
+
+  const zState = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(
+    Runner.parseStreamLine(
+      "zcode-stream-json",
+      JSON.stringify({ type: "model.streaming", payload: { kind: "reasoning_delta", delta: "hmm" } }),
+      zState,
+    ),
+    "",
+  );
+  assert.equal(zState.status, "thinking");
+  assert.equal(
+    Runner.parseStreamLine(
+      "zcode-stream-json",
+      JSON.stringify({ type: "model.streaming", payload: { kind: "text_delta", delta: "你好" } }),
+      zState,
+    ),
+    "你好",
+  );
+  assert.equal(zState.sawDelta, true);
+  assert.equal(
+    Runner.parseStreamLine(
+      "zcode-stream-json",
+      JSON.stringify({ type: "turn.completed", payload: { response: "你好" } }),
+      zState,
+    ),
+    "",
+  );
+  assert.equal(zState.completed, true);
+
+  const zFallback = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(
+    Runner.parseStreamLine(
+      "zcode-stream-json",
+      JSON.stringify({ type: "result", response: "fallback text" }),
+      zFallback,
+    ),
+    "fallback text",
+  );
+  assert.equal(zFallback.completed, true);
+
+  const zErr = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  Runner.parseStreamLine(
+    "zcode-stream-json",
+    JSON.stringify({ type: "turn.failed", payload: { error: { message: "bad model" } } }),
+    zErr,
+  );
+  assert.equal(zErr.error, "bad model");
+
+  assert.deepEqual(Array.from(Runner.getThinkingOptions("opencode")), ["", "off", "low", "high", "max"]);
+
+  const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
+  assert.ok(
+    runnerJs.includes("async function runOpencodeAcp(") &&
+      runnerJs.includes("agent_message_chunk") &&
+      runnerJs.includes("agent_thought_chunk") &&
+      runnerJs.includes("session/set_config_option") &&
+      runnerJs.includes("acpInitFailed") &&
+      runnerJs.includes("async function readZcodeSettingsModels(") &&
+      runnerJs.includes('if (id === "zcode")'),
+    "cli-runner.js must implement OpenCode ACP streaming with fallback and ZCode model discovery",
+  );
+
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(
+    companionJs.includes("batchParseClearTimer") &&
+      companionJs.includes("clearBatchParseAutoHideTimer()") &&
+      companionJs.includes("5000") &&
+      companionJs.includes("state.batchParseJob = null;"),
+    "companion.js must auto-hide the batch-parse bar 5s after completion",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

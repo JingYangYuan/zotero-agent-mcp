@@ -61,6 +61,7 @@
     translateProgress: new Map(), // itemKey -> progress obj
     pausedTranslateKeys: new Set(), // itemKey paused explicitly by user
     batchParseJob: null,
+    batchParseClearTimer: null,
     pendingBatchParsePrompt: null,
     themePrefObservers: [],
   };
@@ -1113,11 +1114,23 @@
     };
   }
 
+  function clearBatchParseAutoHideTimer() {
+    if (state.batchParseClearTimer) {
+      try {
+        if (typeof global.clearTimeout === "function") {
+          global.clearTimeout(state.batchParseClearTimer);
+        }
+      } catch (e) {}
+      state.batchParseClearTimer = null;
+    }
+  }
+
   function pushBatchParseState() {
     pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: getBatchParseSnapshot() });
   }
 
   function stopBatchParse() {
+    clearBatchParseAutoHideTimer();
     const job = state.batchParseJob;
     if (!job) return false;
     if (job.running) {
@@ -1137,6 +1150,7 @@
   }
 
   async function startBatchParse({ scope = "collection", collectionID = null, libraryID = 1, scopeLabel = "" } = {}) {
+    clearBatchParseAutoHideTimer();
     state.pendingBatchParsePrompt = null;
     pushAgentPanelUpdate(state.activeAgentItem, null, { batchParsePrompt: null });
 
@@ -1228,6 +1242,16 @@
       job.finished = true;
       job.currentTitle = "";
       pushBatchParseState();
+      if (!job.aborted && typeof global.setTimeout === "function") {
+        clearBatchParseAutoHideTimer();
+        state.batchParseClearTimer = global.setTimeout(() => {
+          state.batchParseClearTimer = null;
+          if (state.batchParseJob === job && !job.running) {
+            state.batchParseJob = null;
+            pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: null });
+          }
+        }, 5000);
+      }
     }
 
     if (!job.aborted) {
@@ -5783,6 +5807,7 @@
 
   function shutdown() {
     try {
+      clearBatchParseAutoHideTimer();
       stopBatchParse();
     } catch (e) {}
     state.batchParseJob = null;

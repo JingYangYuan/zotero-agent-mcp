@@ -237,6 +237,7 @@
     pi: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
     omp: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
     agy: ["", "off", "low", "medium", "high", "xhigh", "max"],
+    opencode: ["", "off", "low", "high", "max"],
   };
 
   function getThinkingOptions(backend) {
@@ -381,6 +382,61 @@
     return items;
   }
 
+  async function readZcodeSettingsModels() {
+    const items = [];
+    const seen = new Set();
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ id: clean, label: String(label || clean).trim() });
+    };
+
+    try {
+      const home = getHomeDir();
+      const cfgDir = home ? `${home}/.zcode/v2` : "";
+      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
+
+      const joinPath = (name) =>
+        global.PathUtils?.join ? global.PathUtils.join(cfgDir, name) : `${cfgDir}/${name}`;
+
+      // 1. Read defaultModelSelection from provider_config.json first so active model leads
+      let defaultModelId = "";
+      const pcfgPath = joinPath("provider_config.json");
+      if (await global.IOUtils.exists(pcfgPath)) {
+        try {
+          const pcfg = JSON.parse(await global.IOUtils.readUTF8(pcfgPath));
+          const sel = pcfg?.config?.defaultModelSelection || pcfg?.defaultModelSelection;
+          if (sel && sel.modelId) {
+            defaultModelId = String(sel.modelId).trim();
+            push(defaultModelId, defaultModelId);
+          }
+        } catch (e) {}
+      }
+
+      // 2. Read enabled providers and their models from config.json
+      const cfgPath = joinPath("config.json");
+      if (await global.IOUtils.exists(cfgPath)) {
+        try {
+          const cfg = JSON.parse(await global.IOUtils.readUTF8(cfgPath));
+          const providers = cfg?.provider && typeof cfg.provider === "object" ? cfg.provider : {};
+          for (const [, prov] of Object.entries(providers)) {
+            if (!prov || typeof prov !== "object") continue;
+            if (prov.enabled === false || prov.systemDisabledReason) continue;
+            const deleted = new Set(Array.isArray(prov?.zcode?.deletedModels) ? prov.zcode.deletedModels : []);
+            const models = prov.models && typeof prov.models === "object" ? prov.models : {};
+            for (const [modelId, meta] of Object.entries(models)) {
+              if (!modelId || deleted.has(modelId)) continue;
+              const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
+              push(modelId, label);
+            }
+          }
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return items;
+  }
+
   async function listModels(backend, prefs = {}) {
     const id = backend || prefs.cliBackend || "claude";
     const cached = _modelListCache.get(id);
@@ -411,6 +467,15 @@
       if (cxModels.length) {
         _modelListCache.set(id, { ts: Date.now(), models: cxModels });
         return cxModels;
+      }
+      return fallback;
+    }
+
+    if (id === "zcode") {
+      const zcModels = await readZcodeSettingsModels();
+      if (zcModels.length) {
+        _modelListCache.set(id, { ts: Date.now(), models: zcModels });
+        return zcModels;
       }
       return fallback;
     }
@@ -602,13 +667,13 @@
     }
 
     if (backend === "zcode") {
-      const args = ["-p", fullPrompt, "--mode", "plan", "--no-color"];
+      const args = ["-p", fullPrompt, "--mode", "plan", "--no-color", "--output-format", "stream-json"];
       args.push(...extra);
       return {
         command: commandPath,
         args,
         stdinText: "",
-        mode: "plain",
+        mode: "zcode-stream-json",
         tmpOutputFile: null,
       };
     }
@@ -900,12 +965,98 @@
     return "";
   }
 
+  function parseZcodeStreamLine(line, state) {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return "";
+    }
+
+    if (obj.type === "model.streaming" && obj.payload) {
+      const p = obj.payload;
+      if (p.kind === "reasoning_start" || p.kind === "reasoning_delta") {
+        state.status = "thinking";
+        return "";
+      }
+      if (p.kind === "text_delta" && typeof p.delta === "string" && p.delta) {
+        state.sawDelta = true;
+        state.text += p.delta;
+        return p.delta;
+      }
+      return "";
+    }
+
+    if (obj.type === "tool.call" || obj.type === "tool.started") {
+      const tName = (obj.payload && (obj.payload.name || obj.payload.toolName)) || obj.name || "";
+      if (tName) state.status = "calling:" + String(tName);
+      return "";
+    }
+
+    if (obj.type === "turn.completed") {
+      state.completed = true;
+      const resp = obj.payload && typeof obj.payload.response === "string" ? obj.payload.response : "";
+      if (resp && !state.sawDelta) {
+        state.text = resp;
+        return resp;
+      }
+      return "";
+    }
+
+    if (obj.type === "result") {
+      state.completed = true;
+      const resp = typeof obj.response === "string" ? obj.response : "";
+      if (resp && !state.sawDelta) {
+        state.text = resp;
+        return resp;
+      }
+      return "";
+    }
+
+    if (obj.type === "turn.failed" || obj.type === "error") {
+      const rawErr =
+        (obj.payload && (obj.payload.error?.message || obj.payload.error || obj.payload.message)) ||
+        obj.error?.message ||
+        obj.error ||
+        obj.message ||
+        "ZCode error";
+      state.error = extractConciseCliError(String(rawErr));
+      return "";
+    }
+
+    return "";
+  }
+
+  function extractConciseCliError(rawText) {
+    const s = String(rawText || "").trim();
+    if (!s) return "";
+    // Try extracting APICallError message line
+    const apiMatch = s.match(/APICallError[^\n]*?:\s*([^\n]+)/);
+    if (apiMatch && apiMatch[1]) {
+      return apiMatch[1].trim().slice(0, 300);
+    }
+    // Try extracting JSON responseBody "message" field
+    const msgMatch = s.match(/"message"\s*:\s*"((?:[^"\\]|\\.)+)"/);
+    if (msgMatch && msgMatch[1]) {
+      try {
+        return JSON.parse(`"${msgMatch[1]}"`).slice(0, 300);
+      } catch (e) {
+        return msgMatch[1].slice(0, 300);
+      }
+    }
+    const firstLine = s.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || s;
+    return firstLine.slice(0, 300);
+  }
+
   function parseStreamLine(mode, line, state) {
     if (mode === "claude-stream-json") return parseClaudeLine(line, state);
     if (mode === "codex-jsonl") return parseCodexLine(line, state);
     if (mode === "pi-json") return parsePiLine(line, state);
     if (mode === "agy-stream-json") return parseAgyLine(line, state);
     if (mode === "opencode-json") return parseOpencodeLine(line, state);
+    if (mode === "zcode-stream-json") return parseZcodeStreamLine(line, state);
     return "";
   }
 
@@ -973,6 +1124,340 @@
       result.customPath = (await resolveExecutable(prefs.cliPath)) || "";
     }
     return result;
+  }
+
+  async function loadAcpMcpServers(mcpConfigPath) {
+    if (!mcpConfigPath || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return [];
+    try {
+      if (!(await global.IOUtils.exists(mcpConfigPath))) return [];
+      const raw = JSON.parse(await global.IOUtils.readUTF8(mcpConfigPath));
+      const servers = raw && raw.mcpServers && typeof raw.mcpServers === "object" ? raw.mcpServers : {};
+      const out = [];
+      for (const [name, cfg] of Object.entries(servers)) {
+        if (!cfg || typeof cfg !== "object" || !cfg.command) continue;
+        const envArr = [];
+        if (cfg.env && typeof cfg.env === "object") {
+          for (const [k, v] of Object.entries(cfg.env)) {
+            envArr.push({ name: String(k), value: String(v) });
+          }
+        }
+        out.push({
+          name: String(name),
+          command: String(cfg.command),
+          args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+          env: envArr,
+        });
+      }
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function runOpencodeAcp({
+    commandPath,
+    fullPrompt,
+    model = "",
+    thinking = "",
+    enableMcp = false,
+    mcpConfigPath = "",
+    workdir = null,
+    env = {},
+    timeoutMs = 0,
+    signal = null,
+    onDelta = null,
+    onStatus = null,
+  }) {
+    const Subprocess = getSubprocess();
+    const proc = await Subprocess.call({
+      command: commandPath,
+      arguments: ["acp"],
+      environment: env,
+      environmentAppend: true,
+      workdir,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    let aborted = false;
+    let timedOut = false;
+    let sawDelta = false;
+    let acpInitFailed = false;
+    let closed = false;
+    let nextId = 1;
+    let promptReqId = null;
+    let text = "";
+    let stderrText = "";
+    let lastStatus = "";
+    let killTimer = null;
+    const pending = new Map();
+
+    const sendJson = async (obj) => {
+      if (closed || !proc.stdin) return;
+      try {
+        await proc.stdin.write(JSON.stringify(obj) + "\n");
+      } catch (e) {}
+    };
+
+    const rejectAllPending = (err) => {
+      for (const [, entry] of pending.entries()) {
+        try {
+          entry.reject(err);
+        } catch (e) {}
+      }
+      pending.clear();
+    };
+
+    const request = (method, params) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject, method });
+        sendJson({ jsonrpc: "2.0", id, method, params }).catch((err) => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(err);
+          }
+        });
+        return id;
+      });
+
+    const cleanupProc = () => {
+      if (killTimer) return;
+      closed = true;
+      try {
+        if (proc.stdin) proc.stdin.close().catch(() => {});
+      } catch (e) {}
+      killTimer = global.setTimeout(() => {
+        try {
+          proc.kill(15);
+        } catch (e) {}
+      }, 150);
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      cleanupProc();
+      const err = new Error("已取消 CLI 调用");
+      err.name = "AbortError";
+      rejectAllPending(err);
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const timer =
+      timeoutMs > 0
+        ? global.setTimeout(() => {
+            timedOut = true;
+            cleanupProc();
+            rejectAllPending(new Error(`CLI 调用超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+          }, timeoutMs)
+        : null;
+
+    let lineBuf = "";
+    const handleLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch (e) {
+        return;
+      }
+
+      // Response to a JSON-RPC request we sent
+      if (msg.id !== undefined && msg.method === undefined) {
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (msg.error) {
+          const errMsg = extractConciseCliError(msg.error.message || JSON.stringify(msg.error));
+          entry.reject(new Error(errMsg || `OpenCode ACP ${entry.method} 失败`));
+        } else {
+          entry.resolve(msg.result);
+        }
+        return;
+      }
+
+      // Server-initiated request (e.g. session/request_permission)
+      if (msg.id !== undefined && msg.method === "session/request_permission") {
+        const params = msg.params || {};
+        const tc = params.toolCall || {};
+        const toolText = `${tc.title || ""} ${tc.kind || ""}`.toLowerCase();
+        const isReadonlyZotero = enableMcp && toolText.includes("zotero") && !/(delete|update|add|manage)/.test(toolText);
+        const options = Array.isArray(params.options) ? params.options : [];
+        let chosen = null;
+        if (isReadonlyZotero) {
+          chosen = options.find((o) => o && (o.kind === "allow_once" || o.kind === "allow_always"));
+        } else {
+          chosen = options.find((o) => o && (o.kind === "reject_once" || o.kind === "reject_always"));
+        }
+        sendJson({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: chosen
+            ? { outcome: { outcome: "selected", optionId: chosen.optionId } }
+            : { outcome: { outcome: "cancelled" } },
+        });
+        return;
+      }
+
+      // Streaming notifications
+      if (msg.method === "session/update" && msg.params && msg.params.update) {
+        const u = msg.params.update;
+        const kind = u.sessionUpdate;
+        if (kind === "agent_thought_chunk") {
+          if (lastStatus !== "thinking" && !text && onStatus) {
+            lastStatus = "thinking";
+            onStatus("CLI 深度思考中…");
+          }
+          return;
+        }
+        if (kind === "agent_message_chunk" && u.content && typeof u.content.text === "string" && u.content.text) {
+          sawDelta = true;
+          text += u.content.text;
+          if (onDelta) onDelta(u.content.text, text);
+          return;
+        }
+        if ((kind === "tool_call" || kind === "tool_call_update") && onStatus && !text) {
+          const title = String(u.title || u.toolName || "").trim();
+          const label = title.toLowerCase().includes("zotero")
+            ? "正在通过 zotero-agent 检索文献…"
+            : title
+            ? `正在调用工具 ${title}…`
+            : "正在调用工具…";
+          if (lastStatus !== label) {
+            lastStatus = label;
+            onStatus(label);
+          }
+        }
+      }
+    };
+
+    const stdoutTask = readStream(proc.stdout, (chunk) => {
+      lineBuf += chunk;
+      let nl;
+      while ((nl = lineBuf.indexOf("\n")) !== -1) {
+        const line = lineBuf.slice(0, nl);
+        lineBuf = lineBuf.slice(nl + 1);
+        handleLine(line);
+      }
+    }).then(() => {
+      if (lineBuf.trim()) handleLine(lineBuf);
+      if (pending.size > 0) {
+        rejectAllPending(new Error(extractConciseCliError(stderrText) || "OpenCode ACP 进程提前退出"));
+      }
+    });
+
+    const stderrTask = readStream(proc.stderr, (chunk) => {
+      stderrText += chunk;
+    });
+
+    try {
+      await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const mcpServers = enableMcp ? await loadAcpMcpServers(mcpConfigPath) : [];
+      const sessRes = await request("session/new", {
+        cwd: workdir || getHomeDir() || "/",
+        mcpServers,
+      });
+      const sessionId = sessRes && sessRes.sessionId;
+      if (!sessionId) {
+        const e = new Error("OpenCode ACP 未返回 sessionId");
+        e.acpInitFailed = true;
+        throw e;
+      }
+
+      const configOptions = Array.isArray(sessRes.configOptions) ? sessRes.configOptions : [];
+      const hasConfigOption = (id) => configOptions.some((o) => o && o.id === id);
+
+      if (model && hasConfigOption("model")) {
+        try {
+          await request("session/set_config_option", {
+            sessionId,
+            configId: "model",
+            value: String(model).trim(),
+          });
+        } catch (e) {}
+      }
+
+      const mappedEffort = (() => {
+        const t = String(thinking || "").trim().toLowerCase();
+        if (!t) return "";
+        if (t === "off") return "none";
+        if (t === "minimal") return "low";
+        if (t === "medium") return "high";
+        return ["none", "low", "high", "max"].includes(t) ? t : "";
+      })();
+      if (mappedEffort && hasConfigOption("effort")) {
+        try {
+          await request("session/set_config_option", {
+            sessionId,
+            configId: "effort",
+            value: mappedEffort,
+          });
+        } catch (e) {}
+      }
+
+      if (!enableMcp && hasConfigOption("mode")) {
+        try {
+          await request("session/set_config_option", {
+            sessionId,
+            configId: "mode",
+            value: "plan",
+          });
+        } catch (e) {}
+      }
+
+      promptReqId = nextId;
+      const promptRes = await request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: fullPrompt }],
+      });
+      void promptReqId;
+
+      if (aborted) {
+        const err = new Error("已取消 CLI 调用");
+        err.name = "AbortError";
+        throw err;
+      }
+
+      cleanupProc();
+      await Promise.allSettled([stdoutTask, stderrTask, proc.wait()]);
+
+      if (!text.trim() && promptRes && promptRes.stopReason === "error") {
+        throw new Error(extractConciseCliError(stderrText) || "OpenCode ACP 返回错误");
+      }
+
+      return {
+        text: text.trim(),
+        backend: "opencode",
+        command: commandPath,
+        exitCode: 0,
+        stderr: stderrText.trim(),
+      };
+    } catch (err) {
+      if (!sawDelta && !aborted && !timedOut) {
+        err.acpInitFailed = true;
+      }
+      err.sawDelta = sawDelta;
+      err.aborted = aborted;
+      cleanupProc();
+      await Promise.allSettled([stdoutTask, stderrTask, proc.wait()]);
+      throw err;
+    } finally {
+      if (timer) global.clearTimeout(timer);
+      if (killTimer) {
+        global.clearTimeout(killTimer);
+        killTimer = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener("abort", onAbort);
+        } catch (e) {}
+      }
+    }
   }
 
   async function run({
@@ -1057,9 +1542,20 @@
     const spec = tmpPromptFile
       ? {
           command: commandPath,
-          args: ["--attach", tmpPromptFile, "-p", "请完整阅读附件文件并严格按其中要求作答。", "--mode", "plan", "--no-color", ...splitShellArgs(prefs.cliExtraArgs || "")],
+          args: [
+            "--attach",
+            tmpPromptFile,
+            "-p",
+            "请完整阅读附件文件并严格按其中要求作答。",
+            "--mode",
+            "plan",
+            "--no-color",
+            "--output-format",
+            "stream-json",
+            ...splitShellArgs(prefs.cliExtraArgs || ""),
+          ],
           stdinText: "",
-          mode: "plain",
+          mode: "zcode-stream-json",
           tmpOutputFile: null,
         }
       : buildCommandSpec({
@@ -1090,6 +1586,44 @@
       workdir = null;
     }
 
+    const rawTimeout =
+      timeoutSecondsOverride !== undefined
+        ? Number(timeoutSecondsOverride)
+        : prefs.timeoutSeconds !== undefined && prefs.timeoutSeconds !== null
+        ? Number(prefs.timeoutSeconds)
+        : 900;
+    const timeoutMs =
+      !Number.isFinite(rawTimeout) || rawTimeout <= 0 ? 0 : Math.max(15, rawTimeout) * 1000;
+
+    // OpenCode `run --format json` buffers the entire reply until completion.
+    // Prefer `opencode acp` (JSON-RPC 2.0 stdio) for true token-by-token streaming,
+    // falling back to `opencode run` if ACP fails during startup before emitting text.
+    if (backend === "opencode") {
+      const fullPrompt = systemPrompt
+        ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
+        : String(prompt || "");
+      try {
+        return await runOpencodeAcp({
+          commandPath: resolvedCmd,
+          fullPrompt,
+          model: effectiveModel,
+          thinking: effectiveThinking,
+          enableMcp,
+          mcpConfigPath,
+          workdir,
+          env,
+          timeoutMs,
+          signal,
+          onDelta,
+          onStatus,
+        });
+      } catch (acpErr) {
+        if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
+          throw acpErr;
+        }
+      }
+    }
+
     const proc = await Subprocess.call({
       command: resolvedCmd,
       arguments: spec.args,
@@ -1118,14 +1652,6 @@
       }
     }
 
-    const rawTimeout =
-      timeoutSecondsOverride !== undefined
-        ? Number(timeoutSecondsOverride)
-        : prefs.timeoutSeconds !== undefined && prefs.timeoutSeconds !== null
-        ? Number(prefs.timeoutSeconds)
-        : 900;
-    const timeoutMs =
-      !Number.isFinite(rawTimeout) || rawTimeout <= 0 ? 0 : Math.max(15, rawTimeout) * 1000;
     const timer =
       timeoutMs > 0
         ? global.setTimeout(() => {
@@ -1169,7 +1695,7 @@
         // especially when holding MCP stdio child processes open.
         if (
           (state.completed || (spec.mode === "agy-stream-json" && state.error)) &&
-          ["codex-jsonl", "agy-stream-json", "pi-json", "opencode-json"].includes(spec.mode) &&
+          ["codex-jsonl", "agy-stream-json", "pi-json", "opencode-json", "zcode-stream-json"].includes(spec.mode) &&
           !completionKillTimer
         ) {
           completionKillTimer = global.setTimeout(() => {
@@ -1229,7 +1755,7 @@
         throw new Error(state.error);
       }
       if (exitCode !== 0 && !state.text.trim()) {
-        const detail = stderrText.trim().slice(0, 600);
+        const detail = extractConciseCliError(stderrText) || stderrText.trim().slice(0, 600);
         throw new Error(`CLI 退出异常（code ${exitCode}）${detail ? ": " + detail : ""}`);
       }
       if (!state.text.trim() && stderrText.trim()) {
@@ -1321,6 +1847,11 @@
     parsePiLine,
     parseAgyLine,
     parseOpencodeLine,
+    parseZcodeStreamLine,
+    parseStreamLine,
+    readZcodeSettingsModels,
+    runOpencodeAcp,
+    extractConciseCliError,
     detectCLIs,
     run,
     runRawProcess,
