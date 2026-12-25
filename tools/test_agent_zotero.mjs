@@ -2303,4 +2303,18 @@ await test("Right-clicking a different collection switches Agent context & batch
   );
 });
 
+await test("Quick-action and empty-state Chinese buttons use concise 2-char labels with legacy migration", () => {
+  const sb = loadPluginSandbox();
+  const constants = sb.CLICompanionConstants;
+  const labels = Array.from(constants.QUICK_PROMPTS, (q) => q.label);
+  assert.deepEqual(labels, ["解释", "通俗", "精翻", "追问", "方法"]);
+  assert.equal(constants.isBuiltinQuickLabel("plain", "通俗拆解"), true);
+  assert.equal(constants.isBuiltinQuickLabel("critique", "批判追问"), true);
+  assert.equal(constants.isBuiltinQuickLabel("method", "方法拆解"), true);
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(agentJs.includes('sumBtn.textContent = "导读";'), "empty state summary button must be 导读");
+  assert.ok(companionJs.includes('const label = "综述";'), "virtual scope review button must be 综述");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

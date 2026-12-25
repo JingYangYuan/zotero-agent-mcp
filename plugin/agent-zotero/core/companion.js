@@ -2389,7 +2389,7 @@
     const userMsg = {
       role: "user",
       text: question,
-      displayLabel: displayLabel || (isSummary ? "全文导读" : ""),
+      displayLabel: displayLabel || (isSummary ? "导读" : ""),
       isBuiltinPrompt: Boolean(isBuiltinPrompt || isSummary),
       quote,
       page,
@@ -2402,7 +2402,7 @@
       quote,
       page,
       blockId: blockId || "",
-      titleHint: titleHint || (isSummary ? "全文导读" : ""),
+      titleHint: titleHint || (isSummary ? "导读" : ""),
       backend: activeBackend,
       model: activeModel,
       streaming: true,
@@ -2627,14 +2627,14 @@
 
     if (langKey === "zh") {
       if (isTrad) {
-        const label = "文獻綜述";
+        const label = "綜述";
         const target = isCollection ? `分類「${scopeName}」內全部文獻` : `當前文庫「${scopeName}」內文獻`;
         return {
           label,
           prompt: `請基於${target}，撰寫一篇結構清晰的學術文獻綜述。要求：1）凝練核心研究問題與演進脈絡；2）梳理主要理論視角、爭論焦點與分析層次；3）比較研究方法、材料數據與關鍵發現；4）總結共識、分歧與研究缺口，並提出未來研究方向；5）凡涉及具體文獻的論斷，在句末附上可點擊的 [item:ITEMKEY] 引用（切勿將引用作為句子成分或代詞）。`,
         };
       }
-      const label = "文献综述";
+      const label = "综述";
       const target = isCollection ? `分类「${scopeName}」内全部文献` : `当前文库「${scopeName}」内文献`;
       return {
         label,
@@ -2752,8 +2752,8 @@
         await askInSidebar(item, {
           question: getEffectiveSummaryPrompt(),
           isSummary: true,
-          titleHint: "全文导读",
-          displayLabel: "全文导读",
+          titleHint: "导读",
+          displayLabel: "导读",
           isBuiltinPrompt: true,
         });
       },
@@ -4493,8 +4493,8 @@
           askInSidebar(item, {
             question: getEffectiveSummaryPrompt(),
             isSummary: true,
-            titleHint: "全文导读",
-            displayLabel: "全文导读",
+            titleHint: "导读",
+            displayLabel: "导读",
             isBuiltinPrompt: true,
           });
         },

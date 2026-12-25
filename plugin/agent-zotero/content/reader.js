@@ -1916,7 +1916,7 @@
         );
         actions.appendChild(
           mkAct("通俗", () => {
-            const qp = getQuickPromptById("plain", "通俗拆解");
+            const qp = getQuickPromptById("plain", "通俗");
             openExplainForBlock(b, qp.prompt, qp.label);
           }),
         );
@@ -2769,7 +2769,7 @@
     if (found) return { label: found.label || fallbackLabel, prompt: found.prompt };
     const fallbacks = {
       explain: "解释",
-      plain: "通俗拆解",
+      plain: "通俗",
       translate: "精翻",
     };
     return { label: fallbackLabel || fallbacks[id] || id, prompt: "" };
