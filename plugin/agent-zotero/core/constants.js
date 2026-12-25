@@ -27,7 +27,7 @@
       label: "Codex",
       command: "codex",
       pinned: true,
-      description: "OpenAI Codex CLI（read-only + ephemeral）",
+      description: "OpenAI Codex CLI（app-server 流式 + 只读）",
       modelPlaceholder: "gpt-5 / o3",
     },
     gemini: {
@@ -57,14 +57,14 @@
       label: "DeepSeek Harness",
       command: "dsh",
       pinned: true,
-      description: "DeepSeek Harness CLI",
+      description: "DeepSeek Harness（ACP / Headless）",
     },
     zcode: {
       id: "zcode",
       label: "ZCode",
       command: "zcode",
       pinned: true,
-      description: "ZCode CLI",
+      description: "ZCode CLI（stream-json 流式，TUI/桌面共用引擎）",
     },
     minimax: {
       id: "minimax",
@@ -92,7 +92,21 @@
       label: "OpenCode",
       command: "opencode",
       pinned: false,
-      description: "OpenCode CLI（run）",
+      description: "OpenCode CLI（ACP 流式）",
+    },
+    grok: {
+      id: "grok",
+      label: "Grok",
+      command: "grok",
+      pinned: false,
+      description: "Grok CLI（stream-json 流式）",
+    },
+    hermes: {
+      id: "hermes",
+      label: "Hermes",
+      command: "hermes",
+      pinned: false,
+      description: "Hermes Agent（ACP / stream-json）",
     },
     droid: {
       id: "droid",
@@ -305,6 +319,7 @@
     "/bin",
     "/usr/sbin",
     "/sbin",
+    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin",
   ];
 
   const CLEAN_DOC_PROMPT = [

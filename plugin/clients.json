@@ -499,11 +499,12 @@
       "paths": {},
       "detectPaths": [
         "~/.dsh",
-        "~/.dsh/config.yaml"
+        "~/.dsh/config.yaml",
+        "/Applications/DeepSeek Harness.app"
       ],
       "skillDir": "",
       "prefer": "node",
-      "note": "dsh 的 MCP 配置是 YAML：把片段追加到 ~/.dsh/config.yaml"
+      "note": "dsh 的 MCP/模型配置位于 ~/.dsh/profiles/desktop/cordis.patch.yml 或 ~/.dsh/settings.yaml（YAML 格式）"
     },
     {
       "id": "minimax-code",

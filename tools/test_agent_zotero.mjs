@@ -2451,7 +2451,7 @@ await test("OpenCode ACP streaming, ZCode stream-json & model discovery, and 5s 
 
   const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
   assert.ok(
-    runnerJs.includes("async function runOpencodeAcp(") &&
+    runnerJs.includes("function runOpencodeAcp(") &&
       runnerJs.includes("agent_message_chunk") &&
       runnerJs.includes("agent_thought_chunk") &&
       runnerJs.includes("session/set_config_option") &&
@@ -2468,6 +2468,103 @@ await test("OpenCode ACP streaming, ZCode stream-json & model discovery, and 5s 
       companionJs.includes("5000") &&
       companionJs.includes("state.batchParseJob = null;"),
     "companion.js must auto-hide the batch-parse bar 5s after completion",
+  );
+});
+
+await test("Full local-agent audit: DSH ACP/headless/YAML, Codex app-server, Grok & Hermes streaming", () => {
+  const constants = sandbox.CLICompanionConstants;
+  assert.ok(
+    constants.EXTRA_PATHS.includes("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin"),
+    "EXTRA_PATHS must include DeepSeek Harness.app CLI directory",
+  );
+  assert.ok(constants.CLI_PRESETS.grok && constants.CLI_PRESETS.hermes, "CLI_PRESETS must include grok and hermes");
+
+  // DSH headless spec + stream parser + YAML model parser
+  const dshSpec = Runner.buildCommandSpec({ backend: "dsh", commandPath: "/mock/dsh", prompt: "hi" });
+  assert.equal(dshSpec.mode, "dsh-headless-json");
+  assert.deepEqual(Array.from(dshSpec.args), ["--profile", "headless", "--json", "--approval-policy", "never", "-"]);
+  const dState = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(Runner.parseStreamLine("dsh-headless-json", JSON.stringify({ type: "status", phase: "step_start" }), dState), "");
+  assert.equal(dState.status, "requesting");
+  assert.equal(Runner.parseStreamLine("dsh-headless-json", JSON.stringify({ type: "text", text: "你好" }), dState), "你好");
+  assert.equal(Runner.parseStreamLine("dsh-headless-json", JSON.stringify({ type: "final", text: "你好" }), dState), "");
+  assert.equal(dState.completed, true);
+
+  const parsedYaml = Runner.parseDshYamlModels([
+    "- id: llm-pi-ai",
+    "  config:",
+    "    providers:",
+    "      magpie:",
+    "        models:",
+    "          - id: opencode-go/deepseek-v4.1-flash",
+    "            name: DeepSeek V4.1 Flash",
+    "- id: agent-default-model",
+    "  config:",
+    "    provider: magpie",
+    "    model: opencode-go/deepseek-v4.1-flash",
+  ].join("\n"));
+  assert.equal(parsedYaml.defaultProvider, "magpie");
+  assert.equal(parsedYaml.defaultModel, "opencode-go/deepseek-v4.1-flash");
+  assert.equal(parsedYaml.items[0].id, "magpie::opencode-go/deepseek-v4.1-flash");
+
+  // Grok spec + stream parser (timestamp_ms chunks must not duplicate final assistant event)
+  const grokSpec = Runner.buildCommandSpec({ backend: "grok", commandPath: "/mock/grok", model: "magpie/test", thinking: "high", prompt: "hi" });
+  assert.equal(grokSpec.mode, "grok-stream-json");
+  assert.ok(grokSpec.args.includes("--include-partial-messages") && grokSpec.args.includes("stream-json"));
+  const gState = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(Runner.parseStreamLine("grok-stream-json", JSON.stringify({ type: "thinking", subtype: "delta", text: "think" }), gState), "");
+  assert.equal(gState.status, "thinking");
+  assert.equal(
+    Runner.parseStreamLine(
+      "grok-stream-json",
+      JSON.stringify({ type: "assistant", timestamp_ms: 1234, message: { content: [{ type: "text", text: "制度" }] } }),
+      gState,
+    ),
+    "制度",
+  );
+  assert.equal(
+    Runner.parseStreamLine(
+      "grok-stream-json",
+      JSON.stringify({ type: "assistant", timestamp_ms: 1235, message: { content: [{ type: "text", text: "同构" }] } }),
+      gState,
+    ),
+    "同构",
+  );
+  assert.equal(
+    Runner.parseStreamLine(
+      "grok-stream-json",
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "制度同构" }] } }),
+      gState,
+    ),
+    "",
+  );
+  assert.equal(gState.text, "制度同构");
+  assert.equal(Runner.parseStreamLine("grok-stream-json", JSON.stringify({ type: "result", result: "制度同构" }), gState), "");
+  assert.equal(gState.completed, true);
+
+  // Hermes spec + stream parser
+  const hSpec = Runner.buildCommandSpec({ backend: "hermes", commandPath: "/mock/hermes", model: "m1", thinking: "low", prompt: "hi" });
+  assert.equal(hSpec.mode, "hermes-stream-json");
+  assert.ok(hSpec.args.includes("--format") && hSpec.args[hSpec.args.indexOf("--format") + 1] === "stream-json");
+  const hErr = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  Runner.parseStreamLine("hermes-stream-json", JSON.stringify({ type: "result", exit_code: 1, text: "API key rejected" }), hErr);
+  assert.equal(hErr.error, "API key rejected");
+  const hOk = { text: "", sawDelta: false, error: "", status: "", completed: false };
+  assert.equal(Runner.parseStreamLine("hermes-stream-json", JSON.stringify({ type: "result", exit_code: 0, text: "完成" }), hOk), "完成");
+  assert.equal(hOk.completed, true);
+
+  const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
+  assert.ok(
+    runnerJs.includes("async function runAcpClient(") &&
+      runnerJs.includes('acpArgs = ["--profile", "acp"') &&
+      runnerJs.includes("async function runCodexAppServer(") &&
+      runnerJs.includes("item/agentMessage/delta") &&
+      runnerJs.includes("item/reasoning/summaryTextDelta") &&
+      runnerJs.includes("thread/start") &&
+      runnerJs.includes("turn/start") &&
+      runnerJs.includes("hermes-acp") &&
+      runnerJs.includes("async function readGrokSettingsModels("),
+    "cli-runner.js must wire DSH ACP+--patch, Codex app-server, Grok models, and Hermes ACP",
   );
 });
 

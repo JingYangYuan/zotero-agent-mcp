@@ -238,6 +238,9 @@
     omp: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
     agy: ["", "off", "low", "medium", "high", "xhigh", "max"],
     opencode: ["", "off", "low", "high", "max"],
+    dsh: ["", "off", "low", "medium", "high", "xhigh", "max"],
+    grok: ["", "off", "low", "medium", "high", "xhigh", "max"],
+    hermes: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
   };
 
   function getThinkingOptions(backend) {
@@ -437,6 +440,257 @@
     return items;
   }
 
+  function parseDshYamlModels(yamlText) {
+    const items = [];
+    const seen = new Set();
+    let defaultProvider = "";
+    let defaultModel = "";
+    const push = (prov, id, label = "") => {
+      const p = String(prov || "").trim();
+      const m = String(id || "").trim();
+      if (!m) return;
+      const key = p ? `${p}::${m}` : m;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const cleanLabel = String(label || "").trim();
+      const display = cleanLabel
+        ? (p ? `${cleanLabel} (${p})` : cleanLabel)
+        : (p ? `${m} (${p})` : m);
+      items.push({ id: key, label: display });
+    };
+
+    const unquote = (s) => {
+      const t = String(s || "").trim();
+      if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+        return t.slice(1, -1).trim();
+      }
+      return t.replace(/\s+#.*$/, "").trim();
+    };
+
+    const lines = String(yamlText || "").split(/\r?\n/);
+
+    // Pass 1: find agent-default-model (provider + model)
+    let inDefaultBlock = false;
+    let defaultIndent = -1;
+    let inDefaultConfig = false;
+    let defaultConfigIndent = -1;
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = raw.search(/\S/);
+      if (/^-\s+id:\s*agent-default-model\b/.test(trimmed)) {
+        inDefaultBlock = true;
+        defaultIndent = indent;
+        inDefaultConfig = false;
+        continue;
+      }
+      if (inDefaultBlock) {
+        if (indent <= defaultIndent && trimmed.startsWith("-")) {
+          inDefaultBlock = false;
+          inDefaultConfig = false;
+          continue;
+        }
+        if (/^config:\s*$/.test(trimmed)) {
+          inDefaultConfig = true;
+          defaultConfigIndent = indent;
+          continue;
+        }
+        if (inDefaultConfig) {
+          if (indent <= defaultConfigIndent) {
+            inDefaultConfig = false;
+            continue;
+          }
+          const pm = trimmed.match(/^provider:\s*(.+)$/);
+          if (pm && !defaultProvider) defaultProvider = unquote(pm[1]);
+          const mm = trimmed.match(/^model:\s*(.+)$/);
+          if (mm && !defaultModel) defaultModel = unquote(mm[1]);
+        }
+      }
+    }
+
+    if (defaultProvider && defaultModel) {
+      push(defaultProvider, defaultModel, defaultModel);
+    }
+
+    // Pass 2: parse providers -> <prov> -> models -> - id: / name:
+    let providersIndent = -1;
+    let curProvider = "";
+    let curProviderIndent = -1;
+    let modelsIndent = -1;
+    let curModelId = "";
+    let curModelName = "";
+    let curModelIndent = -1;
+
+    const flushModel = () => {
+      if (curProvider && curModelId) {
+        push(curProvider, curModelId, curModelName);
+      }
+      curModelId = "";
+      curModelName = "";
+    };
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = raw.search(/\S/);
+
+      if (trimmed === "providers:") {
+        flushModel();
+        providersIndent = indent;
+        curProvider = "";
+        curProviderIndent = -1;
+        modelsIndent = -1;
+        continue;
+      }
+      if (providersIndent === -1) continue;
+
+      if (indent <= providersIndent) {
+        flushModel();
+        providersIndent = -1;
+        curProvider = "";
+        modelsIndent = -1;
+        continue;
+      }
+
+      if (modelsIndent !== -1 && indent <= modelsIndent) {
+        flushModel();
+        modelsIndent = -1;
+      }
+
+      if (curProviderIndent !== -1 && indent <= curProviderIndent) {
+        flushModel();
+        curProvider = "";
+        curProviderIndent = -1;
+      }
+
+      if (!curProvider) {
+        const provMatch = trimmed.match(/^([A-Za-z0-9_.:-]+):\s*$/);
+        if (provMatch) {
+          curProvider = unquote(provMatch[1]);
+          curProviderIndent = indent;
+        }
+        continue;
+      }
+
+      if (modelsIndent === -1) {
+        if (trimmed === "models:") {
+          modelsIndent = indent;
+        }
+        continue;
+      }
+
+      const idItemMatch = trimmed.match(/^-\s+id:\s*(.+)$/);
+      if (idItemMatch) {
+        flushModel();
+        curModelId = unquote(idItemMatch[1]);
+        curModelIndent = indent;
+        continue;
+      }
+      if (curModelId && indent > curModelIndent) {
+        const nameMatch = trimmed.match(/^name:\s*(.+)$/);
+        if (nameMatch && !curModelName) {
+          curModelName = unquote(nameMatch[1]);
+        }
+      }
+    }
+    flushModel();
+
+    return { items, defaultProvider, defaultModel };
+  }
+
+  async function readDshDefaultModelAndPatch() {
+    const out = { patchPath: "", defaultProvider: "", defaultModel: "" };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return out;
+      const candidates = [
+        `${home}/.dsh/profiles/headless/cordis.patch.yml`,
+        `${home}/.dsh/profiles/desktop/cordis.patch.yml`,
+      ];
+      for (const fp of candidates) {
+        if (!(await global.IOUtils.exists(fp))) continue;
+        if (!out.patchPath) out.patchPath = fp;
+        try {
+          const parsed = parseDshYamlModels(await global.IOUtils.readUTF8(fp));
+          if (!out.defaultProvider && parsed.defaultProvider) out.defaultProvider = parsed.defaultProvider;
+          if (!out.defaultModel && parsed.defaultModel) out.defaultModel = parsed.defaultModel;
+        } catch (e) {}
+        if (out.patchPath && out.defaultProvider && out.defaultModel) break;
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  async function readDshSettingsModels() {
+    const items = [];
+    const seen = new Set();
+    const add = (m) => {
+      if (!m || !m.id || seen.has(m.id)) return;
+      seen.add(m.id);
+      items.push(m);
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      const files = [
+        `${home}/.dsh/profiles/headless/cordis.patch.yml`,
+        `${home}/.dsh/profiles/desktop/cordis.patch.yml`,
+        `${home}/.dsh/settings.yaml`,
+      ];
+      for (const fp of files) {
+        if (!(await global.IOUtils.exists(fp))) continue;
+        try {
+          const parsed = parseDshYamlModels(await global.IOUtils.readUTF8(fp));
+          for (const it of parsed.items) add(it);
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return items;
+  }
+
+  async function readGrokSettingsModels() {
+    const items = [];
+    const seen = new Set();
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ id: clean, label: String(label || clean).trim() });
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      const fp = `${home}/.grok/config.toml`;
+      if (!(await global.IOUtils.exists(fp))) return items;
+      const toml = await global.IOUtils.readUTF8(fp);
+      let section = "";
+      let curModelId = "";
+      let defaultModel = "";
+      const named = [];
+      for (const raw of String(toml || "").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const secMatch = line.match(/^\[([^\]]+)\]$/);
+        if (secMatch) {
+          section = secMatch[1].trim();
+          const mSec = section.match(/^model\."([^"]+)"$/) || section.match(/^model\.([A-Za-z0-9_.:/-]+)$/);
+          curModelId = mSec ? mSec[1].trim() : "";
+          continue;
+        }
+        if (section === "models") {
+          const dm = line.match(/^default\s*=\s*"([^"]+)"/);
+          if (dm && !defaultModel) defaultModel = dm[1].trim();
+        } else if (curModelId) {
+          const nm = line.match(/^name\s*=\s*"([^"]+)"/);
+          if (nm) named.push({ id: curModelId, label: nm[1].trim() });
+        }
+      }
+      if (defaultModel) push(defaultModel, defaultModel);
+      for (const n of named) push(n.id, n.label);
+    } catch (e) {}
+    return items;
+  }
+
   async function listModels(backend, prefs = {}) {
     const id = backend || prefs.cliBackend || "claude";
     const cached = _modelListCache.get(id);
@@ -476,6 +730,24 @@
       if (zcModels.length) {
         _modelListCache.set(id, { ts: Date.now(), models: zcModels });
         return zcModels;
+      }
+      return fallback;
+    }
+
+    if (id === "dsh") {
+      const dshModels = await readDshSettingsModels();
+      if (dshModels.length) {
+        _modelListCache.set(id, { ts: Date.now(), models: dshModels });
+        return dshModels;
+      }
+      return fallback;
+    }
+
+    if (id === "grok") {
+      const grokModels = await readGrokSettingsModels();
+      if (grokModels.length) {
+        _modelListCache.set(id, { ts: Date.now(), models: grokModels });
+        return grokModels;
       }
       return fallback;
     }
@@ -538,10 +810,20 @@
       if (t === "max") return "xhigh";
       return ["low", "medium", "high", "xhigh"].includes(t) ? t : "";
     }
-    if (backend === "agy") {
+    if (backend === "agy" || backend === "dsh" || backend === "grok") {
       if (t === "off") return "none";
       if (t === "minimal") return "low";
       return ["none", "low", "medium", "high", "xhigh", "max"].includes(t) ? t : "";
+    }
+    if (backend === "hermes") {
+      if (t === "off") return "none";
+      return ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(t) ? t : "";
+    }
+    if (backend === "opencode") {
+      if (t === "off") return "none";
+      if (t === "minimal") return "low";
+      if (t === "medium") return "high";
+      return ["none", "low", "high", "max"].includes(t) ? t : "";
     }
     if (backend === "pi" || backend === "omp") {
       return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(t) ? t : "";
@@ -674,6 +956,54 @@
         args,
         stdinText: "",
         mode: "zcode-stream-json",
+        tmpOutputFile: null,
+      };
+    }
+
+    if (backend === "dsh") {
+      const args = ["--profile", "headless", "--json", "--approval-policy", "never", ...extra, "-"];
+      return {
+        command: commandPath,
+        args,
+        stdinText: fullPrompt,
+        mode: "dsh-headless-json",
+        tmpOutputFile: null,
+      };
+    }
+
+    if (backend === "grok") {
+      const args = [
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--permission-mode",
+        "plan",
+      ];
+      if (model) args.push("-m", String(model).trim());
+      if (eff) args.push("--effort", eff);
+      if (systemPrompt) args.push("--system-prompt", String(systemPrompt).trim());
+      args.push(...extra);
+      return {
+        command: commandPath,
+        args,
+        stdinText: "",
+        mode: "grok-stream-json",
+        tmpOutputFile: null,
+      };
+    }
+
+    if (backend === "hermes") {
+      const args = ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json"];
+      if (model) args.push("-m", String(model).trim());
+      if (eff) args.push("--reasoning", eff);
+      args.push(...extra);
+      return {
+        command: commandPath,
+        args,
+        stdinText: fullPrompt,
+        mode: "hermes-stream-json",
         tmpOutputFile: null,
       };
     }
@@ -1050,6 +1380,155 @@
     return firstLine.slice(0, 300);
   }
 
+  function parseDshHeadlessLine(line, state) {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return "";
+    }
+
+    if (obj.type === "status") {
+      if (obj.phase === "step_start" && !state.text) {
+        state.status = "requesting";
+      }
+      return "";
+    }
+
+    if (obj.type === "text" && typeof obj.text === "string" && obj.text) {
+      state.sawDelta = true;
+      const txt = obj.text;
+      const delta = state.text && txt.startsWith(state.text) ? txt.slice(state.text.length) : txt;
+      if (state.text && txt.startsWith(state.text)) {
+        state.text = txt;
+      } else {
+        state.text += txt;
+      }
+      return delta;
+    }
+
+    if (obj.type === "final") {
+      state.completed = true;
+      if (!state.sawDelta && typeof obj.text === "string" && obj.text) {
+        state.text = obj.text;
+        return obj.text;
+      }
+      return "";
+    }
+
+    if (obj.type === "error" || obj.error) {
+      const rawErr = obj.error?.message || obj.error || obj.message || "DeepSeek Harness error";
+      state.error = extractConciseCliError(String(rawErr));
+      return "";
+    }
+    return "";
+  }
+
+  function parseGrokLine(line, state) {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return "";
+    }
+
+    if (obj.type === "thinking") {
+      state.status = "thinking";
+      return "";
+    }
+
+    if (obj.type === "assistant" && obj.message && Array.isArray(obj.message.content)) {
+      const txt = obj.message.content
+        .map((c) => (typeof c === "string" ? c : c && typeof c.text === "string" ? c.text : ""))
+        .join("");
+      if (!txt) return "";
+      // Grok emits incremental token chunks WITH timestamp_ms, followed by a consolidated
+      // assistant message WITHOUT timestamp_ms. Never duplicate the consolidated copy.
+      if (obj.timestamp_ms !== undefined) {
+        state.sawDelta = true;
+        state.text += txt;
+        return txt;
+      }
+      if (!state.sawDelta) {
+        state.text = txt;
+        return txt;
+      }
+      return "";
+    }
+
+    if (obj.type === "result") {
+      state.completed = true;
+      if (obj.is_error) {
+        state.error = extractConciseCliError(obj.result || obj.error || "Grok CLI error");
+        return "";
+      }
+      if (!state.sawDelta && !state.text && typeof obj.result === "string" && obj.result) {
+        state.text = obj.result;
+        return obj.result;
+      }
+      return "";
+    }
+
+    if (obj.type === "error" || obj.error) {
+      state.error = extractConciseCliError(obj.error?.message || obj.error || obj.message || "Grok CLI error");
+      return "";
+    }
+    return "";
+  }
+
+  function parseHermesLine(line, state) {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return "";
+    }
+
+    if (obj.type === "text_delta" || obj.type === "delta") {
+      const chunk = typeof obj.delta === "string" ? obj.delta : typeof obj.text === "string" ? obj.text : "";
+      if (chunk) {
+        state.sawDelta = true;
+        state.text += chunk;
+        return chunk;
+      }
+      return "";
+    }
+
+    if (obj.type === "assistant" && typeof obj.text === "string" && obj.text) {
+      if (!state.sawDelta) {
+        state.sawDelta = true;
+        state.text += obj.text;
+        return obj.text;
+      }
+      return "";
+    }
+
+    if (obj.type === "result") {
+      state.completed = true;
+      if (obj.exit_code !== undefined && obj.exit_code !== 0) {
+        state.error = extractConciseCliError(obj.text || obj.error || "Hermes CLI error");
+        return "";
+      }
+      if (!state.sawDelta && typeof obj.text === "string" && obj.text) {
+        state.text = obj.text;
+        return obj.text;
+      }
+      return "";
+    }
+
+    if (obj.type === "error" || obj.error) {
+      state.error = extractConciseCliError(obj.error?.message || obj.error || obj.message || "Hermes CLI error");
+      return "";
+    }
+    return "";
+  }
+
   function parseStreamLine(mode, line, state) {
     if (mode === "claude-stream-json") return parseClaudeLine(line, state);
     if (mode === "codex-jsonl") return parseCodexLine(line, state);
@@ -1057,6 +1536,9 @@
     if (mode === "agy-stream-json") return parseAgyLine(line, state);
     if (mode === "opencode-json") return parseOpencodeLine(line, state);
     if (mode === "zcode-stream-json") return parseZcodeStreamLine(line, state);
+    if (mode === "dsh-headless-json") return parseDshHeadlessLine(line, state);
+    if (mode === "grok-stream-json") return parseGrokLine(line, state);
+    if (mode === "hermes-stream-json") return parseHermesLine(line, state);
     return "";
   }
 
@@ -1109,6 +1591,9 @@
         "opencode",
         "omp",
         "zcode",
+        "dsh",
+        "grok",
+        "hermes",
         "python3",
         "pdftotext",
         "ollama",
@@ -1154,11 +1639,16 @@
     }
   }
 
-  async function runOpencodeAcp({
+  async function runAcpClient({
+    backend = "opencode",
     commandPath,
+    acpArgs = ["acp"],
     fullPrompt,
     model = "",
+    modelConfigValue = "",
     thinking = "",
+    effortConfigId = "effort",
+    setPlanMode = true,
     enableMcp = false,
     mcpConfigPath = "",
     workdir = null,
@@ -1171,7 +1661,7 @@
     const Subprocess = getSubprocess();
     const proc = await Subprocess.call({
       command: commandPath,
-      arguments: ["acp"],
+      arguments: Array.isArray(acpArgs) ? acpArgs : ["acp"],
       environment: env,
       environmentAppend: true,
       workdir,
@@ -1364,7 +1854,7 @@
       });
       const sessionId = sessRes && sessRes.sessionId;
       if (!sessionId) {
-        const e = new Error("OpenCode ACP 未返回 sessionId");
+        const e = new Error(`${backend} ACP 未返回 sessionId`);
         e.acpInitFailed = true;
         throw e;
       }
@@ -1372,35 +1862,36 @@
       const configOptions = Array.isArray(sessRes.configOptions) ? sessRes.configOptions : [];
       const hasConfigOption = (id) => configOptions.some((o) => o && o.id === id);
 
-      if (model && hasConfigOption("model")) {
+      const effectiveModelValue = String(modelConfigValue || model || "").trim();
+      if (effectiveModelValue && hasConfigOption("model")) {
         try {
           await request("session/set_config_option", {
             sessionId,
             configId: "model",
-            value: String(model).trim(),
+            value: effectiveModelValue,
           });
         } catch (e) {}
       }
 
-      const mappedEffort = (() => {
-        const t = String(thinking || "").trim().toLowerCase();
-        if (!t) return "";
-        if (t === "off") return "none";
-        if (t === "minimal") return "low";
-        if (t === "medium") return "high";
-        return ["none", "low", "high", "max"].includes(t) ? t : "";
-      })();
-      if (mappedEffort && hasConfigOption("effort")) {
+      const mappedEffort = mapEffortForBackend(backend, thinking);
+      const targetEffortId = hasConfigOption(effortConfigId)
+        ? effortConfigId
+        : hasConfigOption("reasoning_effort")
+        ? "reasoning_effort"
+        : hasConfigOption("effort")
+        ? "effort"
+        : "";
+      if (mappedEffort && targetEffortId) {
         try {
           await request("session/set_config_option", {
             sessionId,
-            configId: "effort",
+            configId: targetEffortId,
             value: mappedEffort,
           });
         } catch (e) {}
       }
 
-      if (!enableMcp && hasConfigOption("mode")) {
+      if (setPlanMode && !enableMcp && hasConfigOption("mode")) {
         try {
           await request("session/set_config_option", {
             sessionId,
@@ -1427,12 +1918,12 @@
       await Promise.allSettled([stdoutTask, stderrTask, proc.wait()]);
 
       if (!text.trim() && promptRes && promptRes.stopReason === "error") {
-        throw new Error(extractConciseCliError(stderrText) || "OpenCode ACP 返回错误");
+        throw new Error(extractConciseCliError(stderrText) || `${backend} ACP 返回错误`);
       }
 
       return {
         text: text.trim(),
-        backend: "opencode",
+        backend,
         command: commandPath,
         exitCode: 0,
         stderr: stderrText.trim(),
@@ -1440,6 +1931,305 @@
     } catch (err) {
       if (!sawDelta && !aborted && !timedOut) {
         err.acpInitFailed = true;
+      }
+      err.sawDelta = sawDelta;
+      err.aborted = aborted;
+      cleanupProc();
+      await Promise.allSettled([stdoutTask, stderrTask, proc.wait()]);
+      throw err;
+    } finally {
+      if (timer) global.clearTimeout(timer);
+      if (killTimer) {
+        global.clearTimeout(killTimer);
+        killTimer = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener("abort", onAbort);
+        } catch (e) {}
+      }
+    }
+  }
+
+  function runOpencodeAcp(opts) {
+    return runAcpClient(
+      Object.assign({}, opts, {
+        backend: "opencode",
+        acpArgs: ["acp"],
+        effortConfigId: "effort",
+        setPlanMode: true,
+      }),
+    );
+  }
+
+  async function runCodexAppServer({
+    commandPath,
+    fullPrompt,
+    model = "",
+    thinking = "",
+    workdir = null,
+    env = {},
+    timeoutMs = 0,
+    signal = null,
+    onDelta = null,
+    onStatus = null,
+  }) {
+    const Subprocess = getSubprocess();
+    const proc = await Subprocess.call({
+      command: commandPath,
+      arguments: ["app-server"],
+      environment: env,
+      environmentAppend: true,
+      workdir,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    let aborted = false;
+    let timedOut = false;
+    let sawDelta = false;
+    let closed = false;
+    let nextId = 1;
+    let text = "";
+    let stderrText = "";
+    let lastStatus = "";
+    let killTimer = null;
+    let turnResolve = null;
+    let turnReject = null;
+    const pending = new Map();
+
+    const sendJson = async (obj) => {
+      if (closed || !proc.stdin) return;
+      try {
+        await proc.stdin.write(JSON.stringify(obj) + "\n");
+      } catch (e) {}
+    };
+
+    const rejectAll = (err) => {
+      for (const [, entry] of pending.entries()) {
+        try {
+          entry.reject(err);
+        } catch (e) {}
+      }
+      pending.clear();
+      if (turnReject) {
+        const fn = turnReject;
+        turnResolve = null;
+        turnReject = null;
+        fn(err);
+      }
+    };
+
+    const request = (method, params) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject, method });
+        sendJson({ jsonrpc: "2.0", id, method, params }).catch((err) => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(err);
+          }
+        });
+      });
+
+    const cleanupProc = () => {
+      if (killTimer) return;
+      closed = true;
+      try {
+        if (proc.stdin) proc.stdin.close().catch(() => {});
+      } catch (e) {}
+      killTimer = global.setTimeout(() => {
+        try {
+          proc.kill(15);
+        } catch (e) {}
+      }, 150);
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      cleanupProc();
+      const err = new Error("已取消 CLI 调用");
+      err.name = "AbortError";
+      rejectAll(err);
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const timer =
+      timeoutMs > 0
+        ? global.setTimeout(() => {
+            timedOut = true;
+            cleanupProc();
+            rejectAll(new Error(`CLI 调用超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+          }, timeoutMs)
+        : null;
+
+    let lineBuf = "";
+    const handleLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch (e) {
+        return;
+      }
+
+      if (msg.id !== undefined && msg.method === undefined) {
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (msg.error) {
+          entry.reject(new Error(extractConciseCliError(msg.error.message || JSON.stringify(msg.error)) || `codex ${entry.method} 失败`));
+        } else {
+          entry.resolve(msg.result);
+        }
+        return;
+      }
+
+      if (msg.id !== undefined && msg.method && /approval/i.test(String(msg.method))) {
+        sendJson({ jsonrpc: "2.0", id: msg.id, result: { decision: "decline" } });
+        return;
+      }
+
+      const meth = msg.method;
+      const params = msg.params || {};
+      if (meth === "item/reasoning/summaryTextDelta") {
+        if (lastStatus !== "thinking" && !text && onStatus) {
+          lastStatus = "thinking";
+          onStatus("CLI 深度思考中…");
+        }
+        return;
+      }
+      if (meth === "item/agentMessage/delta" && typeof params.delta === "string" && params.delta) {
+        sawDelta = true;
+        text += params.delta;
+        if (onDelta) onDelta(params.delta, text);
+        return;
+      }
+      if (meth === "item/completed" && params.item && params.item.type === "agentMessage" && !sawDelta) {
+        const item = params.item;
+        let fallbackTxt = "";
+        if (typeof item.text === "string") {
+          fallbackTxt = item.text;
+        } else if (Array.isArray(item.content)) {
+          fallbackTxt = item.content
+            .map((c) => (typeof c === "string" ? c : c && (c.text || c.output_text) ? c.text || c.output_text : ""))
+            .join("");
+        }
+        if (fallbackTxt) {
+          text = fallbackTxt;
+          if (onDelta) onDelta(fallbackTxt, text);
+        }
+        return;
+      }
+      if (meth === "turn/completed") {
+        const turnErr = params.turn && params.turn.error;
+        const failed = (params.turn && params.turn.status === "failed") || Boolean(turnErr);
+        if (failed && turnReject) {
+          const fn = turnReject;
+          turnResolve = null;
+          turnReject = null;
+          fn(new Error(extractConciseCliError(turnErr?.message || turnErr || "Codex turn failed")));
+        } else if (turnResolve) {
+          const fn = turnResolve;
+          turnResolve = null;
+          turnReject = null;
+          fn(params);
+        }
+        return;
+      }
+      if (meth === "turn/failed" || meth === "error") {
+        const errMsg = extractConciseCliError(
+          (params.error && (params.error.message || params.error)) || params.message || "Codex error",
+        );
+        if (turnReject) {
+          const fn = turnReject;
+          turnResolve = null;
+          turnReject = null;
+          fn(new Error(errMsg));
+        }
+      }
+    };
+
+    const stdoutTask = readStream(proc.stdout, (chunk) => {
+      lineBuf += chunk;
+      let nl;
+      while ((nl = lineBuf.indexOf("\n")) !== -1) {
+        const line = lineBuf.slice(0, nl);
+        lineBuf = lineBuf.slice(nl + 1);
+        handleLine(line);
+      }
+    }).then(() => {
+      if (lineBuf.trim()) handleLine(lineBuf);
+      if (pending.size > 0 || turnReject) {
+        rejectAll(new Error(extractConciseCliError(stderrText) || "Codex app-server 进程提前退出"));
+      }
+    });
+
+    const stderrTask = readStream(proc.stderr, (chunk) => {
+      stderrText += chunk;
+    });
+
+    try {
+      await request("initialize", {
+        clientInfo: { name: "agent-zotero", version: "0.99.0" },
+        capabilities: { experimentalApi: true },
+      });
+      await sendJson({ jsonrpc: "2.0", method: "initialized" });
+
+      const threadParams = {
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        ephemeral: true,
+      };
+      if (model) threadParams.model = String(model).trim();
+      const threadRes = await request("thread/start", threadParams);
+      const threadId = (threadRes && threadRes.thread && threadRes.thread.id) || (threadRes && threadRes.threadId);
+      if (!threadId) {
+        const e = new Error("Codex app-server 未返回 threadId");
+        e.appServerInitFailed = true;
+        throw e;
+      }
+
+      const turnDonePromise = new Promise((resolve, reject) => {
+        turnResolve = resolve;
+        turnReject = reject;
+      });
+
+      const eff = mapEffortForBackend("codex", thinking);
+      const turnParams = {
+        threadId,
+        input: [{ type: "text", text: fullPrompt }],
+      };
+      if (model) turnParams.model = String(model).trim();
+      if (eff) turnParams.effort = eff;
+      await request("turn/start", turnParams);
+
+      await turnDonePromise;
+
+      if (aborted) {
+        const err = new Error("已取消 CLI 调用");
+        err.name = "AbortError";
+        throw err;
+      }
+
+      cleanupProc();
+      await Promise.allSettled([stdoutTask, stderrTask, proc.wait()]);
+
+      return {
+        text: text.trim(),
+        backend: "codex",
+        command: commandPath,
+        exitCode: 0,
+        stderr: stderrText.trim(),
+      };
+    } catch (err) {
+      if (!sawDelta && !aborted && !timedOut) {
+        err.appServerInitFailed = true;
       }
       err.sawDelta = sawDelta;
       err.aborted = aborted;
@@ -1503,17 +2293,18 @@
     }
 
     let tmpPromptFile = null;
-    if (backend === "zcode" && String(prompt || "").length + String(systemPrompt || "").length > 60000) {
+    if ((backend === "zcode" || backend === "grok") && String(prompt || "").length + String(systemPrompt || "").length > 60000) {
       try {
         const tmpDir = global.PathUtils.join(global.Zotero.Profile.dir, "agent-zotero-cache", "_tmp");
         await global.IOUtils.makeDirectory(tmpDir, { ignoreExisting: true, createAncestors: true });
         tmpPromptFile = global.PathUtils.join(
           tmpDir,
-          `zcode_prompt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.txt`,
+          `${backend}_prompt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.txt`,
         );
-        const content = systemPrompt
-          ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${prompt}`
-          : String(prompt || "");
+        const content =
+          backend === "zcode" && systemPrompt
+            ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${prompt}`
+            : String(prompt || "");
         await global.IOUtils.writeUTF8(tmpPromptFile, content);
       } catch (e) {
         tmpPromptFile = null;
@@ -1540,24 +2331,48 @@
     const effectiveThinking = resolveBackendPref(thinkingOverride, prefs.backendThinkingJson, prefs.cliThinking);
 
     const spec = tmpPromptFile
-      ? {
-          command: commandPath,
-          args: [
-            "--attach",
-            tmpPromptFile,
-            "-p",
-            "请完整阅读附件文件并严格按其中要求作答。",
-            "--mode",
-            "plan",
-            "--no-color",
-            "--output-format",
-            "stream-json",
-            ...splitShellArgs(prefs.cliExtraArgs || ""),
-          ],
-          stdinText: "",
-          mode: "zcode-stream-json",
-          tmpOutputFile: null,
-        }
+      ? backend === "grok"
+        ? (() => {
+            const eff = mapEffortForBackend("grok", effectiveThinking);
+            const args = [
+              "--prompt-file",
+              tmpPromptFile,
+              "--output-format",
+              "stream-json",
+              "--include-partial-messages",
+              "--permission-mode",
+              "plan",
+            ];
+            if (effectiveModel) args.push("-m", effectiveModel);
+            if (eff) args.push("--effort", eff);
+            if (systemPrompt) args.push("--system-prompt", String(systemPrompt).trim());
+            args.push(...splitShellArgs(prefs.cliExtraArgs || ""));
+            return {
+              command: commandPath,
+              args,
+              stdinText: "",
+              mode: "grok-stream-json",
+              tmpOutputFile: null,
+            };
+          })()
+        : {
+            command: commandPath,
+            args: [
+              "--attach",
+              tmpPromptFile,
+              "-p",
+              "请完整阅读附件文件并严格按其中要求作答。",
+              "--mode",
+              "plan",
+              "--no-color",
+              "--output-format",
+              "stream-json",
+              ...splitShellArgs(prefs.cliExtraArgs || ""),
+            ],
+            stdinText: "",
+            mode: "zcode-stream-json",
+            tmpOutputFile: null,
+          }
       : buildCommandSpec({
           backend,
           commandPath,
@@ -1620,6 +2435,114 @@
       } catch (acpErr) {
         if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
           throw acpErr;
+        }
+      }
+    }
+
+    // DeepSeek Harness (`dsh`): prefer ACP with desktop/headless cordis.patch.yml
+    // and explicit default provider/model injection (so it never falls back to an
+    // expired official key), falling back to `dsh --profile headless --json`.
+    if (backend === "dsh") {
+      const fullPrompt = systemPrompt
+        ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
+        : String(prompt || "");
+      const { patchPath, defaultProvider, defaultModel } = await readDshDefaultModelAndPatch();
+      const acpArgs = ["--profile", "acp", ...(patchPath ? ["--patch", patchPath] : [])];
+      let modelConfigValue = "";
+      if (effectiveModel.includes("::")) {
+        const idx = effectiveModel.indexOf("::");
+        modelConfigValue = JSON.stringify([effectiveModel.slice(0, idx), effectiveModel.slice(idx + 2)]);
+      } else if (effectiveModel && effectiveModel.startsWith("[")) {
+        modelConfigValue = effectiveModel;
+      } else if (effectiveModel && defaultProvider) {
+        modelConfigValue = JSON.stringify([defaultProvider, effectiveModel]);
+      } else if (defaultProvider && defaultModel) {
+        modelConfigValue = JSON.stringify([defaultProvider, defaultModel]);
+      }
+      try {
+        return await runAcpClient({
+          backend: "dsh",
+          commandPath: resolvedCmd,
+          acpArgs,
+          fullPrompt,
+          model: effectiveModel,
+          modelConfigValue,
+          thinking: effectiveThinking,
+          effortConfigId: "reasoning_effort",
+          setPlanMode: false,
+          enableMcp,
+          mcpConfigPath,
+          workdir,
+          env,
+          timeoutMs,
+          signal,
+          onDelta,
+          onStatus,
+        });
+      } catch (acpErr) {
+        if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
+          throw acpErr;
+        }
+      }
+    }
+
+    // Codex `exec --json` emits full messages at item completion only.
+    // Prefer `codex app-server` (JSON-RPC 2.0) for true token-by-token streaming,
+    // falling back to `codex exec --json` if init fails before any tokens emit.
+    if (backend === "codex") {
+      const fullPrompt = systemPrompt
+        ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
+        : String(prompt || "");
+      try {
+        return await runCodexAppServer({
+          commandPath: resolvedCmd,
+          fullPrompt,
+          model: effectiveModel,
+          thinking: effectiveThinking,
+          workdir,
+          env,
+          timeoutMs,
+          signal,
+          onDelta,
+          onStatus,
+        });
+      } catch (asErr) {
+        if (!asErr || !asErr.appServerInitFailed || asErr.sawDelta || asErr.aborted) {
+          throw asErr;
+        }
+      }
+    }
+
+    // Hermes: prefer `hermes-acp` if installed, falling back to `hermes chat --format stream-json`.
+    if (backend === "hermes") {
+      const hermesAcpPath = await resolveExecutable("hermes-acp");
+      if (hermesAcpPath) {
+        const fullPrompt = systemPrompt
+          ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
+          : String(prompt || "");
+        try {
+          return await runAcpClient({
+            backend: "hermes",
+            commandPath: hermesAcpPath,
+            acpArgs: [],
+            fullPrompt,
+            model: effectiveModel,
+            thinking: effectiveThinking,
+            effortConfigId: "effort",
+            setPlanMode: false,
+            enableMcp,
+            mcpConfigPath,
+            workdir,
+            env,
+            timeoutMs,
+            signal,
+            onDelta,
+            onStatus,
+          });
+        } catch (acpErr) {
+          if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
+            throw acpErr;
+          }
         }
       }
     }
@@ -1695,7 +2618,16 @@
         // especially when holding MCP stdio child processes open.
         if (
           (state.completed || (spec.mode === "agy-stream-json" && state.error)) &&
-          ["codex-jsonl", "agy-stream-json", "pi-json", "opencode-json", "zcode-stream-json"].includes(spec.mode) &&
+          [
+            "codex-jsonl",
+            "agy-stream-json",
+            "pi-json",
+            "opencode-json",
+            "zcode-stream-json",
+            "dsh-headless-json",
+            "grok-stream-json",
+            "hermes-stream-json",
+          ].includes(spec.mode) &&
           !completionKillTimer
         ) {
           completionKillTimer = global.setTimeout(() => {
@@ -1848,9 +2780,17 @@
     parseAgyLine,
     parseOpencodeLine,
     parseZcodeStreamLine,
+    parseDshHeadlessLine,
+    parseGrokLine,
+    parseHermesLine,
     parseStreamLine,
+    parseDshYamlModels,
     readZcodeSettingsModels,
+    readDshSettingsModels,
+    readGrokSettingsModels,
+    runAcpClient,
     runOpencodeAcp,
+    runCodexAppServer,
     extractConciseCliError,
     detectCLIs,
     run,
