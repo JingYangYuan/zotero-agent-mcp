@@ -3472,18 +3472,31 @@ test("cache.js detects corrupted/truncated translations and prefs exposes one-cl
   assert.equal(inspectTranslationHealth(longDoc, { b1: "图 4 看起来类似于极化的图形，工资持续上升" }).corrupted, true);
 
   // Block ID drift (KJAS3UN5-style)
-  assert.equal(inspectTranslationHealth(longDoc, { b1: "$$\\frac{x}{y} = z$$" }).drift, 1);
+  const driftRes = inspectTranslationHealth(longDoc, { b1: "$$\\frac{x}{y} = z$$" });
+  assert.equal(driftRes.drift, 1);
+  assert.deepEqual([...driftRes.badIds], ["b1"]);
+
+  // Severe drift triggers full re-translation flag (orphans >= 15 or drift >= 3)
+  const orphanTr = {};
+  for (let i = 1; i <= 15; i++) orphanTr["x" + i] = "orphan";
+  const sevRes = inspectTranslationHealth(healthyDoc, orphanTr);
+  assert.equal(sevRes.corrupted, true);
+  assert.equal(sevRes.severeDrift, true);
+  assert.equal(sevRes.orphanIds.length, 15);
 
   // LLM meta-note (RT78U4FL-style)
-  assert.equal(inspectTranslationHealth(healthyDoc, { b1: "（注：本段译文已并入上文，此处保留原块结构：）" }).metaNotes, 1);
+  const metaRes = inspectTranslationHealth(healthyDoc, { b1: "（注：本段译文已并入上文，此处保留原块结构：）" });
+  assert.equal(metaRes.metaNotes, 1);
+  assert.deepEqual([...metaRes.badIds], ["b1"]);
 
   // Preferences & companion wiring
   const prefsXhtml = fs.readFileSync(path.join(pluginRoot, "prefs/preferences.xhtml"), "utf8");
   const prefsJs = fs.readFileSync(path.join(pluginRoot, "prefs/preferences.js"), "utf8");
   const companionJs = fs.readFileSync(path.join(pluginRoot, "core/companion.js"), "utf8");
-  assert.ok(prefsXhtml.includes('id="az-tr-health-text"') && prefsXhtml.includes('id="az-btn-rescan-tr"'));
-  assert.ok(prefsJs.includes("scanTranslationHealth") && prefsJs.includes("trHealthBad"));
+  assert.ok(prefsXhtml.includes('id="az-tr-health-text"') && prefsXhtml.includes('id="az-btn-repair-tr"') && !prefsXhtml.includes('id="az-btn-rescan-tr"'));
+  assert.ok(prefsJs.includes("scanTranslationHealth") && prefsJs.includes("repairCorruptedTranslations") && prefsJs.includes("trHealthRepair"));
   assert.ok(companionJs.includes("scanTranslationHealth: () => Cache.scanTranslationHealth()"));
+  assert.ok(companionJs.includes("async repairCorruptedTranslations(") && companionJs.includes("stopRepairTranslations"));
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

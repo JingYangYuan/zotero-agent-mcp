@@ -106,6 +106,8 @@
     let yearLoss = 0;
     let metaNotes = 0;
     let drift = 0;
+    const badIdSet = new Set();
+    const orphanIds = [];
 
     for (const [id, val] of entries) {
       const trText = (
@@ -116,17 +118,24 @@
       const src = byId.get(id);
       if (!src) {
         orphans++;
+        orphanIds.push(id);
         continue;
       }
       if (!trText || src.type === "table" || src.type === "figure" || src.type === "code") continue;
       const srcText = String(src.text || src.md || "").trim();
       if (!srcText) continue;
 
-      if (TR_META_NOTE_RE.test(trText)) metaNotes++;
+      if (TR_META_NOTE_RE.test(trText)) {
+        metaNotes++;
+        badIdSet.add(id);
+      }
 
       const srcEmpty = (srcText.match(TR_EMPTY_PAREN_RE) || []).length;
       const trEmpty = (trText.match(TR_EMPTY_PAREN_RE) || []).length;
-      if (trEmpty > srcEmpty) emptyParens += trEmpty - srcEmpty;
+      if (trEmpty > srcEmpty) {
+        emptyParens += trEmpty - srcEmpty;
+        badIdSet.add(id);
+      }
 
       const hasSrcMathBlock = /^\$\$[\s\S]+\$\$$/.test(srcText);
       const hasTrMathBlock = /^\$\$[\s\S]+\$\$$/.test(trText);
@@ -135,6 +144,7 @@
         (hasSrcMathBlock && !/\$/.test(trText) && trText.length > 20)
       ) {
         drift++;
+        badIdSet.add(id);
         continue;
       }
 
@@ -148,15 +158,22 @@
         (trText.length < srcText.length * 0.14 ||
           (srcCleanEnds && !trCleanEnds && trText.length < srcText.length * 0.35));
       const isDangling = srcText.length >= 120 && TR_DANGLING_PAREN_RE.test(trStrip);
-      if (isShort || isDangling) truncated++;
+      if (isShort || isDangling) {
+        truncated++;
+        badIdSet.add(id);
+      }
 
       const srcYears = [...new Set(srcText.match(/(?<!\d)(?:18|19|20)\d{2}(?!\d|s\b)/g) || [])];
       if (srcYears.length >= 2) {
         const missing = srcYears.filter((y) => !trText.includes(y));
-        if (missing.length >= 2) yearLoss++;
+        if (missing.length >= 2) {
+          yearLoss++;
+          badIdSet.add(id);
+        }
       }
     }
 
+    const severeDrift = drift >= 3 || orphans >= 15;
     const corrupted =
       emptyParens >= 2 ||
       truncated >= 1 ||
@@ -165,7 +182,18 @@
       drift >= 1 ||
       orphans >= 15;
 
-    return { corrupted, orphans, truncated, emptyParens, yearLoss, metaNotes, drift };
+    return {
+      corrupted,
+      severeDrift,
+      orphans,
+      truncated,
+      emptyParens,
+      yearLoss,
+      metaNotes,
+      drift,
+      badIds: [...badIdSet],
+      orphanIds,
+    };
   }
 
   async function scanTranslationHealth() {

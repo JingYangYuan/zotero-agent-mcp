@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.99.1 — 2026-12-25
+
+**Zotero 11 多窗口伴读修复、全库脚注/引用/排版深度修复与设置页译文一键修复**
+
+- **Zotero 11 多窗口与分类切换修复**：
+  - 分类页打开伴读后点击其余分类自动切换上下文；支持 Zotero 11 多个独立窗口各自打开伴读且互不干扰。
+- **MinerU 清洗与全库脚注识别修复（`R014`–`R021`）**：
+  - 解决按页重启圈码脚注（如 `①②③`）误判为 `reference`、跨页 `byGlobal` 串配、`quote` 脚注与 `Notes`/`Endnotes` 尾注误分类、`Bibliography` 副标题中断与裸 URL 拆断等问题。
+  - 新增 `R017`–`R021` 规则（清理脏 `<sub>` 切分、非数学 `\*` 转义、PUA 字符、中文开引号多余空格、`$i \ t$` 与正文末尾粘连 CNKI 水印），扩展多出版商水印过滤与俄文 `Список источников` 识别；`contentListToBlocks` 补齐 `table_footnote`/`image_footnote`/`chart` 保留。
+  - 新增 `applyCleanOps` 护栏（无参考文献标题时禁止将圈码脚注标为 `reference`、`fix_text` 改标题同步 `section`）、`reconcileMissingMarkdownChunks` 防垃圾回填/防乱序、`reconcileMissingReferences` 锚点页码重算与 `cleanStats.normalizedText` 独立统计。
+- **全库引用识别与链接精度大幅提升**：
+  - 修复连字符姓氏/机构缩写（`Ben-Ner`、`Peticca-Harris`、`EU-OSHA` 等）、特殊拉丁字符与撇号归一化、中点/域名/无空格机构名匹配。
+  - 支持括号内 `YEAR (and|or|&|和|与|及|或|、|亦见) Author` 多引拆分（如 `4F7HX9WP` 英文与译文双链）、中文定位语与尾随说明剥离、括号上限放宽至 `520` 字符、`[2002]`/`1944/2001`/`2016a,b`/`et. al`、`extractNarrativeAuthor` 逗号防吞并与第一作者精确顺序加权。
+  - 改进 `buildReferenceMap` 年份提取（保留 `<https://...>` URL、排除年代/区间/`No. 12077`/期刊期号/访问日期、支持全角标点与 `年`/`《「『【`/`载` 边界、ISO 日期、双年份、`forthcoming`/`in press`/`n.d.`、`ditto` 扩展与 `U.S.`/`D. S. Evans`/西里尔文作者），排除 `N. D.` 误判 `n.d.`。
+  - 支持同 `<sup>` 内连续多方括号及混合页码（`[1][2]12[3]`），屏蔽数学闭区间 `$[0,1]$` 误链。
+- **设置页译文健康度提示与「一键修复」**：
+  - 打开设置页后台只读扫描全部已缓存译文并简洁提示损坏篇数；提供单个「一键修复」按钮（先扫描再按类型安全修复：移除中文错译缓存、重译严重错位/孤儿堆积篇目、局部损坏仅重译损坏块，支持中途停止并自动复扫）。
+
 ## 0.99.0 — 2026-12-24
 
 **统一整合为单 XPI（`Zotero-Agent-Zotero`），版本号对齐 `0.99.0`，深度打通 `Zotero-Agent` 与 `Agent-Zotero`**

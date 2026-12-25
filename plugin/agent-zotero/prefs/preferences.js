@@ -48,13 +48,16 @@
       openDir: "打开目录", clearCache: "清理缓存", resetAll: "恢复默认",
       running: "运行中", stopped: "已停用", notReady: "未就绪",
       cacheInfo: "已缓存文献：{count} 篇 · {dir}",
-      trHealthChecking: "正在检查译文…",
-      trHealthRescan: "一键重新扫描",
+      trHealthChecking: "正在扫描译文…",
+      trHealthRepair: "一键修复",
+      trHealthStop: "停止修复",
+      trHealthRepairing: "正在修复译文 {done}/{total} 篇…",
       trHealthEmpty: "暂无已缓存译文",
       trHealthOk: "译文检查正常（共 {scanned} 篇，未发现损坏）",
       trHealthBad: "检测到 {count} 篇译文存在损坏或截断",
-      trHealthToastOk: "重新扫描完成：未发现损坏的译文",
-      trHealthToastBad: "重新扫描完成：检测到 {count} 篇译文存在损坏或截断",
+      trHealthToastOk: "扫描完成：未发现损坏的译文",
+      trHealthRepairDone: "修复完成：已修复 {repaired} 篇",
+      trHealthRepairPartial: "修复完成：{repaired} 篇已修复，{failed} 篇失败",
       targetLangSynced: "已切换目标语言为 {lang}（默认提示词已同步适配）",
       uiLangSynced: "已切换界面语言（默认提示词已同步）",
     },
@@ -78,13 +81,16 @@
       openDir: "開啟目錄", clearCache: "清理快取", resetAll: "恢復預設",
       running: "執行中", stopped: "已停用", notReady: "未就緒",
       cacheInfo: "已快取文獻：{count} 篇 · {dir}",
-      trHealthChecking: "正在檢查譯文…",
-      trHealthRescan: "一鍵重新掃描",
+      trHealthChecking: "正在掃描譯文…",
+      trHealthRepair: "一鍵修復",
+      trHealthStop: "停止修復",
+      trHealthRepairing: "正在修復譯文 {done}/{total} 篇…",
       trHealthEmpty: "暫無已快取譯文",
       trHealthOk: "譯文檢查正常（共 {scanned} 篇，未發現損壞）",
       trHealthBad: "偵測到 {count} 篇譯文存在損壞或截斷",
-      trHealthToastOk: "重新掃描完成：未發現損壞的譯文",
-      trHealthToastBad: "重新掃描完成：偵測到 {count} 篇譯文存在損壞或截斷",
+      trHealthToastOk: "掃描完成：未發現損壞的譯文",
+      trHealthRepairDone: "修復完成：已修復 {repaired} 篇",
+      trHealthRepairPartial: "修復完成：{repaired} 篇已修復，{failed} 篇失敗",
       targetLangSynced: "已切換目標語言為 {lang}（預設提示詞已同步適配）",
       uiLangSynced: "已切換介面語言（預設提示詞已同步）",
     },
@@ -108,13 +114,16 @@
       openDir: "Open folder", clearCache: "Clear cache", resetAll: "Reset defaults",
       running: "Running", stopped: "Disabled", notReady: "Not ready",
       cacheInfo: "Cached papers: {count} · {dir}",
-      trHealthChecking: "Checking translations…",
-      trHealthRescan: "Rescan",
+      trHealthChecking: "Scanning translations…",
+      trHealthRepair: "Repair",
+      trHealthStop: "Stop",
+      trHealthRepairing: "Repairing translations {done}/{total}…",
       trHealthEmpty: "No cached translations",
       trHealthOk: "Translations healthy ({scanned} checked, 0 corrupted)",
       trHealthBad: "{count} translated paper(s) appear corrupted or truncated",
-      trHealthToastOk: "Rescan done: no corrupted translations found",
-      trHealthToastBad: "Rescan done: {count} paper(s) appear corrupted or truncated",
+      trHealthToastOk: "Scan complete: no corrupted translations found",
+      trHealthRepairDone: "Repair complete: {repaired} paper(s) fixed",
+      trHealthRepairPartial: "Repair complete: {repaired} fixed, {failed} failed",
       targetLangSynced: "Target language switched to {lang} (default prompts synced)",
       uiLangSynced: "Language updated (default prompts synced)",
     },
@@ -138,13 +147,16 @@
       openDir: "フォルダを開く", clearCache: "キャッシュ削除", resetAll: "デフォルトに戻す",
       running: "実行中", stopped: "停止中", notReady: "未準備",
       cacheInfo: "キャッシュ済み論文：{count} 件 · {dir}",
-      trHealthChecking: "翻訳をチェック中…",
-      trHealthRescan: "一括再スキャン",
+      trHealthChecking: "翻訳をスキャン中…",
+      trHealthRepair: "一括修復",
+      trHealthStop: "停止",
+      trHealthRepairing: "翻訳を修復中 {done}/{total} 件…",
       trHealthEmpty: "キャッシュ済み翻訳はありません",
       trHealthOk: "翻訳は正常です（{scanned} 件確認、破損なし）",
       trHealthBad: "{count} 件の翻訳に破損または欠落が見つかりました",
-      trHealthToastOk: "再スキャン完了：破損した翻訳はありません",
-      trHealthToastBad: "再スキャン完了：{count} 件の翻訳に破損または欠落があります",
+      trHealthToastOk: "スキャン完了：破損した翻訳はありません",
+      trHealthRepairDone: "修復完了：{repaired} 件を修復しました",
+      trHealthRepairPartial: "修復完了：{repaired} 件成功、{failed} 件失敗",
       targetLangSynced: "翻訳先言語を {lang} に切り替えました（デフォルトプロンプトを同期済み）",
       uiLangSynced: "言語を切り替えました（デフォルトプロンプトを同期済み）",
     },
@@ -158,6 +170,7 @@
     showMore: false,
     toastTimer: null,
     lastTrHealth: null,
+    repairingTr: false,
     quickPrompts: [],
     defaultPrompts: { summaryPrompt: "", quickPrompts: [] },
   };
@@ -517,10 +530,14 @@
 
   function renderTranslationHealth(res) {
     let elText = $("az-tr-health-text");
+    let repairBtn = $("az-btn-repair-tr");
     if (!elText) return;
     state.lastTrHealth = res || { scanned: 0, corrupted: 0 };
     const scanned = Number(state.lastTrHealth.scanned) || 0;
     const corrupted = Number(state.lastTrHealth.corrupted) || 0;
+    if (repairBtn && !state.repairingTr) {
+      repairBtn.setAttribute("label", t("trHealthRepair"));
+    }
     if (scanned === 0) {
       elText.textContent = t("trHealthEmpty");
       elText.style.color = "";
@@ -533,11 +550,64 @@
     }
   }
 
+  async function runRepairTranslations() {
+    let h = api();
+    let elText = $("az-tr-health-text");
+    let repairBtn = $("az-btn-repair-tr");
+    if (!h || typeof h.scanTranslationHealth !== "function" || typeof h.repairCorruptedTranslations !== "function" || !elText) return;
+    if (state.repairingTr) {
+      if (typeof h.stopRepairTranslations === "function") h.stopRepairTranslations();
+      return;
+    }
+    state.repairingTr = true;
+    if (repairBtn) {
+      repairBtn.setAttribute("label", t("trHealthStop"));
+    }
+    try {
+      // Step 1: always scan first
+      elText.style.color = "";
+      elText.textContent = t("trHealthChecking");
+      const scanRes = await h.scanTranslationHealth();
+      renderTranslationHealth(scanRes);
+      const found = Number(scanRes && scanRes.corrupted) || 0;
+      if (found === 0) {
+        toast(t("trHealthToastOk"));
+        return;
+      }
+
+      // Step 2: repair corrupted papers
+      elText.style.color = "#bf8700";
+      elText.textContent = t("trHealthRepairing", { done: 0, total: found });
+      const res = await h.repairCorruptedTranslations({
+        onProgress: (info) => {
+          if (!elText || !info) return;
+          elText.textContent = t("trHealthRepairing", { done: info.done + 1, total: info.total });
+        },
+      });
+      state.repairingTr = false;
+      renderTranslationHealth(res.remaining || { scanned: 0, corrupted: 0 });
+      const msg =
+        res.failed > 0
+          ? t("trHealthRepairPartial", { repaired: res.repaired, failed: res.failed })
+          : t("trHealthRepairDone", { repaired: res.repaired });
+      toast(msg);
+    } catch (e) {
+      state.repairingTr = false;
+      if (repairBtn) repairBtn.setAttribute("label", t("trHealthRepair"));
+      elText.textContent = String((e && e.message) || e);
+      elText.style.color = "#cf222e";
+    } finally {
+      state.repairingTr = false;
+      if (repairBtn) repairBtn.setAttribute("label", t("trHealthRepair"));
+    }
+  }
+
   async function scanTranslationHealth(showToast = false) {
     let h = api();
     let elText = $("az-tr-health-text");
-    let btn = $("az-btn-rescan-tr");
+    let btn = $("az-btn-repair-tr");
     if (!h || typeof h.scanTranslationHealth !== "function" || !elText) return;
+    if (state.repairingTr) return;
     setBusy(btn, true);
     if (showToast) elText.textContent = t("trHealthChecking");
     try {
@@ -545,7 +615,7 @@
       renderTranslationHealth(res);
       if (showToast) {
         const corrupted = Number(res && res.corrupted) || 0;
-        toast(corrupted > 0 ? t("trHealthToastBad", { count: corrupted }) : t("trHealthToastOk"));
+        toast(corrupted > 0 ? t("trHealthBad", { count: corrupted }) : t("trHealthToastOk"));
       }
     } catch (e) {
       elText.textContent = String((e && e.message) || e);
@@ -812,7 +882,7 @@
     bindCheck("az-auto-translate", "autoTranslateOnOpen");
     bindCheck("az-glossary-first", "translateGlossaryFirst");
     bindCheck("az-include-ctx", "includeFulltextContext");
-    $("az-btn-rescan-tr")?.addEventListener("command", () => scanTranslationHealth(true));
+    $("az-btn-repair-tr")?.addEventListener("command", () => runRepairTranslations());
 
     $("az-adv-toggle")?.addEventListener("command", () => {
       let box = $("az-advanced");

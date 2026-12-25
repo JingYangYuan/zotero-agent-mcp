@@ -15,7 +15,7 @@
 
 import readline from "node:readline";
 
-const VERSION = "0.99.0";
+const VERSION = "0.99.1";
 
 function parseArgs(argv) {
   const opts = { token: "", url: "", tools: "", help: false, version: false };

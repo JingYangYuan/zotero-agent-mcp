@@ -25,7 +25,7 @@
 
   const state = {
     id: "zotero-agent-mcp@yjy.dev",
-    version: "0.99.0",
+    version: "0.99.1",
     rootURI: "",
     chromeReady: false,
     registeredPaneID: null,
@@ -6536,6 +6536,172 @@
     },
     getCacheStats: () => Cache.getStats(),
     scanTranslationHealth: () => Cache.scanTranslationHealth(),
+    stopRepairTranslations: () => {
+      abortRun("tr-repair");
+    },
+    async repairCorruptedTranslations({ onProgress } = {}) {
+      const runKey = "tr-repair";
+      if (state.activeRuns.has(runKey)) {
+        throw new Error("修复任务正在运行中");
+      }
+      const ctrl = new global.AbortController();
+      state.activeRuns.set(runKey, ctrl);
+      const prefs = Prefs.getAll();
+      const { glFile, trFile: activeTrFile } = getLangCacheFiles(prefs.targetLang);
+      const root = Cache.getRootDir();
+      let repaired = 0;
+      let failed = 0;
+      let skipped = 0;
+      let aborted = false;
+
+      try {
+        if (!(await global.IOUtils.exists(root))) {
+          return { repaired, failed, skipped, aborted, remaining: { scanned: 0, corrupted: 0 } };
+        }
+        const children = await global.IOUtils.getChildren(root);
+        const targets = [];
+        for (const dir of children) {
+          const itemKey = String(dir || "").split(/[\\/]/).pop();
+          if (!itemKey || itemKey.startsWith("_")) continue;
+          const docPath = global.PathUtils.join(dir, "doc.json");
+          if (!(await global.IOUtils.exists(docPath))) continue;
+          let files = [];
+          try {
+            files = await global.IOUtils.getChildren(dir);
+          } catch (e) {
+            continue;
+          }
+          const trPaths = files.filter((p) => {
+            const name = String(p || "").split(/[\\/]/).pop();
+            return /^translations(?:\.[^.]+)?\.json$/.test(name);
+          });
+          if (!trPaths.length) continue;
+          let doc = null;
+          try {
+            doc = JSON.parse(await global.IOUtils.readUTF8(docPath));
+          } catch (e) {
+            continue;
+          }
+          for (const trPath of trPaths) {
+            const trName = String(trPath || "").split(/[\\/]/).pop();
+            try {
+              const tr = JSON.parse(await global.IOUtils.readUTF8(trPath));
+              const health = Cache.inspectTranslationHealth(doc, tr);
+              if (health.corrupted) {
+                targets.push({ itemKey, dir, trPath, trName, doc, tr, health });
+              }
+            } catch (e) {
+              targets.push({
+                itemKey,
+                dir,
+                trPath,
+                trName,
+                doc,
+                tr: {},
+                health: { corrupted: true, severeDrift: true, badIds: [], orphanIds: [] },
+              });
+            }
+          }
+        }
+
+        const total = targets.length;
+        for (let i = 0; i < targets.length; i++) {
+          if (ctrl.signal.aborted) {
+            aborted = true;
+            break;
+          }
+          const target = targets[i];
+          const { itemKey, trPath, trName, doc, tr, health } = target;
+          if (typeof onProgress === "function") {
+            try {
+              onProgress({ done: i, total, itemKey });
+            } catch (_) {}
+          }
+          try {
+            // Chinese source with Chinese target (e.g. legacy 836ULNPN cache): drop bogus translation file
+            if (trName === activeTrFile && shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
+              await global.IOUtils.remove(trPath);
+              repaired++;
+              continue;
+            }
+            // Only re-translate active target-language translation files automatically
+            if (trName !== activeTrFile) {
+              skipped++;
+              continue;
+            }
+
+            const glossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
+            const next = Object.assign({}, tr && typeof tr === "object" ? tr : {});
+            for (const oid of health.orphanIds || []) {
+              delete next[oid];
+            }
+
+            if (health.severeDrift) {
+              const res = await Chunker.translateAll({
+                blocks: doc.blocks,
+                existingTranslations: {},
+                glossary,
+                runner: Runner,
+                prefs,
+                signal: ctrl.signal,
+                force: true,
+                onUpdate: async (allTranslations) => {
+                  await Cache.writeJSON(itemKey, trName, allTranslations);
+                },
+              });
+              await Cache.writeJSON(itemKey, trName, res.translations || {});
+              repaired++;
+            } else {
+              const byId = new Map((doc.blocks || []).map((b) => [b.id, b]));
+              const toFix = (health.badIds || []).filter((id) => {
+                const b = byId.get(id);
+                return b && Chunker.isTranslatableBlock(b);
+              });
+              if (!toFix.length && !(health.orphanIds || []).length) {
+                skipped++;
+                continue;
+              }
+              for (const id of toFix) {
+                if (ctrl.signal.aborted) {
+                  aborted = true;
+                  break;
+                }
+                const block = byId.get(id);
+                const fixed = await Chunker.translateBlock({
+                  block,
+                  glossary,
+                  runner: Runner,
+                  prefs,
+                  signal: ctrl.signal,
+                });
+                if (fixed && String(fixed).trim()) {
+                  next[id] = String(fixed).trim();
+                  await Cache.writeJSON(itemKey, trName, next);
+                }
+              }
+              if (!aborted) {
+                await Cache.writeJSON(itemKey, trName, next);
+                repaired++;
+              }
+            }
+          } catch (e) {
+            if (e && e.name === "AbortError") {
+              aborted = true;
+              break;
+            }
+            failed++;
+            try { global.Zotero.logError(e); } catch (_) {}
+          }
+        }
+
+        const remaining = await Cache.scanTranslationHealth();
+        return { repaired, failed, skipped, aborted, remaining };
+      } finally {
+        if (state.activeRuns.get(runKey) === ctrl) {
+          state.activeRuns.delete(runKey);
+        }
+      }
+    },
     clearCache: () => Cache.clearAll(),
     openCacheDir: async () => {
       try {
