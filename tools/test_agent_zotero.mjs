@@ -1224,7 +1224,7 @@ await test("MinerU markdownToBlocks parses headings, math, tables, and images", 
   const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
   assert.ok(agentCss.includes("--ui-size: clamp(10px, calc(var(--font-size) - 8px), 12px);"), "all sidebar UI chrome should unify to the compact 12px selector font size");
   assert.ok(agentCss.includes("--ui-meta-size: var(--ui-size);"), "sidebar meta and selector controls should share unified --ui-size");
-  assert.ok(companionJs.includes("pendingQuote:") && companionJs.includes('"AZ 引用"'), "openAgentPanel and PDF selection popup should support quoting into sidebar");
+  assert.ok(companionJs.includes("pendingQuote:") && companionJs.includes('"引用"'), "openAgentPanel and PDF selection popup should support quoting into sidebar");
   assert.ok(companionJs.includes('"backend-changed"') && readerSrc.includes('type === "backend-changed"') && readerSrc.includes("btn-sel-quote"), "backend live-sync and reader selection quote button should be wired");
   assert.ok(MD.renderMarkdown("<table><tr><td> $R^2$ </td><td>0.204***(0.051)</td></tr></table>").includes("<sup>2</sup>") && MD.renderMarkdown("<table><tr><td> $R^2$ </td><td>0.204***(0.051)</td></tr></table>").includes("0.204***(0.051)"), "sanitizeHtmlTable should render cell math without breaking significance stars");
   const guardedTableDoc = MinerU.applyCleanOps(
@@ -2308,14 +2308,39 @@ await test("Quick-action and empty-state Chinese buttons use concise 2-char labe
   const constants = sb.CLICompanionConstants;
   const labels = Array.from(constants.QUICK_PROMPTS, (q) => q.label);
   assert.deepEqual(labels, ["解释", "通俗", "精翻", "追问", "方法"]);
+  const paperLabels = Array.from(constants.buildFullPaperPromptsForLang("简体中文"), (q) => q.label);
+  assert.deepEqual(paperLabels, ["导读", "概念", "机制", "方法", "发现", "局限"]);
   const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
   const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
-  assert.ok(agentJs.includes('sumBtn.textContent = "导读";'), "empty state summary button must be 导读");
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+
   assert.ok(companionJs.includes('const label = "综述";'), "virtual scope review button must be 综述");
   assert.ok(
     companionJs.includes("const defById = new Map((defList || []).map((q) => [q.id, q]));") &&
       companionJs.includes("return def ? Object.assign({}, x, { label: def.label }) : x;"),
     "getEffectiveQuickPrompts must always apply canonical built-in labels",
+  );
+  // Selection pill must hold all 4 selection buttons + quote + note
+  for (const id of ["btn-sel-explain", "btn-sel-plain", "btn-sel-translate", "btn-sel-critique", "btn-sel-quote", "btn-sel-note"]) {
+    assert.ok(readerHtml.includes(`id="${id}"`), `reader.html #selection-pill missing #${id}`);
+  }
+  assert.ok(
+    readerJs.includes('bindSelPrompt("btn-sel-explain", "explain", "解释")') &&
+      readerJs.includes('bindSelPrompt("btn-sel-plain", "plain", "通俗")') &&
+      readerJs.includes('bindSelPrompt("btn-sel-translate", "translate", "精翻")') &&
+      readerJs.includes('bindSelPrompt("btn-sel-critique", "critique", "追问")'),
+    "reader.js must bind each selection pill button with its exact quickId",
+  );
+  const centerFn = agentJs.slice(agentJs.indexOf("function renderCenterPresets()"), agentJs.indexOf("const $ = (id)"));
+  const chipsFn = agentJs.slice(agentJs.indexOf("function renderChips()"), agentJs.indexOf("function renderBackends("));
+  assert.ok(
+    agentJs.includes("function triggerPaperPrompt(") &&
+      centerFn.includes("state.paperPrompts") &&
+      !centerFn.includes("state.quickPrompts") &&
+      chipsFn.includes("state.paperPrompts") &&
+      !chipsFn.includes("state.quickPrompts"),
+    "agent.js empty page and bottom chips must render full-paper paperPrompts instead of selection quickPrompts",
   );
 });
 
@@ -2354,8 +2379,8 @@ await test("Dedicated fine-translation pipeline (glossary, local context, no MCP
   assert.ok(
     agentJs.includes('replaceBtn.textContent = "替换译文";') &&
       agentJs.includes("state.bridge.replaceBlockTranslation(") &&
-      agentJs.includes("quickId: qp.id") &&
-      readerJs.includes('quickId: "translate"'),
+      agentJs.includes("quickId: pp.id") &&
+      readerJs.includes('bindSelPrompt("btn-sel-translate", "translate", "精翻")'),
     "agent.js and reader.js must pass quickId and expose the 替换译文 button for fine-translation replies",
   );
 });

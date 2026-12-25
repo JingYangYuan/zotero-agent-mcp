@@ -213,6 +213,26 @@
     return { label: fallbackLabel || id, prompt: "" };
   }
 
+  function getEffectiveFullPaperPrompts(langOverride) {
+    const lang = getEffectivePromptLang(langOverride);
+    const base =
+      typeof Constants.buildFullPaperPromptsForLang === "function"
+        ? Constants.buildFullPaperPromptsForLang(lang)
+        : [{ id: "summary", label: "导读", prompt: getEffectiveSummaryPrompt() }];
+    return base.map((item) => {
+      if (item.id === "summary") {
+        return Object.assign({}, item, { prompt: getEffectiveSummaryPrompt() });
+      }
+      if (item.id === "method") {
+        const custom = getEffectiveQuickPromptById("method", item.label);
+        if (custom && custom.prompt) {
+          return Object.assign({}, item, { prompt: custom.prompt });
+        }
+      }
+      return item;
+    });
+  }
+
   function syncPromptsForLang(nextLang, prevLangs = [], { includeTranslate = true } = {}) {
     const next = String(nextLang || "简体中文").trim() || "简体中文";
     const nextPack = getLangDefaultPrompts(next);
@@ -274,7 +294,8 @@
     syncPromptsForLang(next, [prev], { includeTranslate: true });
 
     const qps = getEffectiveQuickPrompts();
-    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps });
+    const pps = getEffectiveFullPaperPrompts();
+    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps, paperPrompts: pps });
     for (const [k, entry] of state.openTabs.entries()) {
       abortRun(`tr:${k}`);
       if (entry && typeof entry.reloadForTargetLang === "function") {
@@ -299,7 +320,8 @@
     }
     syncPromptsForLang(nextMapped, [prevMapped, curTarget], { includeTranslate: false });
     const qps = getEffectiveQuickPrompts();
-    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps });
+    const pps = getEffectiveFullPaperPrompts();
+    pushAgentPanelUpdate(state.activeAgentItem, null, { quickPrompts: qps, paperPrompts: pps });
     for (const k of state.openTabs.keys()) {
       emitToTab(k, "prompts-updated", { quickPrompts: qps });
     }
@@ -4718,11 +4740,11 @@
       wrap.className = "cc-popup-row";
       syncDarkAttr(doc, wrap);
 
-      const makeBtn = (label, promptFn, quickId = "") => {
+      const makeBtn = (label, promptFn, quickId = "", withIcon = false) => {
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.className = "cc-popup-btn";
-        btn.appendChild(createIconSpan(doc, "az-btn-icon"));
+        if (withIcon) btn.appendChild(createIconSpan(doc, "az-btn-icon"));
         btn.appendChild(doc.createTextNode(label));
         btn.addEventListener("click", (ev) => {
           ev.preventDefault();
@@ -4742,16 +4764,21 @@
       };
 
       wrap.appendChild(
-        makeBtn("AZ 解释", () => getEffectiveQuickPromptById("explain", "解释").prompt, "explain"),
+        makeBtn("解释", () => getEffectiveQuickPromptById("explain", "解释").prompt, "explain", true),
       );
       wrap.appendChild(
-        makeBtn("AZ 翻译", () => getEffectiveQuickPromptById("translate", "精翻").prompt, "translate"),
+        makeBtn("通俗", () => getEffectiveQuickPromptById("plain", "通俗").prompt, "plain"),
+      );
+      wrap.appendChild(
+        makeBtn("精翻", () => getEffectiveQuickPromptById("translate", "精翻").prompt, "translate"),
+      );
+      wrap.appendChild(
+        makeBtn("追问", () => getEffectiveQuickPromptById("critique", "追问").prompt, "critique"),
       );
       const quoteBtn = doc.createElement("button");
       quoteBtn.type = "button";
       quoteBtn.className = "cc-popup-btn";
-      quoteBtn.appendChild(createIconSpan(doc, "az-btn-icon"));
-      quoteBtn.appendChild(doc.createTextNode("AZ 引用"));
+      quoteBtn.appendChild(doc.createTextNode("引用"));
       quoteBtn.addEventListener("click", async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -5912,8 +5939,10 @@
     getDefaultPrompts: (langOverride) => getLangDefaultPrompts(langOverride),
     notifyPromptsChanged: () => {
       const qps = getEffectiveQuickPrompts();
+      const pps = getEffectiveFullPaperPrompts();
       pushAgentPanelUpdate(state.activeAgentItem, null, {
         quickPrompts: qps,
+        paperPrompts: pps,
         literatureReviewLabel: getLiteratureReviewSpec(state.activeAgentItem).label,
       });
       for (const k of state.openTabs.keys()) {
@@ -6072,6 +6101,7 @@
         detected,
         presets: Constants.CLI_PRESETS,
         quickPrompts: getEffectiveQuickPrompts(),
+        paperPrompts: getEffectiveFullPaperPrompts(),
         snapshot,
       };
     },

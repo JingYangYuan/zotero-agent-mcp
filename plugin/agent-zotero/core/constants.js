@@ -777,6 +777,89 @@
     };
   }
 
+  function buildFullPaperPromptsForLang(targetLang) {
+    const langKey = normalizeTargetLangKey(targetLang);
+    const isTrad = langKey === "zh" && isTargetTraditionalChinese(targetLang);
+    if (langKey === "zh") {
+      if (isTrad) {
+        return [
+          { id: "summary", label: "導讀", prompt: buildDefaultPromptsForLang(targetLang).summaryPrompt },
+          {
+            id: "concepts",
+            label: "概念",
+            prompt: "請系統梳理本文的 4–8 個核心概念：對每個概念給出原文詞、推薦中文譯法、工作定義、分析層次、適用邊界與最易混淆的相鄰概念（先寫出完整指稱再在句末附段落編號如 [b0003]，不要輸出頁碼）。",
+          },
+          {
+            id: "mechanism",
+            label: "機制",
+            prompt: "請提煉本文的核心理論機制與論證鏈條：1）按「條件/起點 → 中介過程/行動者互動 → 結果」梳理主幹邏輯；2）交代作者回應了哪些競爭性解釋或替代假說；3）說明該機制在什麼條件下可能失效或反轉（先寫出完整指稱再在句末附 [b0003]，不要輸出頁碼）。",
+          },
+          {
+            id: "method",
+            label: "方法",
+            prompt: "請按論文的實際研究取向拆解全文研究設計與證據底座（定量/質性/理論/規範/闡釋，不強套無關範式）：交代材料/數據、關鍵操作化或文本語境、識別/論證邏輯，並指出當前證據無法支持的聲稱（先寫出完整指稱再在句末附 [b0003]，不要輸出頁碼）。",
+          },
+          {
+            id: "findings",
+            label: "發現",
+            prompt: "請凝練本文的主要發現與核心命題：按條列出關鍵結論及對應證據（句末附 [b0003]），嚴格區分「效應不顯著/微弱」與「缺乏證據」，並明確標出本文未檢驗或不能外推的邊界（不要輸出頁碼）。",
+          },
+          {
+            id: "limitations",
+            label: "侷限",
+            prompt: "請以匿名審稿人視角評估全文的主要侷限：1）列出 3–4 條實質性方法、概念或外推侷限（必要時標註【阻斷 / 重要 / 優化】，缺原文依據標「待核驗」）；2）給出最強的反例或替代解釋；3）提出 2–3 個具體的後續研究切入點（先寫出完整指稱再在句末附 [b0003]，不要輸出頁碼）。",
+          },
+        ];
+      }
+      return [
+        { id: "summary", label: "导读", prompt: SUMMARY_PROMPT },
+        {
+          id: "concepts",
+          label: "概念",
+          prompt: "请系统梳理本文的 4–8 个核心概念：对每个概念给出英文原词、推荐中文译法、工作定义、分析层次、适用边界与最易混淆的相邻概念（先写出完整指称再在句末附段落编号如 [b0003]，不要输出页码）。",
+        },
+        {
+          id: "mechanism",
+          label: "机制",
+          prompt: "请提炼本文的核心理论机制与论证链条：1）按「条件/起点 → 中介过程/行动者互动 → 结果」梳理主干逻辑；2）交代作者回应了哪些竞争性解释或替代假说；3）说明该机制在什么条件下可能失效或反转（先写出完整指称再在句末附 [b0003]，不要输出页码）。",
+        },
+        {
+          id: "method",
+          label: "方法",
+          prompt: "请按论文的实际研究取向拆解全文研究设计与证据底座（定量/质性/理论/规范/阐释，不强套无关范式）：交代材料/数据、关键操作化或文本语境、识别/论证逻辑，并指出当前证据无法支持的声称（先写出完整指称再在句末附 [b0003]，不要输出页码）。",
+        },
+        {
+          id: "findings",
+          label: "发现",
+          prompt: "请凝练本文的主要发现与核心命题：按条列出关键结论及对应证据（句末附 [b0003]），严格区分「效应不显著/微弱」与「缺乏证据」，并明确标出本文未检验或不能外推的边界（不要输出页码）。",
+        },
+        {
+          id: "limitations",
+          label: "局限",
+          prompt: "请以匿名审稿人视角评估全文的主要局限：1）列出 3–4 条实质性方法、概念或外推局限（必要时标注【阻断 / 重要 / 优化】，缺原文依据标「待核验」）；2）给出最强的反例或替代解释；3）提出 2–3 个具体的后续研究切入点（先写出完整指称再在句末附 [b0003]，不要输出页码）。",
+        },
+      ];
+    }
+    if (langKey === "ja") {
+      return [
+        { id: "summary", label: "導読", prompt: buildDefaultPromptsForLang(targetLang).summaryPrompt },
+        { id: "concepts", label: "概念", prompt: "本論文の中核概念を4〜8個整理し、原語・訳語・操作的定義・分析水準・適用境界・混同しやすい隣接概念を示してください（対象を明記して文末に [b0003] を付記し、ページ番号は出力しない）。" },
+        { id: "mechanism", label: "機序", prompt: "本論文の中核的な理論メカニズムを「条件/起点 → 媒介過程/相互作用 → 結果」の連鎖で整理し、競合する説明や成立しない境界条件を指摘してください（文末に [b0003] を付記し、ページ番号は出力しない）。" },
+        { id: "method", label: "方法", prompt: "研究アプローチに沿って論文全体の研究設計・データ/資料・識別/解釈論理を分解し、現行証拠では支持できない主張を指摘してください（文末に [b0003] を付記し、ページ番号は出力しない）。" },
+        { id: "findings", label: "知見", prompt: "主要な知見と命題を証拠とともに整理し、「効果なし/小さい」と「証拠不足」を区別し、外挿できない境界を明記してください（文末に [b0003] を付記し、ページ番号は出力しない）。" },
+        { id: "limitations", label: "限界", prompt: "査読者の視点から論文全体の実質的な限界を3〜4点挙げ（必要時【致命的 / 重要 / 改善】）、最も強い反例/代替説明と今後の研究課題を2〜3点提案してください（文末に [b0003] を付記し、ページ番号は出力しない）。" },
+      ];
+    }
+    return [
+      { id: "summary", label: "Summary", prompt: buildDefaultPromptsForLang(targetLang).summaryPrompt },
+      { id: "concepts", label: "Concepts", prompt: "Map the paper's 4–8 core concepts: source term, working definition, analytical level, scope boundary, and confusable adjacent concepts (write full referents before trailing [b0003] citations; no page numbers)." },
+      { id: "mechanism", label: "Mechanism", prompt: "Reconstruct the paper's core theoretical mechanism as a chain (conditions -> mediating process/interaction -> outcome), noting competing explanations addressed and scope conditions where the mechanism breaks down (trailing [b0003] citations; no page numbers)." },
+      { id: "method", label: "Method", prompt: "Break down the full paper's research design, data/sources, operationalization or interpretive logic suited to its actual paradigm, and claims unsupported by current evidence (trailing [b0003] citations; no page numbers)." },
+      { id: "findings", label: "Findings", prompt: "Synthesize the main empirical or theoretical findings and propositions with [b0003] citations, strictly distinguishing null/small effects from lack of evidence and stating extrapolation boundaries (no page numbers)." },
+      { id: "limitations", label: "Limits", prompt: "Evaluate 3–4 substantive limitations of the paper (tag [Blocking / Major / Polish] only when warranted), offer the strongest counterexample or alternative explanation, and propose 2–3 follow-up research directions (trailing [b0003] citations; no page numbers)." },
+    ];
+  }
+
   function isBuiltinQuickLabel(quickId, label) {
     const s = String(label || "").trim();
     if (!s) return true;
@@ -881,6 +964,7 @@
     getTranslationsFilename,
     getGlossaryFilename,
     buildDefaultPromptsForLang,
+    buildFullPaperPromptsForLang,
     buildCitationContractForLang,
     buildPromptLabelsForLang,
     isBuiltinQuickLabel,

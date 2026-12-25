@@ -23,6 +23,7 @@
     statusText: "已就绪",
     presets: {},
     quickPrompts: [],
+    paperPrompts: [],
     backend: "claude",
     model: "",
     thinking: "",
@@ -181,6 +182,21 @@
     applyIconNode($("az-center-icon"), id, customTemplate, 48, "ctr");
   }
 
+  function triggerPaperPrompt(pp) {
+    if (!pp) return;
+    if (pp.id === "summary") {
+      state.forceScrollBottomOnce = true;
+      state.bridge?.summarize();
+      return;
+    }
+    sendPrompt(pp.prompt, {
+      titleHint: pp.label,
+      displayLabel: pp.label,
+      isBuiltinPrompt: true,
+      quickId: pp.id,
+    });
+  }
+
   function renderCenterPresets() {
     const box = $("az-center-presets");
     if (!box) return;
@@ -199,24 +215,15 @@
       return;
     }
 
-    const sumBtn = document.createElement("button");
-    sumBtn.type = "button";
-    sumBtn.className = "az-preset-btn";
-    sumBtn.textContent = "导读";
-    sumBtn.addEventListener("click", () => {
-      state.forceScrollBottomOnce = true;
-      state.bridge?.summarize();
-    });
-    box.appendChild(sumBtn);
-
-    for (const qp of state.quickPrompts || []) {
+    const list = Array.isArray(state.paperPrompts) && state.paperPrompts.length
+      ? state.paperPrompts
+      : [{ id: "summary", label: "导读", prompt: "" }];
+    for (const pp of list) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "az-preset-btn";
-      b.textContent = qp.label;
-      b.addEventListener("click", () =>
-        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true, quickId: qp.id }),
-      );
+      b.textContent = pp.label;
+      b.addEventListener("click", () => triggerPaperPrompt(pp));
       box.appendChild(b);
     }
   }
@@ -362,6 +369,9 @@
     const txt = String(m.text || "").trim();
     if (!txt) return "";
     if (/^(?:请基于所附论文元信息与正文|請基於所附論文元資訊與正文|Based on the attached paper metadata|添付された論文メタデータと本文に基づき)/.test(txt)) return "导读";
+    for (const pp of state.paperPrompts || []) {
+      if (pp && pp.prompt && txt === String(pp.prompt).trim()) return pp.label || "快捷指令";
+    }
     for (const qp of state.quickPrompts || []) {
       if (qp && qp.prompt && txt === String(qp.prompt).trim()) return qp.label || "快捷指令";
     }
@@ -1143,14 +1153,15 @@
       box.hidden = true;
       return;
     }
-    for (const qp of (state.quickPrompts || []).slice(0, 4)) {
+    const list = Array.isArray(state.paperPrompts) && state.paperPrompts.length
+      ? state.paperPrompts
+      : [{ id: "summary", label: "导读", prompt: "" }];
+    for (const pp of list) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "az-chip";
-      b.textContent = qp.label;
-      b.addEventListener("click", () =>
-        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true, quickId: qp.id }),
-      );
+      b.textContent = pp.label;
+      b.addEventListener("click", () => triggerPaperPrompt(pp));
       box.appendChild(b);
     }
   }
@@ -1297,6 +1308,9 @@
     }
     if (Array.isArray(payload.quickPrompts)) {
       state.quickPrompts = payload.quickPrompts;
+    }
+    if (Array.isArray(payload.paperPrompts)) {
+      state.paperPrompts = payload.paperPrompts;
       renderChips();
       renderCenterPresets();
     }
@@ -1322,6 +1336,7 @@
     state.md = init.md || window.AgentZoteroPanelMarkdown;
     state.presets = init.presets || {};
     state.quickPrompts = init.quickPrompts || [];
+    state.paperPrompts = init.paperPrompts || init.snapshot?.paperPrompts || [];
 
     if (state.bridge && typeof state.bridge.setEventListener === "function") {
       state.bridge.setEventListener(window.onAgentZoteroPanelUpdate);

@@ -2771,6 +2771,7 @@
       explain: "解释",
       plain: "通俗",
       translate: "精翻",
+      critique: "追问",
     };
     return { label: fallbackLabel || fallbacks[id] || id, prompt: "" };
   }
@@ -3419,51 +3420,42 @@
         const pgBtn = blkEl ? blkEl.querySelector(".cc-page-ref") : null;
         const pg = (pgBtn && pgBtn.dataset && parseInt(pgBtn.dataset.page, 10)) || "";
         const isTr = Boolean(anchorEl && anchorEl.closest && anchorEl.closest(".cc-col-dst"));
-        pill.style.left = `${Math.max(10, Math.min(window.innerWidth - 240, rect.left + rect.width / 2 - 110))}px`;
-        pill.style.top = `${Math.max(54, rect.top - 38)}px`;
         pill.dataset.text = txt;
         pill.dataset.blockId = blkId;
         pill.dataset.page = String(pg || "");
         pill.dataset.isTranslation = isTr ? "1" : "";
         pill.hidden = false;
+        const pw = pill.offsetWidth || 276;
+        pill.style.left = `${Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + rect.width / 2 - pw / 2))}px`;
+        pill.style.top = `${Math.max(54, rect.top - 38)}px`;
       }, 10);
     });
-    $("btn-sel-explain").addEventListener("click", () => {
-      const txt = pill.dataset.text || "";
-      const blockId = pill.dataset.blockId || "";
-      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
-      pill.hidden = true;
-      if (!txt || !state.bridge || typeof state.bridge.askInAgent !== "function") return;
-      const qp = getQuickPromptById("explain", "解释");
-      state.bridge.askInAgent({
-        question: qp.prompt,
-        quote: txt,
-        blockId,
-        page,
-        titleHint: qp.label,
-        displayLabel: qp.label,
-        isBuiltinPrompt: true,
-        quickId: "translate",
+    const bindSelPrompt = (btnId, quickId, fallbackLabel) => {
+      const btn = $(btnId);
+      if (!btn) return;
+      btn.addEventListener("click", () => {
+        const txt = pill.dataset.text || "";
+        const blockId = pill.dataset.blockId || "";
+        const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
+        pill.hidden = true;
+        if (!txt || !state.bridge || typeof state.bridge.askInAgent !== "function") return;
+        const qp = getQuickPromptById(quickId, fallbackLabel);
+        state.bridge.askInAgent({
+          question: qp.prompt,
+          quote: txt,
+          blockId,
+          page,
+          titleHint: qp.label,
+          displayLabel: qp.label,
+          isBuiltinPrompt: true,
+          quickId,
+        });
       });
-    });
-    $("btn-sel-translate").addEventListener("click", () => {
-      const txt = pill.dataset.text || "";
-      const blockId = pill.dataset.blockId || "";
-      const page = pill.dataset.page ? parseInt(pill.dataset.page, 10) : null;
-      pill.hidden = true;
-      if (!txt || !state.bridge || typeof state.bridge.askInAgent !== "function") return;
-      const qp = getQuickPromptById("translate", "精翻");
-      state.bridge.askInAgent({
-        question: qp.prompt,
-        quote: txt,
-        blockId,
-        page,
-        titleHint: qp.label,
-        displayLabel: qp.label,
-        isBuiltinPrompt: true,
-        quickId: "translate",
-      });
-    });
+    };
+    bindSelPrompt("btn-sel-explain", "explain", "解释");
+    bindSelPrompt("btn-sel-plain", "plain", "通俗");
+    bindSelPrompt("btn-sel-translate", "translate", "精翻");
+    bindSelPrompt("btn-sel-critique", "critique", "追问");
     $("btn-sel-quote")?.addEventListener("click", () => {
       const txt = pill.dataset.text || "";
       const blockId = pill.dataset.blockId || "";
