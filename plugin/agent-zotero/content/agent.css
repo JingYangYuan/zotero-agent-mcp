@@ -898,8 +898,8 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   flex-shrink: 0;
 }
 .az-select-model {
-  flex: 0 0 auto;
-  min-width: 64px;
+  flex: 0 1 auto;
+  min-width: 60px;
   max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -907,8 +907,56 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
 }
 .az-select-think {
   flex: 0 0 auto;
-  max-width: 48px;
+  max-width: 52px;
   font-size: 11px;
+}
+.az-composer-bar::after {
+  content: none;
+}
+@media (max-width: 430px) {
+  .az-composer-bar {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 4px;
+  }
+  .az-composer-bar::after {
+    content: "";
+    flex-basis: 100%;
+    height: 0;
+    order: 4;
+  }
+  .az-cb-left {
+    order: 1;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .az-cb-right {
+    display: contents;
+  }
+  #btn-stop {
+    order: 2;
+    margin-left: auto;
+  }
+  #btn-send {
+    order: 3;
+    margin-left: 3px;
+  }
+  #btn-stop[hidden] + #btn-send {
+    margin-left: auto;
+  }
+  #az-model {
+    order: 5;
+    flex: 0 1 auto;
+    width: auto !important;
+    min-width: 64px;
+    max-width: calc(100% - 62px);
+    text-align: left;
+  }
+  #az-thinking {
+    order: 6;
+    flex: 0 0 auto;
+    max-width: 56px;
+  }
 }
 .az-sr-only {
   position: absolute;
