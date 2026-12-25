@@ -280,6 +280,30 @@ function onMainWindowUnload({ window }) {
   }
 }
 
+function onLibraryViewLoad({ window, libraryView }) {
+  try {
+    if (azStartedByUs && AgentZotero && typeof AgentZotero.onLibraryViewLoad === "function") {
+      AgentZotero.onLibraryViewLoad(window, libraryView);
+    }
+  } catch (e) {
+    try {
+      Zotero.logError(e);
+    } catch (_) {}
+  }
+}
+
+function onLibraryViewUnload({ window, libraryView }) {
+  try {
+    if (azStartedByUs && AgentZotero && typeof AgentZotero.onLibraryViewUnload === "function") {
+      AgentZotero.onLibraryViewUnload(window, libraryView);
+    }
+  } catch (e) {
+    try {
+      Zotero.logError(e);
+    } catch (_) {}
+  }
+}
+
 function shutdown({ id, version, resourceURI, rootURI }, reason) {
   if (typeof APP_SHUTDOWN !== "undefined" && reason === APP_SHUTDOWN) {
     return;

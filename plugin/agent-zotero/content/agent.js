@@ -1630,7 +1630,7 @@
         if (typeof host.getReadingTheme === "function") {
           applyTheme(host.getReadingTheme());
         }
-        const boot = await host.getAgentBootstrap();
+        const boot = await host.getAgentBootstrap(window);
         if (boot && boot.bridge) {
           window.initAgentZoteroPanel(boot);
           return;

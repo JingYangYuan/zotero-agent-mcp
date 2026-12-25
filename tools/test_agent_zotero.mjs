@@ -2309,7 +2309,7 @@ await test("Right-clicking a different collection switches Agent context & batch
       companionJs.includes('menu.addEventListener("popupshowing", onPopupShowing)') &&
       companionJs.includes("async function scanUnparsedPdfTargets(win, targetCtx)") &&
       companionJs.includes("targetCtx.collectionID") &&
-      companionJs.includes("state.activeAgentItem.key === target.key"),
+      companionJs.includes("curItem.key === target.key"),
     "companion.js must resolve right-clicked collection row via _targetIndex, capture on popupshowing, pass targetCtx to batch scan, and switch on toolbar click for different collection",
   );
 });
@@ -2668,6 +2668,266 @@ await test("agent.js embeds official SVG icons for Grok, Hermes, and Oh My Pi (o
     agentJs.includes("az-omp-__ID__") && agentJs.includes("M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z"),
     "agent.js must include official Oh My Pi (omp) gradient SVG logo",
   );
+});
+
+await test("Collection selection auto-switches open companion & Zotero 11 multi-window libraryViews stay isolated", async () => {
+  const bootstrapJs = fs.readFileSync(path.join(rootDir, "plugin/bootstrap.js"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+
+  assert.ok(
+    bootstrapJs.includes("function onLibraryViewLoad({ window, libraryView })") &&
+      bootstrapJs.includes("function onLibraryViewUnload({ window, libraryView })"),
+    "bootstrap.js must export Zotero 11 onLibraryViewLoad / onLibraryViewUnload hooks",
+  );
+  assert.ok(
+    agentJs.includes("host.getAgentBootstrap(window)"),
+    "agent.js must pass its own iframe window to getAgentBootstrap for multi-window isolation",
+  );
+
+  // Build two mock Zotero 11 windows with independent <library-view> elements & collection trees
+  const makeFakeEl = (tag = "box", id = "") => {
+    const attrs = {};
+    const listeners = {};
+    const el = {
+      tagName: tag,
+      id,
+      className: "",
+      style: {},
+      dataset: {},
+      children: [],
+      parentNode: null,
+      collapsed: false,
+      offsetWidth: 380,
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+        if (k === "id") this.id = String(v);
+        if (k === "class") this.className = String(v);
+        if (k === "collapsed") this.collapsed = v === "true" || v === true;
+      },
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null;
+      },
+      removeAttribute(k) {
+        delete attrs[k];
+        if (k === "collapsed") this.collapsed = false;
+      },
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentNode = this;
+        const i = this.children.indexOf(ref);
+        this.children.splice(i >= 0 ? i : this.children.length, 0, child);
+        return child;
+      },
+      remove() {
+        if (this.parentNode && Array.isArray(this.parentNode.children)) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        }
+      },
+      querySelector(sel) {
+        if (sel === ".az-lib-companion-btn") {
+          return this.children.find((c) => String(c.className || "").includes("az-lib-companion-btn")) || null;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          if (!node) return;
+          if (sel === ".az-lib-companion-btn" && String(node.className || "").includes("az-lib-companion-btn")) {
+            out.push(node);
+          }
+          for (const c of node.children || []) walk(c);
+        };
+        walk(this);
+        return out;
+      },
+      addEventListener(type, fn) {
+        (listeners[type] = listeners[type] || []).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!listeners[type]) return;
+        listeners[type] = listeners[type].filter((f) => f !== fn);
+      },
+      dispatch(type) {
+        for (const fn of listeners[type] || []) fn();
+      },
+      getBoundingClientRect() {
+        return { width: 380, height: 700, top: 0, left: 0 };
+      },
+    };
+    return el;
+  };
+
+  const makeFakeWindow = (windowID, colObj) => {
+    const root = makeFakeEl("window");
+    const hbox = root.appendChild(makeFakeEl("hbox"));
+    const ctxPane = hbox.appendChild(makeFakeEl("box", "zotero-context-pane"));
+    const toolbar = makeFakeEl("hbox", "zotero-items-toolbar");
+    const addBtn = toolbar.appendChild(makeFakeEl("toolbarbutton", "zotero-tb-add"));
+    const spinner = toolbar.appendChild(makeFakeEl("image", "zotero-tb-search-spinner"));
+    const search = toolbar.appendChild(makeFakeEl("quick-search-textbox", "zotero-tb-search"));
+    void addBtn; void search; void ctxPane;
+
+    let currentCol = colObj;
+    const selectListeners = [];
+    const cv = {
+      onSelect: {
+        addListener(fn) { selectListeners.push(fn); },
+        removeListener(fn) {
+          const idx = selectListeners.indexOf(fn);
+          if (idx >= 0) selectListeners.splice(idx, 1);
+        },
+      },
+      getSelectedCollections() { return currentCol ? [currentCol] : []; },
+      getSelectedLibraryIDs() { return [currentCol ? currentCol.libraryID : 1]; },
+      async fireSelect(nextCol) {
+        currentCol = nextCol;
+        for (const fn of selectListeners.slice()) await fn();
+      },
+    };
+
+    const doc = {
+      getElementById(id) {
+        const find = (node) => {
+          if (node.id === id) return node;
+          for (const c of node.children || []) {
+            const hit = find(c);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return find(root);
+      },
+      querySelectorAll(sel) {
+        return root.querySelectorAll(sel);
+      },
+      createXULElement(tag) { return makeFakeEl(tag); },
+      createElementNS(_ns, tag) {
+        const el = makeFakeEl(tag);
+        el.contentWindow = { parent: win };
+        return el;
+      },
+    };
+
+    const libraryView = {
+      ownerDocument: doc,
+      isVisible: true,
+      collectionsView: cv,
+      getElement(baseId) {
+        if (baseId === "zotero-items-toolbar") return toolbar;
+        if (baseId === "zotero-tb-search-spinner") return spinner;
+        if (baseId === "zotero-tb-search") return search;
+        return null;
+      },
+    };
+
+    const win = {
+      document: doc,
+      Zotero_Tabs: { windowID, selectedID: "tab-lib", selectedIsLibrary: true, selectedType: "library" },
+      ZoteroPane: {
+        libraryView,
+        libraryViews: [libraryView],
+        collectionsView: cv,
+        getLibraryView: () => libraryView,
+        getSelectedCollection: () => currentCol,
+        getSelectedLibraryID: () => (currentCol ? currentCol.libraryID : 1),
+      },
+      requestAnimationFrame: (fn) => fn(),
+    };
+    doc.defaultView = win;
+    // Note: intentionally do NOT attach toolbar inside root so doc.getElementById("zotero-items-toolbar") returns null,
+    // simulating Zotero 11 suffixed IDs inside <library-view>!
+    return { win, libraryView, toolbar, search, cv, selectListeners };
+  };
+
+  const colA = { id: 1, key: "COLAAAA1", name: "分类A", libraryID: 1 };
+  const colB = { id: 2, key: "COLBBBB2", name: "分类B", libraryID: 1 };
+  const colC = { id: 3, key: "COLCCCC3", name: "分类C", libraryID: 1 };
+  const w1 = makeFakeWindow("win-1", colA);
+  const w2 = makeFakeWindow("win-2", colB);
+
+  const sb = loadPluginSandbox();
+  sb.Zotero.getMainWindows = () => [w1.win, w2.win];
+  sb.Zotero.getMainWindow = () => w1.win;
+  sb.Zotero.Libraries = { get: () => ({ name: "我的文库" }) };
+  sb.Zotero.Collections = { get: (id) => ({ 1: colA, 2: colB, 3: colC }[id] || null) };
+  const instrumented = companionJs.replace(
+    "global.CLICompanion = exported;",
+    "exported.__test = { state, openAgentPanel, closeAgentPanel, pushAgentPanelUpdate };\n  global.CLICompanion = exported;",
+  );
+  vm.runInContext(instrumented, vm.createContext(sb), { filename: "companion-multiwin.js" });
+  const comp = sb.AgentZotero;
+  await comp.startup({ id: "zotero-agent-mcp@yjy.dev", version: "0.99.0", rootURI: "file:///mock/", chromeReady: false });
+
+  // 1. Both windows got their own companion button even when Zotero 11 hides suffixed IDs from document.getElementById
+  comp.onLibraryViewLoad(w1.win, w1.libraryView);
+  comp.onLibraryViewLoad(w2.win, w2.libraryView);
+  const b1Idx = w1.toolbar.children.findIndex((c) => String(c.className).includes("az-lib-companion-btn"));
+  const s1Idx = w1.toolbar.children.indexOf(w1.search);
+  const b2Idx = w2.toolbar.children.findIndex((c) => String(c.className).includes("az-lib-companion-btn"));
+  const s2Idx = w2.toolbar.children.indexOf(w2.search);
+  assert.ok(b1Idx >= 0 && b1Idx < s1Idx, "window 1 libraryView must mount companion button left of search box");
+  assert.ok(b2Idx >= 0 && b2Idx < s2Idx, "window 2 libraryView must mount companion button left of search box");
+
+  // 2. Opening companion in Window 1 (colA) and Window 2 (colB) keeps states strictly isolated
+  const ctxA = { isVirtualScope: true, scopeKind: "collection", key: "col_COLAAAA1", collectionKey: "COLAAAA1", collectionID: 1, collectionName: "分类A", libraryID: 1, title: "分类：分类A" };
+  const ctxB = { isVirtualScope: true, scopeKind: "collection", key: "col_COLBBBB2", collectionKey: "COLBBBB2", collectionID: 2, collectionName: "分类B", libraryID: 1, title: "分类：分类B" };
+  await comp.__test.openAgentPanel(ctxA, w1.win, { forceScope: true, fromLibraryPage: false });
+  await comp.__test.openAgentPanel(ctxB, w2.win, { forceScope: true, fromLibraryPage: false });
+  await new Promise((r) => setTimeout(r, 380));
+
+  const w1Events = [];
+  const w2Events = [];
+  const bootW1 = await comp.getAgentBootstrap(w1.win.document.getElementById("az-agent-iframe").contentWindow);
+  const bootW2 = await comp.getAgentBootstrap(w2.win.document.getElementById("az-agent-iframe").contentWindow);
+  assert.equal(bootW1.snapshot.itemKey, "col_COLAAAA1", "window 1 bootstrap must return colA");
+  assert.equal(bootW2.snapshot.itemKey, "col_COLBBBB2", "window 2 bootstrap must return colB");
+  bootW1.bridge.setEventListener((p) => w1Events.push(p));
+  bootW2.bridge.setEventListener((p) => w2Events.push(p));
+
+  // Updates for colA must reach ONLY window 1, not window 2
+  comp.__test.pushAgentPanelUpdate(ctxA, null, { statusText: "W1_ONLY" });
+  assert.equal(w1Events.at(-1)?.statusText, "W1_ONLY");
+  assert.equal(w2Events.length, 0, "window 2 must not receive updates meant for window 1's collection");
+
+  // 3. Clicking colC in Window 1 auto-switches Window 1 ONLY (Window 2 stays on colB)
+  await w1.cv.fireSelect(colC);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(w1Events.at(-1)?.itemKey, "col_COLCCCC3", "clicking colC in window 1 must auto-switch window 1 companion");
+  assert.equal(w1Events.at(-1)?.title, "分类：分类C");
+  assert.equal(w2Events.length, 0, "switching collection in window 1 must not affect window 2");
+
+  // 4. Hidden libraryView or reader tab must NOT hijack companion
+  w1.libraryView.isVisible = false;
+  const countBeforeHidden = w1Events.length;
+  await w1.cv.fireSelect(colA);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w1Events.length, countBeforeHidden, "hidden libraryView selection must not switch companion");
+  w1.libraryView.isVisible = true;
+  w1.win.Zotero_Tabs.selectedIsLibrary = false;
+  w1.win.Zotero_Tabs.selectedType = "reader";
+  await w1.cv.fireSelect(colA);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w1Events.length, countBeforeHidden, "reader tab must not switch companion on background collection change");
+  w1.win.Zotero_Tabs.selectedIsLibrary = true;
+  w1.win.Zotero_Tabs.selectedType = "library";
+
+  // 5. Unloading Window 2 cleans up Window 2's button and listener without affecting Window 1
+  comp.onMainWindowUnload(w2.win);
+  assert.equal(w2.toolbar.children.filter((c) => String(c.className).includes("az-lib-companion-btn")).length, 0);
+  assert.equal(w2.selectListeners.length, 0);
+  assert.equal(w1.toolbar.children.filter((c) => String(c.className).includes("az-lib-companion-btn")).length, 1);
+  assert.equal(w1.selectListeners.length, 1);
+
+  comp.shutdown();
+  assert.equal(w1.selectListeners.length, 0);
+  assert.equal(w1.toolbar.children.filter((c) => String(c.className).includes("az-lib-companion-btn")).length, 0);
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

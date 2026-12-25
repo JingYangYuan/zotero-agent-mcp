@@ -34,6 +34,12 @@
     annSyncTimer: null,
     activeAgentItem: null,
     activeAgentWin: null,
+    agentPanels: new Map(), // window -> { win, activeItem, iframe, bridge, listener, animTimer, animSeq, pendingQuote, pendingBatchParsePrompt }
+    loadedWindows: new Set(),
+    libraryViewCleanup: new Map(), // libraryView -> cleanup fns[]
+    windowLibraryViews: new Map(), // window -> Set<libraryView>
+    boundCollectionTargets: new WeakSet(),
+    boundCollectionViews: new WeakSet(),
     agentPanelReady: false,
     agentPanelIframe: null,
     agentPanelBridge: null,
@@ -65,6 +71,145 @@
     pendingBatchParsePrompt: null,
     themePrefObservers: [],
   };
+
+  function getPanelState(win, create = true) {
+    const w =
+      win ||
+      state.activeAgentWin ||
+      (global.Zotero && typeof global.Zotero.getMainWindow === "function" ? global.Zotero.getMainWindow() : null);
+    if (!w) return null;
+    let ps = state.agentPanels.get(w);
+    if (!ps && create) {
+      ps = {
+        win: w,
+        activeItem: null,
+        iframe: null,
+        bridge: null,
+        listener: null,
+        animTimer: null,
+        animSeq: 0,
+        pendingQuote: null,
+        pendingBatchParsePrompt: null,
+      };
+      state.agentPanels.set(w, ps);
+    }
+    return ps || null;
+  }
+
+  function setWindowActiveItem(win, item) {
+    const ps = getPanelState(win, true);
+    if (ps) ps.activeItem = item || null;
+    if (win) state.activeAgentWin = win;
+    state.activeAgentItem = item || null;
+  }
+
+  function getAllManagedWindows() {
+    const out = new Set();
+    try {
+      if (global.Zotero && typeof global.Zotero.getMainWindows === "function") {
+        for (const w of global.Zotero.getMainWindows() || []) {
+          if (w) out.add(w);
+        }
+      }
+    } catch (e) {}
+    for (const w of state.agentPanels.keys()) if (w) out.add(w);
+    for (const w of state.windowCleanup.keys()) if (w) out.add(w);
+    for (const w of state.loadedWindows) if (w) out.add(w);
+    if (!out.size) {
+      try {
+        const mw = global.Zotero && typeof global.Zotero.getMainWindow === "function" ? global.Zotero.getMainWindow() : null;
+        if (mw) out.add(mw);
+      } catch (e) {}
+    }
+    return Array.from(out);
+  }
+
+  function findMainWindowByID(winID) {
+    if (winID === undefined || winID === null || winID === "") return null;
+    for (const w of getAllManagedWindows()) {
+      try {
+        if (w && w.Zotero_Tabs && w.Zotero_Tabs.windowID === winID) return w;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function resolveAgentPanelWindow(callerRef) {
+    if (callerRef) {
+      if (state.agentPanels.has(callerRef)) return callerRef;
+      for (const [w, ps] of state.agentPanels.entries()) {
+        try {
+          if (
+            ps.iframe &&
+            (ps.iframe.contentWindow === callerRef ||
+              (ps.iframe.contentWindow && ps.iframe.contentWindow.wrappedJSObject === callerRef))
+          ) {
+            return w;
+          }
+          if (callerRef.parent && (w === callerRef.parent || w.wrappedJSObject === callerRef.parent)) {
+            return w;
+          }
+        } catch (e) {}
+      }
+      try {
+        if (callerRef.parent) {
+          for (const w of getAllManagedWindows()) {
+            if (w === callerRef.parent || w.wrappedJSObject === callerRef.parent) return w;
+          }
+        }
+      } catch (e) {}
+      try {
+        if (callerRef.document && callerRef.document.getElementById && callerRef.document.getElementById("az-agent-panel")) {
+          return callerRef;
+        }
+      } catch (e) {}
+    }
+    return (
+      state.activeAgentWin ||
+      (global.Zotero && typeof global.Zotero.getMainWindow === "function" ? global.Zotero.getMainWindow() : null)
+    );
+  }
+
+  function isAgentPanelOpen(win) {
+    try {
+      const panel = win && win.document && win.document.getElementById("az-agent-panel");
+      return Boolean(
+        panel &&
+          !panel.collapsed &&
+          panel.getAttribute("collapsed") !== "true" &&
+          !(panel.dataset && panel.dataset.azClosing === "1"),
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isLibraryTabActive(win) {
+    try {
+      const zt = win && win.Zotero_Tabs;
+      if (!zt) return true;
+      if (typeof zt.selectedIsLibrary === "boolean") return zt.selectedIsLibrary;
+      const t = zt.selectedType;
+      return !t || t === "library" || String(t).startsWith("library");
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function getActiveLibraryView(win) {
+    try {
+      const pane = win && win.ZoteroPane;
+      if (!pane) return null;
+      const selID = win.Zotero_Tabs && win.Zotero_Tabs.selectedID;
+      if (selID && typeof pane.getLibraryView === "function") {
+        const lv = pane.getLibraryView(selID);
+        if (lv) return lv;
+      }
+      return pane.libraryView || null;
+    } catch (e) {
+      return null;
+    }
+  }
 
   const UI_DEFAULT_TARGET_LANGS = new Set(["简体中文", "繁体中文", "繁體中文", "English", "日本語"]);
 
@@ -1126,7 +1271,7 @@
   }
 
   function pushBatchParseState() {
-    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: getBatchParseSnapshot() });
+    pushAgentPanelUpdate(null, null, { batchParse: getBatchParseSnapshot() });
   }
 
   function stopBatchParse() {
@@ -1145,14 +1290,17 @@
       return true;
     }
     state.batchParseJob = null;
-    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: null });
+    pushAgentPanelUpdate(null, null, { batchParse: null });
     return true;
   }
 
   async function startBatchParse({ scope = "collection", collectionID = null, libraryID = 1, scopeLabel = "" } = {}) {
     clearBatchParseAutoHideTimer();
     state.pendingBatchParsePrompt = null;
-    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParsePrompt: null });
+    if (state.agentPanels) {
+      for (const ps of state.agentPanels.values()) ps.pendingBatchParsePrompt = null;
+    }
+    pushAgentPanelUpdate(null, null, { batchParsePrompt: null });
 
     if (state.batchParseJob && state.batchParseJob.running) {
       stopBatchParse();
@@ -1248,7 +1396,7 @@
           state.batchParseClearTimer = null;
           if (state.batchParseJob === job && !job.running) {
             state.batchParseJob = null;
-            pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: null });
+            pushAgentPanelUpdate(null, null, { batchParse: null });
           }
         }, 5000);
       }
@@ -1266,23 +1414,37 @@
   }
 
   async function maybePromptBatchParseOnLibraryOpen(win, targetCtx) {
+    const ps = getPanelState(win, false);
     if (state.batchParseJob && state.batchParseJob.running) {
       pushBatchParseState();
       return;
     }
     const summary = await scanUnparsedPdfTargets(win, targetCtx);
+    const activeTarget = (ps && ps.activeItem) || targetCtx || null;
     if (summary && (summary.collectionPending > 0 || summary.libraryPending > 0)) {
+      if (ps) ps.pendingBatchParsePrompt = summary;
       state.pendingBatchParsePrompt = summary;
-      pushAgentPanelUpdate(state.activeAgentItem, null, {
-        batchParsePrompt: summary,
-        batchParse: getBatchParseSnapshot(),
-      });
+      pushAgentPanelUpdate(
+        activeTarget,
+        null,
+        {
+          batchParsePrompt: summary,
+          batchParse: getBatchParseSnapshot(),
+        },
+        win,
+      );
     } else {
+      if (ps) ps.pendingBatchParsePrompt = null;
       state.pendingBatchParsePrompt = null;
-      pushAgentPanelUpdate(state.activeAgentItem, null, {
-        batchParsePrompt: null,
-        batchParse: getBatchParseSnapshot(),
-      });
+      pushAgentPanelUpdate(
+        activeTarget,
+        null,
+        {
+          batchParsePrompt: null,
+          batchParse: getBatchParseSnapshot(),
+        },
+        win,
+      );
     }
   }
 
@@ -1332,17 +1494,15 @@
   function broadcastThemeChange(win) {
     try {
       const theme = resolveReadingTheme(win);
-      const wins =
-        global.Zotero && typeof global.Zotero.getMainWindows === "function"
-          ? global.Zotero.getMainWindows()
-          : win
-          ? [win]
-          : [];
+      const wins = getAllManagedWindows();
       for (const w of wins) {
         const panel = w && w.document && w.document.getElementById("az-agent-panel");
-        if (panel && panel.style) panel.style.background = getThemeSurfaceBg(theme);
+        if (panel && panel.style) panel.style.background = getThemeSurfaceBg(resolveReadingTheme(w));
+        pushAgentPanelUpdate(null, null, { theme: resolveReadingTheme(w) }, w);
       }
-      pushAgentPanelUpdate(state.activeAgentItem, null, { theme });
+      if (!wins.length) {
+        pushAgentPanelUpdate(state.activeAgentItem, null, { theme });
+      }
       for (const k of state.openTabs.keys()) {
         emitToTab(k, "theme-changed", { theme });
       }
@@ -1386,18 +1546,53 @@
     };
   }
 
-  function getSelectedCollectionOrLibraryContext(win) {
+  function getSelectedCollectionOrLibraryContext(win, libraryView = null) {
     try {
       const pane =
         (win && win.ZoteroPane) ||
         (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
+      const lv = libraryView || (pane && pane.libraryView) || null;
+      const cv = (lv && lv.collectionsView) || (pane && pane.collectionsView) || null;
+      if (cv) {
+        if (typeof cv.getSelectedCollections === "function") {
+          const cols = cv.getSelectedCollections();
+          if (Array.isArray(cols) && cols.length === 1 && cols[0]) {
+            return makeVirtualScopeContext({ kind: "collection", collection: cols[0] });
+          }
+          if (Array.isArray(cols) && cols.length > 1) {
+            const focused = cv.selectedTreeRow;
+            if (focused && typeof focused.isCollection === "function" && focused.isCollection() && focused.ref) {
+              return makeVirtualScopeContext({ kind: "collection", collection: focused.ref });
+            }
+            if (cols[0]) {
+              return makeVirtualScopeContext({ kind: "collection", collection: cols[0] });
+            }
+          }
+        }
+        if (typeof cv.getSelectedLibraryIDs === "function") {
+          const libIDs = cv.getSelectedLibraryIDs();
+          if (Array.isArray(libIDs) && libIDs.length > 0 && libIDs[0]) {
+            const libID = libIDs[0];
+            let libName = "我的文库";
+            try {
+              const lib = global.Zotero.Libraries && global.Zotero.Libraries.get && global.Zotero.Libraries.get(libID);
+              if (lib && lib.name) libName = lib.name;
+            } catch (e) {}
+            return makeVirtualScopeContext({ kind: "library", libraryID: libID, name: libName });
+          }
+        }
+      }
       if (pane && typeof pane.getSelectedCollection === "function") {
-        const col = pane.getSelectedCollection();
-        if (col) return makeVirtualScopeContext({ kind: "collection", collection: col });
+        try {
+          const col = pane.getSelectedCollection();
+          if (col) return makeVirtualScopeContext({ kind: "collection", collection: col });
+        } catch (e) {}
       }
       let libID = 1;
       if (pane && typeof pane.getSelectedLibraryID === "function") {
-        libID = pane.getSelectedLibraryID() || 1;
+        try {
+          libID = pane.getSelectedLibraryID() || 1;
+        } catch (e) {}
       }
       let libName = "我的文库";
       try {
@@ -1891,16 +2086,28 @@
       }
       state.injectedToolbarGroups.clear();
       try {
-        for (const w of global.Zotero.getMainWindows ? global.Zotero.getMainWindows() : []) {
-          if (w && w.document) removeElementById(w.document, "az-library-companion-btn");
+        for (const w of getAllManagedWindows()) {
+          if (w && w.document) {
+            if (typeof w.document.querySelectorAll === "function") {
+              w.document.querySelectorAll(".az-lib-companion-btn").forEach((el) => {
+                try { el.remove(); } catch (e) {}
+              });
+            }
+            removeElementById(w.document, "az-library-companion-btn");
+          }
+          try { closeAgentPanel(w); } catch (e) {}
         }
       } catch (e) {}
-      try { closeAgentPanel(); } catch (e) {}
     } else {
       insertToolbarButtonsIntoExistingReaders();
       try {
-        for (const w of global.Zotero.getMainWindows ? global.Zotero.getMainWindows() : []) {
-          attachLibraryToolbarButton(w);
+        for (const w of getAllManagedWindows()) {
+          const lvs = w && w.ZoteroPane && Array.isArray(w.ZoteroPane.libraryViews) ? w.ZoteroPane.libraryViews : null;
+          if (lvs && lvs.length) {
+            for (const lv of lvs) attachLibraryToolbarButton(w, lv);
+          } else {
+            attachLibraryToolbarButton(w);
+          }
         }
       } catch (e) {}
     }
@@ -2125,12 +2332,14 @@
     return Object.assign({}, citeIndex, { items });
   }
 
-  async function openItemPDF(itemKey) {
+  async function openItemPDF(itemKey, ownerWin = null) {
     const key = String(itemKey || "").trim().toUpperCase();
     if (!key || !global.Zotero?.Items) return false;
     try {
       let target = null;
-      const curLib = state.activeAgentItem && state.activeAgentItem.libraryID;
+      const win = ownerWin || state.activeAgentWin || (global.Zotero.getMainWindow && global.Zotero.getMainWindow());
+      const ps = getPanelState(win, false);
+      const curLib = (ps && ps.activeItem && ps.activeItem.libraryID) || (state.activeAgentItem && state.activeAgentItem.libraryID);
       if (curLib && typeof global.Zotero.Items.getByLibraryAndKey === "function") {
         target = global.Zotero.Items.getByLibraryAndKey(curLib, key);
       }
@@ -2152,7 +2361,7 @@
         await global.Zotero.Reader.open(attachment.id);
         return true;
       }
-      const pane = global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane();
+      const pane = (win && win.ZoteroPane) || (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
       if (pane && typeof pane.selectItem === "function" && parent) {
         pane.selectItem(parent.id);
       }
@@ -2594,7 +2803,7 @@
     return s.trim();
   }
 
-  async function askInSidebar(item, { question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, isSummary = false, quickId = "", isFineTranslate = false, sessionId = "" }) {
+  async function askInSidebar(item, { question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, isSummary = false, quickId = "", isFineTranslate = false, sessionId = "", ownerWin = null }) {
     if (!isServiceEnabled()) {
       notify("Agent-Zotero", "服务已停用，请在设置中启用。", true);
       return;
@@ -2674,7 +2883,11 @@
       ts: Date.now(),
     };
     messages.push(userMsg, asstMsg);
-    state.activeAgentItem = parent;
+    if (ownerWin) {
+      setWindowActiveItem(ownerWin, parent);
+    } else {
+      state.activeAgentItem = parent;
+    }
     const isActiveTab = () => sessionData.activeId === session.id;
     const initialUI = getUI();
     if (initialUI && isActiveTab()) {
@@ -2959,12 +3172,96 @@
     };
   }
 
-  function pushAgentPanelUpdate(parentItem, messages, extra = {}) {
+  function buildAgentPanelPayload(resolvedParent, messages, extra = {}) {
+    const payload = Object.assign(
+      {
+        theme: resolveReadingTheme(),
+        backend: Prefs.get("cliBackend") || "claude",
+        customTemplate: Prefs.get("customTemplate") || "",
+        libraryScope: Prefs.get("libraryScope") || "item",
+        fontSize: Number(Prefs.get("defaultFontSize")) || 24,
+        lineHeight: Number(Prefs.get("readerLineHeight")) || 1.8,
+        font: Prefs.get("readerFont") || "serif",
+      },
+      extra,
+    );
+    if (resolvedParent) {
+      payload.itemKey = resolvedParent.key;
+      payload.title = getItemTitle(resolvedParent);
+      payload.isVirtualScope = Boolean(resolvedParent.isVirtualScope);
+      payload.scopeKind = resolvedParent.scopeKind || "item";
+      payload.literatureReviewLabel = getLiteratureReviewSpec(resolvedParent).label;
+      if (resolvedParent.isVirtualScope && payload.libraryScope === "item") {
+        payload.libraryScope = resolvedParent.scopeKind || "library";
+      }
+    }
+    if (Array.isArray(messages)) {
+      payload.messages = messages;
+    }
+    return payload;
+  }
+
+  function deliverPayloadToTarget(payload, listener, iframe) {
+    if (typeof listener === "function") {
+      listener(payload);
+      return true;
+    }
+    if (iframe && iframe.contentWindow) {
+      const cw = iframe.contentWindow.wrappedJSObject || iframe.contentWindow;
+      if (typeof cw.onAgentZoteroPanelUpdate === "function") {
+        cw.onAgentZoteroPanelUpdate(payload);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function pushAgentPanelUpdateToWindow(win, resolvedParent, messages, extra = {}) {
+    const ps = getPanelState(win, false);
+    if (!ps) return false;
+    if (ps.activeItem && resolvedParent && ps.activeItem.key !== resolvedParent.key) return false;
+    if (extra && extra.pendingQuote !== undefined) {
+      const targetKey = (resolvedParent && resolvedParent.key) || (ps.activeItem && ps.activeItem.key) || "";
+      const pq =
+        extra.pendingQuote && extra.pendingQuote.text
+          ? { itemKey: targetKey, quote: extra.pendingQuote }
+          : null;
+      ps.pendingQuote = pq;
+      if (win === state.activeAgentWin || !state.activeAgentWin) state.pendingAgentQuote = pq;
+    }
+    const payload = buildAgentPanelPayload(
+      resolvedParent,
+      messages,
+      Object.assign({ theme: resolveReadingTheme(win) }, extra),
+    );
+    const delivered = deliverPayloadToTarget(payload, ps.listener, ps.iframe);
+    if (delivered && payload.pendingQuote !== undefined) {
+      ps.pendingQuote = null;
+      if (win === state.activeAgentWin || !state.activeAgentWin) state.pendingAgentQuote = null;
+    }
+    return delivered;
+  }
+
+  function pushAgentPanelUpdate(parentItem, messages, extra = {}, targetWin = null) {
     try {
       let resolvedParent = parentItem;
       if (resolvedParent && typeof resolvedParent.isAttachment === "function" && resolvedParent.isAttachment()) {
         resolvedParent = resolveRegularAndAttachment(resolvedParent).parent || resolvedParent;
       }
+      if (targetWin) {
+        pushAgentPanelUpdateToWindow(targetWin, resolvedParent, messages, extra);
+        return;
+      }
+      if (state.agentPanels && state.agentPanels.size > 0) {
+        let deliveredAny = false;
+        for (const w of state.agentPanels.keys()) {
+          if (pushAgentPanelUpdateToWindow(w, resolvedParent, messages, extra)) {
+            deliveredAny = true;
+          }
+        }
+        if (deliveredAny) return;
+      }
+      // Fallback path for single-window legacy/test setups where agentPanels is empty
       if (state.activeAgentItem && resolvedParent && state.activeAgentItem.key !== resolvedParent.key) return;
       if (extra && extra.pendingQuote !== undefined) {
         const targetKey =
@@ -2974,45 +3271,8 @@
             ? { itemKey: targetKey, quote: extra.pendingQuote }
             : null;
       }
-      const payload = Object.assign(
-        {
-          theme: resolveReadingTheme(),
-          backend: Prefs.get("cliBackend") || "claude",
-          customTemplate: Prefs.get("customTemplate") || "",
-          libraryScope: Prefs.get("libraryScope") || "item",
-          fontSize: Number(Prefs.get("defaultFontSize")) || 24,
-          lineHeight: Number(Prefs.get("readerLineHeight")) || 1.8,
-          font: Prefs.get("readerFont") || "serif",
-        },
-        extra,
-      );
-      if (resolvedParent) {
-        payload.itemKey = resolvedParent.key;
-        payload.title = getItemTitle(resolvedParent);
-        payload.isVirtualScope = Boolean(resolvedParent.isVirtualScope);
-        payload.scopeKind = resolvedParent.scopeKind || "item";
-        payload.literatureReviewLabel = getLiteratureReviewSpec(resolvedParent).label;
-        if (resolvedParent.isVirtualScope && payload.libraryScope === "item") {
-          payload.libraryScope = resolvedParent.scopeKind || "library";
-        }
-      }
-      if (Array.isArray(messages)) {
-        payload.messages = messages;
-      }
-      let delivered = false;
-      if (typeof state.agentPanelListener === "function") {
-        state.agentPanelListener(payload);
-        delivered = true;
-      } else {
-        const iframe = state.agentPanelIframe;
-        if (iframe && iframe.contentWindow) {
-          const cw = iframe.contentWindow.wrappedJSObject || iframe.contentWindow;
-          if (typeof cw.onAgentZoteroPanelUpdate === "function") {
-            cw.onAgentZoteroPanelUpdate(payload);
-            delivered = true;
-          }
-        }
-      }
+      const payload = buildAgentPanelPayload(resolvedParent, messages, extra);
+      const delivered = deliverPayloadToTarget(payload, state.agentPanelListener, state.agentPanelIframe);
       if (delivered && payload.pendingQuote !== undefined) {
         state.pendingAgentQuote = null;
       }
@@ -3020,20 +3280,29 @@
   }
 
   function createAgentPanelBridge(win) {
+    const getWinItem = () => {
+      const ps = getPanelState(win, false);
+      return (ps && ps.activeItem) || (win === state.activeAgentWin ? state.activeAgentItem : null);
+    };
     return {
       setEventListener(fn) {
-        state.agentPanelListener = typeof fn === "function" ? fn : null;
+        const cb = typeof fn === "function" ? fn : null;
+        const ps = getPanelState(win, true);
+        if (ps) ps.listener = cb;
+        if (!state.activeAgentWin || win === state.activeAgentWin) {
+          state.agentPanelListener = cb;
+        }
       },
       async ask(question, opts = {}) {
         const item =
-          state.activeAgentItem ||
+          getWinItem() ||
           getActiveOpenReaderItem(win) ||
           getSelectedCollectionOrLibraryContext(win);
         if (!item) {
           notify("Agent-Zotero", "请先打开或选中一篇文献。", true);
           return;
         }
-        state.activeAgentItem = item;
+        setWindowActiveItem(win, item);
         await askInSidebar(item, {
           question,
           quote: opts.quote || "",
@@ -3044,27 +3313,29 @@
           isBuiltinPrompt: Boolean(opts.isBuiltinPrompt),
           quickId: opts.quickId || "",
           isFineTranslate: Boolean(opts.isFineTranslate),
+          ownerWin: win,
         });
       },
       async summarize() {
         const item =
-          state.activeAgentItem ||
+          getWinItem() ||
           getActiveOpenReaderItem(win) ||
           getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
-        state.activeAgentItem = item;
+        setWindowActiveItem(win, item);
         await askInSidebar(item, {
           question: getEffectiveSummaryPrompt(),
           isSummary: true,
           titleHint: "导读",
           displayLabel: "导读",
           isBuiltinPrompt: true,
+          ownerWin: win,
         });
       },
       async literatureReview() {
-        const item = state.activeAgentItem || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
-        state.activeAgentItem = item;
+        setWindowActiveItem(win, item);
         const { label, prompt } = getLiteratureReviewSpec(item);
         await askInSidebar(item, {
           question: prompt,
@@ -3072,17 +3343,20 @@
           titleHint: label,
           displayLabel: label,
           isBuiltinPrompt: true,
+          ownerWin: win,
         });
       },
       async stop() {
-        if (!state.activeAgentItem) return;
-        const k = state.activeAgentItem.key;
+        const item = getWinItem();
+        if (!item) return;
+        const k = item.key;
         const { session } = await getActiveSessionObj(k);
         abortRun(`sb:${k}:${session.id}`);
       },
       async clearChat() {
-        if (!state.activeAgentItem) return;
-        const k = state.activeAgentItem.key;
+        const item = getWinItem();
+        if (!item) return;
+        const k = item.key;
         const { data, session } = await getActiveSessionObj(k);
         abortRun(`sb:${k}:${session.id}`);
         session.messages = [];
@@ -3090,7 +3364,7 @@
         session.customTitle = false;
         session.updatedAt = Date.now();
         await saveSessions(k, data);
-        pushAgentPanelUpdate(state.activeAgentItem, [], {
+        pushAgentPanelUpdate(item, [], {
           streaming: false,
           statusText: "已清空",
           sessions: buildSessionSummaries(k, data),
@@ -3098,7 +3372,7 @@
         });
       },
       async createSession() {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -3121,7 +3395,7 @@
         });
       },
       async switchSession(sessionId) {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -3138,7 +3412,7 @@
         });
       },
       async closeSession(sessionId) {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -3166,7 +3440,7 @@
         });
       },
       async renameSession(sessionId, newTitle) {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return { ok: false };
         const clean = String(newTitle || "").replace(/\s+/g, " ").trim().slice(0, 40);
         if (!clean) return { ok: false };
@@ -3185,7 +3459,7 @@
         return { ok: true, title: clean };
       },
       async autoNameSession(sessionId) {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) throw new Error("未选中任何文献");
         const k = item.key;
         const data = await loadSessions(k);
@@ -3280,37 +3554,39 @@
         Prefs.set("libraryScope", valid);
       },
       openMarkdownReader() {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) {
           notify("Agent-Zotero", "当前为分类/全库对话，请先选中具体文献。", true);
           return;
         }
-        openMarkdownReader(item);
+        openMarkdownReader(item, { ownerWin: win });
       },
       async jumpToPDF(pageNum) {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) return;
         const { attachment } = resolveRegularAndAttachment(item);
         if (attachment) await jumpToPDF(attachment, pageNum);
       },
       async jumpToBlock(blockId, pageNum = null, quote = "") {
-        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
+        const item = getWinItem() || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) return;
         await openMarkdownReader(item, {
+          ownerWin: win,
           focusBlockId: blockId || "",
           page: pageNum || null,
           focusQuote: String(quote || "").trim(),
         });
       },
       async jumpToItem(targetItemKey) {
-        await openItemPDF(targetItemKey);
+        await openItemPDF(targetItemKey, win);
       },
       async resolveItemTitles(keys) {
-        const libID = state.activeAgentItem && state.activeAgentItem.libraryID;
+        const item = getWinItem();
+        const libID = item && item.libraryID;
         return await resolveItemTitles(Array.isArray(keys) ? keys : [], libID);
       },
       async replaceBlockTranslation(msg) {
-        const item = state.activeAgentItem;
+        const item = getWinItem();
         if (!item || item.isVirtualScope || !msg || !msg.text) {
           throw new Error("当前不是单篇文献对话，无法替换译文");
         }
@@ -3368,7 +3644,7 @@
         return { ok: true, blockId: block.id, page: block.page || 1, mode };
       },
       async saveNote(msg) {
-        const item = state.activeAgentItem;
+        const item = getWinItem();
         if (!item || !msg || !msg.text) return;
         const { parent } = resolveRegularAndAttachment(item);
         if (!parent) return;
@@ -3379,7 +3655,7 @@
         notify("Agent-Zotero", "已保存为 Zotero 子笔记");
       },
       async attachToPDF(msg, color = "#ffd400") {
-        const item = state.activeAgentItem;
+        const item = getWinItem();
         if (!item || !msg || !msg.text) return null;
         const { parent, attachment } = resolveRegularAndAttachment(item);
         if (!parent) return null;
@@ -3416,8 +3692,10 @@
         return stopBatchParse();
       },
       dismissBatchParsePrompt() {
-        state.pendingBatchParsePrompt = null;
-        pushAgentPanelUpdate(state.activeAgentItem, null, { batchParsePrompt: null });
+        const ps = getPanelState(win, false);
+        if (ps) ps.pendingBatchParsePrompt = null;
+        if (!state.activeAgentWin || win === state.activeAgentWin) state.pendingBatchParsePrompt = null;
+        pushAgentPanelUpdate(getWinItem(), null, { batchParsePrompt: null }, win);
       },
     };
   }
@@ -4251,7 +4529,12 @@
     iframe.setAttribute("flex", "1");
     iframe.style.cssText = "width:100%;height:100%;border:0;display:block;flex:1;min-height:0;";
 
+    const ps = getPanelState(win, true);
     const bridge = createAgentPanelBridge(win);
+    if (ps) {
+      ps.bridge = bridge;
+      ps.iframe = iframe;
+    }
     state.agentPanelBridge = bridge;
     state.agentPanelIframe = iframe;
     state.activeAgentWin = win;
@@ -4261,7 +4544,7 @@
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}`;
     iframe.dataset.azPendingSrc = panelURL;
-    panel.style.background = getThemeSurfaceBg(resolveReadingTheme());
+    panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
 
     hostParent.appendChild(splitter);
@@ -4286,7 +4569,27 @@
     return data;
   }
 
-  function cancelAgentPanelAnim() {
+  function cancelAgentPanelAnim(win = null) {
+    if (win) {
+      const ps = getPanelState(win, false);
+      if (ps && ps.animTimer) {
+        try {
+          global.clearTimeout(ps.animTimer);
+        } catch (e) {}
+        ps.animTimer = null;
+      }
+      return;
+    }
+    if (state.agentPanels) {
+      for (const ps of state.agentPanels.values()) {
+        if (ps && ps.animTimer) {
+          try {
+            global.clearTimeout(ps.animTimer);
+          } catch (e) {}
+          ps.animTimer = null;
+        }
+      }
+    }
     if (state.agentPanelAnimTimer) {
       try {
         global.clearTimeout(state.agentPanelAnimTimer);
@@ -4296,9 +4599,14 @@
   }
 
   async function hydrateAgentPanel(resolved, item, iframe, opts = {}) {
+    const ownerWin = (opts && opts.ownerWin) || state.activeAgentWin || global.Zotero.getMainWindow();
+    const ps = getPanelState(ownerWin, true);
     const fromLibraryPage = Boolean(opts && opts.fromLibraryPage);
     if (!fromLibraryPage) {
-      state.pendingBatchParsePrompt = null;
+      if (ps) ps.pendingBatchParsePrompt = null;
+      if (!state.activeAgentWin || ownerWin === state.activeAgentWin) {
+        state.pendingBatchParsePrompt = null;
+      }
     }
     // First open: mount iframe.src only AFTER the slide animation finishes so nothing stutters
     if (iframe && !iframe.getAttribute("src") && iframe.dataset && iframe.dataset.azPendingSrc) {
@@ -4306,7 +4614,7 @@
       delete iframe.dataset.azPendingSrc;
       iframe.setAttribute("src", pendingUrl);
       if (fromLibraryPage) {
-        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow(), resolved).catch((e) => {
+        maybePromptBatchParseOnLibraryOpen(ownerWin, resolved).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
         });
       } else if (resolved && !resolved.isVirtualScope) {
@@ -4323,11 +4631,14 @@
       const isVirtual = Boolean(resolved.isVirtualScope);
       const { attachment } = isVirtual ? { attachment: null } : resolveRegularAndAttachment(item || resolved);
       const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
+      // Guard against stale async hydration when user rapidly clicks across collections
+      if (ps && ps.activeItem && ps.activeItem.key !== resolved.key) return;
       const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
       const baseCiteIndex = isVirtual
         ? { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0 }
         : await getCiteIndex(resolved.key);
       const citeIndex = await attachCitedItemTitles(baseCiteIndex, session.messages || [], resolved.libraryID);
+      if (ps && ps.activeItem && ps.activeItem.key !== resolved.key) return;
       const extra = {
         citeIndex,
         sessions: buildSessionSummaries(resolved.key, sessionData),
@@ -4340,16 +4651,13 @@
       if (!fromLibraryPage) {
         extra.batchParsePrompt = null;
       }
-      if (
-        state.pendingAgentQuote &&
-        state.pendingAgentQuote.quote &&
-        (!state.pendingAgentQuote.itemKey || state.pendingAgentQuote.itemKey === resolved.key)
-      ) {
-        extra.pendingQuote = state.pendingAgentQuote.quote;
+      const pq = (ps && ps.pendingQuote) || (!ps && state.pendingAgentQuote);
+      if (pq && pq.quote && (!pq.itemKey || pq.itemKey === resolved.key)) {
+        extra.pendingQuote = pq.quote;
       }
-      pushAgentPanelUpdate(resolved, session.messages || [], extra);
+      pushAgentPanelUpdate(resolved, session.messages || [], extra, ownerWin);
       if (fromLibraryPage) {
-        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow(), resolved).catch((e) => {
+        maybePromptBatchParseOnLibraryOpen(ownerWin, resolved).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
         });
       } else if (attachment) {
@@ -4364,9 +4672,9 @@
         batchParse: getBatchParseSnapshot(),
       };
       if (!fromLibraryPage) extra.batchParsePrompt = null;
-      pushAgentPanelUpdate(null, [], extra);
+      pushAgentPanelUpdate(null, [], extra, ownerWin);
       if (fromLibraryPage) {
-        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+        maybePromptBatchParseOnLibraryOpen(ownerWin).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
         });
       }
@@ -4403,12 +4711,22 @@
 
   function syncLibraryToolbarBtnState(win, isOpen) {
     try {
-      const btn = win && win.document && win.document.getElementById("az-library-companion-btn");
-      if (!btn) return;
-      if (isOpen) btn.setAttribute("checked", "true");
-      else btn.removeAttribute("checked");
-      btn.style.background = isOpen ? "rgba(204, 41, 54, 0.14)" : "";
-      btn.style.color = isOpen ? "#cc2936" : "";
+      const doc = win && win.document;
+      if (!doc) return;
+      const btns = [];
+      if (typeof doc.querySelectorAll === "function") {
+        doc.querySelectorAll(".az-lib-companion-btn").forEach((el) => btns.push(el));
+      }
+      const fallbackBtn = doc.getElementById("az-library-companion-btn");
+      if (fallbackBtn && !btns.includes(fallbackBtn)) btns.push(fallbackBtn);
+      for (const btn of btns) {
+        if (isOpen) btn.setAttribute("checked", "true");
+        else btn.removeAttribute("checked");
+        if (btn.style) {
+          btn.style.background = isOpen ? "rgba(204, 41, 54, 0.14)" : "";
+          btn.style.color = isOpen ? "#cc2936" : "";
+        }
+      }
     } catch (e) {}
   }
 
@@ -4417,18 +4735,21 @@
     if (!win) return;
     const panel = ensureAgentPanel(win);
     if (!panel) return;
+    const ps = getPanelState(win, true);
     const splitter = win.document.getElementById("az-agent-splitter");
-    const iframe = win.document.getElementById("az-agent-iframe") || state.agentPanelIframe;
+    const iframe = win.document.getElementById("az-agent-iframe") || (ps && ps.iframe);
     const resolved = item
       ? resolveRegularAndAttachment(item).parent
-      : getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+      : getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win, getActiveLibraryView(win));
     if (resolved) {
-      state.activeAgentItem = resolved;
+      setWindowActiveItem(win, resolved);
       if (resolved.isVirtualScope && opts && opts.forceScope && resolved.scopeKind) {
         Prefs.set("libraryScope", resolved.scopeKind);
       }
       if (opts && opts.pendingQuote && opts.pendingQuote.text) {
-        state.pendingAgentQuote = { itemKey: resolved.key, quote: opts.pendingQuote };
+        const pq = { itemKey: resolved.key, quote: opts.pendingQuote };
+        if (ps) ps.pendingQuote = pq;
+        state.pendingAgentQuote = pq;
       }
     }
     syncLibraryToolbarBtnState(win, true);
@@ -4436,16 +4757,17 @@
       Boolean(panel.collapsed) ||
       panel.getAttribute("collapsed") === "true" ||
       (panel.dataset && panel.dataset.azClosing === "1");
-    cancelAgentPanelAnim();
+    cancelAgentPanelAnim(win);
     if (panel.dataset) delete panel.dataset.azClosing;
+    const hydrateOpts = Object.assign({}, opts, { ownerWin: win });
 
     if (wasCollapsed) {
-      const mySeq = ++state.agentPanelAnimSeq;
+      const mySeq = ps ? ++ps.animSeq : ++state.agentPanelAnimSeq;
       const activeReaderKey = getActiveReaderTabKey(win);
       if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-begin", {});
       const targetW = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
       resetAgentPanelInlineStyles(panel);
-      panel.style.background = getThemeSurfaceBg(resolveReadingTheme());
+      panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
       panel.style.transition = "none";
       panel.style.minWidth = "280px";
       panel.style.width = `${targetW}px`;
@@ -4469,19 +4791,22 @@
             "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)";
           panel.style.transform = "translate3d(0, 0, 0)";
           panel.style.opacity = "1";
-          state.agentPanelAnimTimer = global.setTimeout(() => {
-            state.agentPanelAnimTimer = null;
-            if (mySeq === state.agentPanelAnimSeq) {
+          const timer = global.setTimeout(() => {
+            if (ps) ps.animTimer = null;
+            else state.agentPanelAnimTimer = null;
+            if (mySeq === (ps ? ps.animSeq : state.agentPanelAnimSeq)) {
               resetAgentPanelInlineStyles(panel);
             }
             resolveAnim();
           }, 330);
+          if (ps) ps.animTimer = timer;
+          else state.agentPanelAnimTimer = timer;
         };
         if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runOpen);
         else runOpen();
       });
-      if (mySeq !== state.agentPanelAnimSeq) return;
-      await hydrateAgentPanel(resolved, item, iframe, opts);
+      if (mySeq !== (ps ? ps.animSeq : state.agentPanelAnimSeq)) return;
+      await hydrateAgentPanel(resolved, item, iframe, hydrateOpts);
     } else {
       resetAgentPanelInlineStyles(panel);
       panel.collapsed = false;
@@ -4490,7 +4815,7 @@
         splitter.collapsed = false;
         splitter.removeAttribute("collapsed");
       }
-      await hydrateAgentPanel(resolved, item, iframe, opts);
+      await hydrateAgentPanel(resolved, item, iframe, hydrateOpts);
     }
   }
 
@@ -4521,8 +4846,9 @@
     }
     if (panel.dataset && panel.dataset.azClosing === "1") return;
     syncLibraryToolbarBtnState(win, false);
-    const mySeq = ++state.agentPanelAnimSeq;
-    cancelAgentPanelAnim();
+    const ps = getPanelState(win, true);
+    const mySeq = ps ? ++ps.animSeq : ++state.agentPanelAnimSeq;
+    cancelAgentPanelAnim(win);
     if (panel.dataset) panel.dataset.azClosing = "1";
 
     let rect = null;
@@ -4564,9 +4890,10 @@
         "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)";
       panel.style.transform = "translate3d(100%, 0, 0)";
       panel.style.opacity = "0";
-      state.agentPanelAnimTimer = global.setTimeout(() => {
-        state.agentPanelAnimTimer = null;
-        if (mySeq !== state.agentPanelAnimSeq) return;
+      const timer = global.setTimeout(() => {
+        if (ps) ps.animTimer = null;
+        else state.agentPanelAnimTimer = null;
+        if (mySeq !== (ps ? ps.animSeq : state.agentPanelAnimSeq)) return;
         if (panel.dataset) delete panel.dataset.azClosing;
         panel.collapsed = true;
         panel.setAttribute("collapsed", "true");
@@ -4574,6 +4901,8 @@
         panel.style.width = `${curW}px`;
         panel.style.minWidth = "280px";
       }, 310);
+      if (ps) ps.animTimer = timer;
+      else state.agentPanelAnimTimer = timer;
     };
     if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(runClose);
     else runClose();
@@ -4655,14 +4984,11 @@
     const win = (reader && reader._window) || global.Zotero.getMainWindow();
     const item = reader ? getReaderItem(reader) : null;
     if (opts && opts.toggle && !opts.pendingQuote) {
-      const panel = win && win.document && win.document.getElementById("az-agent-panel");
-      const isOpen =
-        Boolean(panel) &&
-        !panel.collapsed &&
-        panel.getAttribute("collapsed") !== "true" &&
-        !(panel.dataset && panel.dataset.azClosing === "1");
+      const isOpen = isAgentPanelOpen(win);
+      const ps = getPanelState(win, false);
+      const curItem = (ps && ps.activeItem) || (win === state.activeAgentWin ? state.activeAgentItem : null);
       const resolved = item ? resolveRegularAndAttachment(item).parent : null;
-      if (isOpen && (!resolved || !state.activeAgentItem || state.activeAgentItem.key === resolved.key)) {
+      if (isOpen && (!resolved || !curItem || curItem.key === resolved.key)) {
         closeAgentPanel(win);
         return false;
       }
@@ -4672,6 +4998,7 @@
   }
 
   function createToolbarGroup(doc, reader, item) {
+    const ownerWin = (reader && reader._window) || null;
     const group = doc.createElement("div");
     group.className = "az-toolbar-group";
     group.dataset.agentZotero = "1";
@@ -4689,7 +5016,7 @@
     mdBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      openMarkdownReader(item);
+      openMarkdownReader(item, { ownerWin });
     });
     group.appendChild(mdBtn);
 
@@ -4792,6 +5119,7 @@
             displayLabel: label,
             isBuiltinPrompt: true,
             quickId,
+            ownerWin: (reader && reader._window) || null,
           });
         });
         return btn;
@@ -4828,7 +5156,7 @@
       mdBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        openMarkdownReader(item);
+        openMarkdownReader(item, { ownerWin: (reader && reader._window) || null });
       });
       wrap.appendChild(mdBtn);
       append(wrap);
@@ -4850,9 +5178,10 @@
       const { reader, append } = event;
       const item = getReaderItem(reader);
       if (!item) return;
+      const ownerWin = (reader && reader._window) || null;
       append({
         label: "Agent-Zotero：打开 MD 双语对照",
-        onCommand: () => openMarkdownReader(item),
+        onCommand: () => openMarkdownReader(item, { ownerWin }),
       });
       append({
         label: "Agent-Zotero：生成全文导读卡片",
@@ -4864,6 +5193,7 @@
             titleHint: "导读",
             displayLabel: "导读",
             isBuiltinPrompt: true,
+            ownerWin,
           });
         },
       });
@@ -4899,15 +5229,16 @@
       mi.id = id;
       mi.setAttribute("label", label);
       mi.addEventListener("command", () => {
-        const items = global.Zotero.getActiveZoteroPane().getSelectedItems();
+        const pane = (win && win.ZoteroPane) || (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
+        const items = pane && pane.getSelectedItems ? pane.getSelectedItems() : [];
         if (items && items[0]) onCmd(items[0]);
       });
       popup.appendChild(mi);
     };
 
-    addItem("agent-zotero-mi-open", "双语阅读", (it) => openMarkdownReader(it));
+    addItem("agent-zotero-mi-open", "双语阅读", (it) => openMarkdownReader(it, { ownerWin: win }));
     addItem("agent-zotero-mi-translate", "翻译全文", (it) =>
-      openMarkdownReader(it, { autoTranslate: true }),
+      openMarkdownReader(it, { autoTranslate: true, ownerWin: win }),
     );
     addItem("agent-zotero-mi-summary", "生成导读", async (it) => {
       const { parent, attachment } = resolveRegularAndAttachment(it);
@@ -4983,7 +5314,7 @@
       }
 
       const itemKey = parent.key;
-      const win = global.Zotero.getMainWindow();
+      const win = (options && options.ownerWin) || state.activeAgentWin || global.Zotero.getMainWindow();
       const Zotero_Tabs = win.Zotero_Tabs;
       cleanupZombieTabs(win);
 
@@ -4991,7 +5322,9 @@
       if (state.openTabs.has(itemKey)) {
         const existing = state.openTabs.get(itemKey);
         try {
-          Zotero_Tabs.select(existing.tabID);
+          const tabWin = existing.win || win;
+          const tabMgr = tabWin && tabWin.Zotero_Tabs ? tabWin.Zotero_Tabs : Zotero_Tabs;
+          tabMgr.select(existing.tabID);
           if (options.focusBlockId || options.page || options.focusQuote) {
             emitToTab(itemKey, "focus-block", {
               blockId: options.focusBlockId || "",
@@ -5038,12 +5371,13 @@
       iframe.setAttribute("flex", "1");
       iframe.style.cssText = "width:100%;height:100%;border:0;display:block;flex:1;";
 
-      const bridge = createTabBridge({ parent, attachment, itemKey, iframe });
+      const bridge = createTabBridge({ parent, attachment, itemKey, iframe, ownerWin: win });
       state.openTabs.set(itemKey, {
         tabID,
         iframe,
         bridge,
         parent,
+        win,
         autoTranslate: Boolean(options.autoTranslate),
         pendingFocus,
       });
@@ -5067,7 +5401,7 @@
     }
   }
 
-  function createTabBridge({ parent, attachment, itemKey, iframe }) {
+  function createTabBridge({ parent, attachment, itemKey, iframe, ownerWin = null }) {
     let cachedDoc = null;
     let cachedTranslations = {};
     let cachedGlossary = [];
@@ -5485,14 +5819,11 @@
       },
 
       async openAgentPanel({ toggle = false, quote = "", page = null, blockId = "" } = {}) {
-        const win = global.Zotero.getMainWindow();
-        const panel = win && win.document && win.document.getElementById("az-agent-panel");
-        const isOpen =
-          Boolean(panel) &&
-          !panel.collapsed &&
-          panel.getAttribute("collapsed") !== "true" &&
-          !(panel.dataset && panel.dataset.azClosing === "1");
-        if (toggle && !quote && isOpen && (!state.activeAgentItem || state.activeAgentItem.key === itemKey)) {
+        const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
+        const isOpen = isAgentPanelOpen(win);
+        const ps = getPanelState(win, false);
+        const curItem = (ps && ps.activeItem) || (win === state.activeAgentWin ? state.activeAgentItem : null);
+        if (toggle && !quote && isOpen && (!curItem || curItem.key === itemKey)) {
           closeAgentPanel(win);
           return false;
         }
@@ -5505,15 +5836,15 @@
       },
 
       async askInAgent({ question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, quickId = "", isFineTranslate = false } = {}) {
-        const win = global.Zotero.getMainWindow();
+        const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
         await openAgentPanel(parent, win);
         if (question) {
-          await askInSidebar(parent, { question, quote, page, blockId, titleHint, displayLabel, isBuiltinPrompt, quickId, isFineTranslate });
+          await askInSidebar(parent, { question, quote, page, blockId, titleHint, displayLabel, isBuiltinPrompt, quickId, isFineTranslate, ownerWin: win });
         }
       },
 
       setAgentPanelWidth(px) {
-        return setAgentPanelWidth(px);
+        return setAgentPanelWidth(px, ownerWin);
       },
     };
   }
@@ -5540,26 +5871,38 @@
 
   /* ================= Lifecycle ================= */
 
-  function attachLibraryToolbarButton(win) {
+  function attachLibraryToolbarButton(win, libraryView = null) {
     const doc = win && win.document;
     if (!doc || !isServiceEnabled()) return;
     const LIB_BTN_ID = "az-library-companion-btn";
+    const useViewScope = Boolean(libraryView && typeof libraryView.getElement === "function");
     const tryMount = () => {
       if (!isServiceEnabled()) return true;
-      if (doc.getElementById(LIB_BTN_ID)) return true;
-      const toolbar =
-        doc.getElementById("zotero-items-toolbar") ||
-        (typeof doc.querySelector === "function" ? doc.querySelector(".zotero-items-toolbar") : null);
+      const toolbar = useViewScope
+        ? libraryView.getElement("zotero-items-toolbar")
+        : doc.getElementById("zotero-items-toolbar") ||
+          (typeof doc.querySelector === "function" ? doc.querySelector(".zotero-items-toolbar") : null);
       if (!toolbar) return false;
-      const anchor =
-        doc.getElementById("zotero-tb-search-spinner") ||
-        doc.getElementById("zotero-tb-search") ||
-        (typeof toolbar.querySelector === "function" ? toolbar.querySelector("quick-search-textbox") : null);
+      if (useViewScope) {
+        if (typeof toolbar.querySelector === "function" && toolbar.querySelector(".az-lib-companion-btn")) {
+          return true;
+        }
+      } else if (doc.getElementById(LIB_BTN_ID)) {
+        return true;
+      }
+      const anchor = useViewScope
+        ? libraryView.getElement("zotero-tb-search-spinner") ||
+          libraryView.getElement("zotero-tb-search") ||
+          (typeof toolbar.querySelector === "function" ? toolbar.querySelector("quick-search-textbox") : null)
+        : doc.getElementById("zotero-tb-search-spinner") ||
+          doc.getElementById("zotero-tb-search") ||
+          (typeof toolbar.querySelector === "function" ? toolbar.querySelector("quick-search-textbox") : null);
       const createXul = typeof doc.createXULElement === "function" ? (t) => doc.createXULElement(t) : null;
       if (!createXul) return false;
       const btn = createXul("toolbarbutton");
-      btn.id = LIB_BTN_ID;
+      if (!doc.getElementById(LIB_BTN_ID)) btn.id = LIB_BTN_ID;
       btn.className = "zotero-tb-button az-lib-companion-btn";
+      btn.setAttribute("data-az-lib-btn", "1");
       btn.setAttribute("label", "伴读");
       btn.setAttribute("tooltiptext", "打开 / 收起 Agent-Zotero 伴读侧栏");
       btn.setAttribute("tabindex", "-1");
@@ -5573,8 +5916,10 @@
           !panel.collapsed &&
           panel.getAttribute("collapsed") !== "true" &&
           !(panel.dataset && panel.dataset.azClosing === "1");
-        const target = getSelectedCollectionOrLibraryContext(win);
-        if (isOpen && state.activeAgentItem && target && state.activeAgentItem.key === target.key) {
+        const target = getSelectedCollectionOrLibraryContext(win, libraryView);
+        const ps = state.agentPanels && typeof state.agentPanels.get === "function" ? state.agentPanels.get(win) : null;
+        const curItem = (ps && ps.activeItem) || state.activeAgentItem;
+        if (isOpen && curItem && target && curItem.key === target.key) {
           closeAgentPanel(win);
         } else {
           openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
@@ -5585,9 +5930,25 @@
       } else {
         toolbar.appendChild(btn);
       }
-      const prev = state.windowCleanup.get(win) || [];
-      prev.push(() => removeElementById(doc, LIB_BTN_ID));
-      state.windowCleanup.set(win, prev);
+      const removeBtn = () => {
+        try {
+          if (typeof btn.remove === "function") btn.remove();
+          else removeElementById(doc, LIB_BTN_ID);
+        } catch (e) {}
+      };
+      if (useViewScope && state.libraryViewCleanup) {
+        const lvPrev = state.libraryViewCleanup.get(libraryView) || [];
+        lvPrev.push(removeBtn);
+        state.libraryViewCleanup.set(libraryView, lvPrev);
+        if (state.windowLibraryViews) {
+          if (!state.windowLibraryViews.has(win)) state.windowLibraryViews.set(win, new Set());
+          state.windowLibraryViews.get(win).add(libraryView);
+        }
+      } else {
+        const prev = state.windowCleanup.get(win) || [];
+        prev.push(removeBtn);
+        state.windowCleanup.set(win, prev);
+      }
       return true;
     };
     if (!tryMount()) {
@@ -5675,47 +6036,189 @@
     state.windowCleanup.set(win, prev);
   }
 
+  function attachCollectionSelectListener(win, libraryView = null) {
+    if (!win) return;
+    const keyObj = libraryView || win;
+    if (state.boundCollectionTargets.has(keyObj)) return;
+
+    let attempts = 0;
+    let timer = null;
+    let detached = false;
+    let boundCV = null;
+
+    const getTargetCV = () => {
+      if (libraryView && libraryView.collectionsView) return libraryView.collectionsView;
+      const pane = win.ZoteroPane;
+      if (!libraryView && pane && pane.collectionsView) return pane.collectionsView;
+      return null;
+    };
+
+    const onSelect = () => {
+      try {
+        if (detached || !isServiceEnabled()) return;
+        if (!isAgentPanelOpen(win)) return;
+        if (!isLibraryTabActive(win)) return;
+        if (libraryView && libraryView.isVisible === false) return;
+        const nextCtx = getSelectedCollectionOrLibraryContext(win, libraryView);
+        if (!nextCtx) return;
+        const ps = getPanelState(win, false);
+        if (ps && ps.activeItem && ps.activeItem.key === nextCtx.key) return;
+        openAgentPanel(nextCtx, win, { forceScope: true, fromLibraryPage: false });
+      } catch (e) {
+        try {
+          global.Zotero.logError(e);
+        } catch (_) {}
+      }
+    };
+
+    const cleanup = () => {
+      detached = true;
+      if (timer) {
+        try {
+          global.clearTimeout(timer);
+        } catch (e) {}
+        timer = null;
+      }
+      if (boundCV && boundCV.onSelect && typeof boundCV.onSelect.removeListener === "function") {
+        try {
+          boundCV.onSelect.removeListener(onSelect);
+        } catch (e) {}
+      }
+      if (boundCV) state.boundCollectionViews.delete(boundCV);
+      state.boundCollectionTargets.delete(keyObj);
+    };
+
+    const tryBind = () => {
+      if (detached) return true;
+      const cv = getTargetCV();
+      if (cv && cv.onSelect && typeof cv.onSelect.addListener === "function") {
+        if (state.boundCollectionViews.has(cv)) return true;
+        boundCV = cv;
+        state.boundCollectionViews.add(cv);
+        cv.onSelect.addListener(onSelect);
+        return true;
+      }
+      if (attempts < 15 && typeof global.setTimeout === "function") {
+        attempts++;
+        timer = global.setTimeout(tryBind, attempts <= 5 ? 250 : 800);
+      }
+      return false;
+    };
+
+    state.boundCollectionTargets.add(keyObj);
+    if (libraryView) {
+      const prev = state.libraryViewCleanup.get(libraryView) || [];
+      prev.push(cleanup);
+      state.libraryViewCleanup.set(libraryView, prev);
+      if (!state.windowLibraryViews.has(win)) state.windowLibraryViews.set(win, new Set());
+      state.windowLibraryViews.get(win).add(libraryView);
+    } else {
+      const prev = state.windowCleanup.get(win) || [];
+      prev.push(cleanup);
+      state.windowCleanup.set(win, prev);
+    }
+    tryBind();
+  }
+
+  function onLibraryViewLoad(win, libraryView) {
+    if (!libraryView) return;
+    const ownerWin = win || (libraryView.ownerDocument && libraryView.ownerDocument.defaultView) || null;
+    if (!ownerWin) return;
+    try {
+      onMainWindowLoad(ownerWin);
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+    try {
+      attachLibraryToolbarButton(ownerWin, libraryView);
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+    try {
+      attachCollectionSelectListener(ownerWin, libraryView);
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+  }
+
+  function onLibraryViewUnload(win, libraryView) {
+    if (!libraryView) return;
+    const fns = state.libraryViewCleanup.get(libraryView) || [];
+    for (const fn of fns) {
+      try {
+        fn();
+      } catch (e) {}
+    }
+    state.libraryViewCleanup.delete(libraryView);
+    const ownerWin = win || (libraryView.ownerDocument && libraryView.ownerDocument.defaultView) || null;
+    if (ownerWin && state.windowLibraryViews.has(ownerWin)) {
+      state.windowLibraryViews.get(ownerWin).delete(libraryView);
+    }
+  }
+
   function onMainWindowLoad(win) {
     if (!win || !win.document) return;
-    try {
-      if (win.MozXULElement && typeof win.MozXULElement.insertFTLIfNeeded === "function") {
-        win.MozXULElement.insertFTLIfNeeded("agent-zotero.ftl");
-      }
-    } catch (e) {}
-    try {
-      attachItemContextMenu(win);
-    } catch (e) {
-      global.Zotero.logError(e);
-    }
-    try {
-      attachCollectionContextMenu(win);
-    } catch (e) {
-      global.Zotero.logError(e);
-    }
-    try {
-      attachLibraryToolbarButton(win);
-    } catch (e) {
-      global.Zotero.logError(e);
-    }
-    try {
-      if (typeof win.matchMedia === "function") {
-        const mq = win.matchMedia("(prefers-color-scheme: dark)");
-        const onSchemeChange = () => broadcastThemeChange(win);
-        if (typeof mq.addEventListener === "function") {
-          mq.addEventListener("change", onSchemeChange);
-          const prev = state.windowCleanup.get(win) || [];
-          prev.push(() => {
-            try {
-              mq.removeEventListener("change", onSchemeChange);
-            } catch (e) {}
-          });
-          state.windowCleanup.set(win, prev);
+    const alreadyLoaded = state.loadedWindows.has(win);
+    if (!alreadyLoaded) {
+      state.loadedWindows.add(win);
+      try {
+        if (win.MozXULElement && typeof win.MozXULElement.insertFTLIfNeeded === "function") {
+          win.MozXULElement.insertFTLIfNeeded("agent-zotero.ftl");
         }
+      } catch (e) {}
+      try {
+        attachItemContextMenu(win);
+      } catch (e) {
+        global.Zotero.logError(e);
       }
-    } catch (e) {}
+      try {
+        attachCollectionContextMenu(win);
+      } catch (e) {
+        global.Zotero.logError(e);
+      }
+      try {
+        if (typeof win.matchMedia === "function") {
+          const mq = win.matchMedia("(prefers-color-scheme: dark)");
+          const onSchemeChange = () => broadcastThemeChange(win);
+          if (typeof mq.addEventListener === "function") {
+            mq.addEventListener("change", onSchemeChange);
+            const prev = state.windowCleanup.get(win) || [];
+            prev.push(() => {
+              try {
+                mq.removeEventListener("change", onSchemeChange);
+              } catch (e) {}
+            });
+            state.windowCleanup.set(win, prev);
+          }
+        }
+      } catch (e) {}
+    }
+    try {
+      const lvs = win.ZoteroPane && Array.isArray(win.ZoteroPane.libraryViews) ? win.ZoteroPane.libraryViews : null;
+      if (lvs && lvs.length) {
+        for (const lv of lvs) {
+          attachLibraryToolbarButton(win, lv);
+          attachCollectionSelectListener(win, lv);
+        }
+      } else {
+        attachLibraryToolbarButton(win);
+        attachCollectionSelectListener(win, null);
+      }
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
   }
 
   function onMainWindowUnload(win) {
+    if (!win) return;
+    cancelAgentPanelAnim(win);
+    const lvs = state.windowLibraryViews.get(win);
+    if (lvs) {
+      for (const lv of Array.from(lvs)) {
+        onLibraryViewUnload(win, lv);
+      }
+      state.windowLibraryViews.delete(win);
+    }
     const fns = state.windowCleanup.get(win) || [];
     for (const fn of fns) {
       try {
@@ -5723,6 +6226,19 @@
       } catch (e) {}
     }
     state.windowCleanup.delete(win);
+    state.agentPanels.delete(win);
+    state.loadedWindows.delete(win);
+    if (state.activeAgentWin === win) {
+      const nextWin = state.agentPanels.keys().next().value || null;
+      state.activeAgentWin = nextWin;
+      const nextPs = nextWin ? state.agentPanels.get(nextWin) : null;
+      state.activeAgentItem = nextPs ? nextPs.activeItem : null;
+      state.agentPanelIframe = nextPs ? nextPs.iframe : null;
+      state.agentPanelBridge = nextPs ? nextPs.bridge : null;
+      state.agentPanelListener = nextPs ? nextPs.listener : null;
+      state.pendingAgentQuote = nextPs ? nextPs.pendingQuote : null;
+      state.pendingBatchParsePrompt = nextPs ? nextPs.pendingBatchParsePrompt : null;
+    }
   }
 
   async function startup({ id, version, rootURI, chromeReady }) {
@@ -5780,11 +6296,12 @@
       try {
         state.tabNotifierID = global.Zotero.Notifier.registerObserver(
           {
-            notify(event, type) {
+            notify(event, type, ids, extraData) {
               if (type !== "tab" || event !== "select") return;
-              const win = global.Zotero.getMainWindow();
-              const panel = win && win.document && win.document.getElementById("az-agent-panel");
-              if (!panel || panel.collapsed) return;
+              const tabID = Array.isArray(ids) ? ids[0] : null;
+              const winID = tabID && extraData && extraData[tabID] && extraData[tabID].windowID;
+              const win = findMainWindowByID(winID) || global.Zotero.getMainWindow();
+              if (!win || !isAgentPanelOpen(win)) return;
               const item = getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
               if (item) openAgentPanel(item, win);
             },
@@ -5862,15 +6379,26 @@
     }
 
     try {
-      const mainWin = global.Zotero.getMainWindow();
-      if (mainWin && mainWin.document) {
-        removeElementById(mainWin.document, "az-agent-panel");
-        removeElementById(mainWin.document, "az-agent-splitter");
-        removeElementById(mainWin.document, "az-library-companion-btn");
-        removeElementById(mainWin.document, "agent-zotero-col-companion");
+      for (const w of getAllManagedWindows()) {
+        const doc = w && w.document;
+        if (!doc) continue;
+        removeElementById(doc, "az-agent-panel");
+        removeElementById(doc, "az-agent-splitter");
+        if (typeof doc.querySelectorAll === "function") {
+          doc.querySelectorAll(".az-lib-companion-btn").forEach((el) => {
+            try { el.remove(); } catch (e) {}
+          });
+        }
+        removeElementById(doc, "az-library-companion-btn");
+        removeElementById(doc, "agent-zotero-col-companion");
       }
     } catch (e) {}
+    state.agentPanels.clear();
+    state.loadedWindows.clear();
+    state.activeAgentWin = null;
+    state.activeAgentItem = null;
     state.agentPanelIframe = null;
+    state.agentPanelBridge = null;
     state.agentPanelReady = false;
     state.agentPanelListener = null;
     state.pendingAgentQuote = null;
@@ -5908,6 +6436,16 @@
       state.registeredPaneID = null;
     }
 
+    for (const [lv, fns] of state.libraryViewCleanup.entries()) {
+      for (const fn of fns) {
+        try {
+          fn();
+        } catch (e) {}
+      }
+      state.libraryViewCleanup.delete(lv);
+    }
+    state.windowLibraryViews.clear();
+
     for (const [win, fns] of state.windowCleanup.entries()) {
       for (const fn of fns) {
         try {
@@ -5918,10 +6456,10 @@
     }
 
     try {
-      const mainWin = global.Zotero.getMainWindow();
-      const Zotero_Tabs = mainWin && mainWin.Zotero_Tabs;
-      if (Zotero_Tabs) {
-        for (const { tabID } of state.openTabs.values()) {
+      for (const { tabID, win } of state.openTabs.values()) {
+        const targetWin = win || (global.Zotero.getMainWindow && global.Zotero.getMainWindow());
+        const Zotero_Tabs = targetWin && targetWin.Zotero_Tabs;
+        if (Zotero_Tabs) {
           try {
             Zotero_Tabs.close(tabID);
           } catch (e) {}
@@ -5940,6 +6478,8 @@
     shutdown,
     onMainWindowLoad,
     onMainWindowUnload,
+    onLibraryViewLoad,
+    onLibraryViewUnload,
     openMarkdownReader,
     openPreferences,
     askInSidebar,
@@ -6038,17 +6578,25 @@
         autoTranslate: Boolean(entry.autoTranslate),
       };
     },
-    async getAgentBootstrap() {
-      const win = state.activeAgentWin || global.Zotero.getMainWindow();
-      const bridge = state.agentPanelBridge || createAgentPanelBridge(win);
-      state.agentPanelBridge = bridge;
-      const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
+    async getAgentBootstrap(callerWin = null) {
+      const win = resolveAgentPanelWindow(callerWin);
+      const ps = getPanelState(win, true);
+      const bridge = (ps && ps.bridge) || createAgentPanelBridge(win);
+      if (ps) ps.bridge = bridge;
+      if (!state.activeAgentWin || win === state.activeAgentWin) {
+        state.agentPanelBridge = bridge;
+      }
+      const item =
+        (ps && ps.activeItem) ||
+        (!callerWin ? state.activeAgentItem : null) ||
+        getActiveOpenReaderItem(win) ||
+        getSelectedCollectionOrLibraryContext(win, getActiveLibraryView(win));
       let msgs = [];
       if (item) {
-        state.activeAgentItem = item;
+        setWindowActiveItem(win, item);
       }
       const prefs = Prefs.getAll();
-      const theme = resolveReadingTheme();
+      const theme = resolveReadingTheme(win);
       const backend = prefs.cliBackend || "claude";
       const customTemplate = prefs.customTemplate || "";
       const isVirtualScope = Boolean(item && item.isVirtualScope);
@@ -6082,14 +6630,24 @@
       const citeIndex = item ? await attachCitedItemTitles(baseCiteIndex, msgs, item.libraryID) : baseCiteIndex;
       const detected = await getDetectedCLIsCached(prefs);
       let pendingQuote = null;
+      const pq = (ps && ps.pendingQuote) || (!callerWin ? state.pendingAgentQuote : null);
       if (
-        state.pendingAgentQuote &&
-        state.pendingAgentQuote.quote &&
-        (!state.pendingAgentQuote.itemKey || (item && state.pendingAgentQuote.itemKey === item.key))
+        pq &&
+        pq.quote &&
+        (!pq.itemKey || (item && pq.itemKey === item.key))
       ) {
-        pendingQuote = state.pendingAgentQuote.quote;
-        state.pendingAgentQuote = null;
+        pendingQuote = pq.quote;
+        if (ps) ps.pendingQuote = null;
+        if (!state.activeAgentWin || win === state.activeAgentWin || !callerWin) {
+          state.pendingAgentQuote = null;
+        }
       }
+      const bpPrompt =
+        ps && ps.pendingBatchParsePrompt !== undefined && ps.pendingBatchParsePrompt !== null
+          ? ps.pendingBatchParsePrompt
+          : !callerWin
+          ? state.pendingBatchParsePrompt || null
+          : null;
       const snapshot = {
         theme,
         itemKey: item ? item.key : "",
@@ -6113,7 +6671,7 @@
         messages: msgs,
         streaming: running,
         statusText: running ? "思考中…" : "已就绪",
-        batchParsePrompt: state.pendingBatchParsePrompt || null,
+        batchParsePrompt: bpPrompt,
         batchParse: getBatchParseSnapshot(),
       };
       if (pendingQuote) snapshot.pendingQuote = pendingQuote;
