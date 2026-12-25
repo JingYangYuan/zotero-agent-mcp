@@ -4750,24 +4750,54 @@
     const splitter = doc.createXULElement("splitter");
     splitter.id = "az-agent-splitter";
     splitter.setAttribute("orient", "horizontal");
-    splitter.setAttribute("collapse", "after");
-    splitter.setAttribute("resizebefore", "closest");
-    splitter.setAttribute("resizeafter", "closest");
+    splitter.setAttribute("collapse", "none");
     splitter.setAttribute("collapsed", "true");
-    splitter.style.cssText = "width:5px;min-width:5px;background:transparent;cursor:col-resize;border:0;";
+    splitter.style.cssText = "width:6px;min-width:6px;flex:0 0 6px;position:relative;z-index:26;background:transparent;cursor:col-resize;border:0;margin:0;padding:0;";
 
     panel = doc.createXULElement("vbox");
     panel.id = "az-agent-panel";
     panel.setAttribute("collapsed", "true");
     const width = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:280px;max-width:960px;width:${width}px;overflow:hidden;`;
+    panel.style.cssText = `min-width:280px;max-width:960px;width:${width}px;flex:0 0 auto;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
 
-    splitter.addEventListener("mouseup", () => {
-      try {
-        const w = panel.getBoundingClientRect().width;
-        if (w >= 280) Prefs.set("agentPanelWidth", Math.round(Math.min(960, w)));
-      } catch (e) {}
+    splitter.addEventListener("mouseenter", () => {
+      splitter.style.background = "rgba(127, 127, 127, 0.22)";
+    });
+    splitter.addEventListener("mouseleave", () => {
+      if (!splitter.dataset.azDragging) splitter.style.background = "transparent";
+    });
+    splitter.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const startX = ev.screenX;
+      const rect = panel.getBoundingClientRect();
+      const startW = Math.round((rect && rect.width) || Number(Prefs.get("agentPanelWidth")) || 380);
+      let latestW = startW;
+      splitter.dataset.azDragging = "1";
+      splitter.style.background = "rgba(127, 127, 127, 0.35)";
+      const prevPE = iframe.style.pointerEvents;
+      iframe.style.pointerEvents = "none";
+
+      const onMove = (moveEv) => {
+        moveEv.preventDefault();
+        const delta = startX - moveEv.screenX;
+        latestW = Math.round(Math.max(280, Math.min(960, startW + delta)));
+        panel.style.width = `${latestW}px`;
+        panel.style.flexBasis = `${latestW}px`;
+        panel.setAttribute("width", String(latestW));
+      };
+      const onUp = () => {
+        delete splitter.dataset.azDragging;
+        splitter.style.background = "transparent";
+        iframe.style.pointerEvents = prevPE || "";
+        win.removeEventListener("mousemove", onMove, true);
+        win.removeEventListener("mouseup", onUp, true);
+        if (latestW >= 280) Prefs.set("agentPanelWidth", latestW);
+      };
+      win.addEventListener("mousemove", onMove, true);
+      win.addEventListener("mouseup", onUp, true);
     });
 
     const iframe = doc.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
@@ -4788,7 +4818,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win2`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
@@ -4944,15 +4974,17 @@
     panel.style.transform = "";
     panel.style.opacity = "";
     panel.style.willChange = "";
-    panel.style.position = "";
+    panel.style.position = "relative";
     panel.style.top = "";
     panel.style.right = "";
     panel.style.bottom = "";
     panel.style.left = "";
     panel.style.height = "";
-    panel.style.zIndex = "";
+    panel.style.zIndex = "25";
     panel.style.pointerEvents = "";
-    panel.style.margin = "";
+    panel.style.margin = "0";
+    panel.style.flex = "0 0 auto";
+    panel.style.isolation = "isolate";
   }
 
   function syncLibraryToolbarBtnState(win, isOpen) {

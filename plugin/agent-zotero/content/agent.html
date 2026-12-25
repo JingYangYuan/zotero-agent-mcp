@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent-Zotero</title>
-  <link rel="stylesheet" href="agent.css?v=0.99.0" />
+  <link rel="stylesheet" href="agent.css?v=0.99.0-win2" />
 </head>
 <body>
   <header class="az-hdr">
@@ -99,7 +99,7 @@
                 <span class="az-mode-opt-check" aria-hidden="true">✓</span>
               </button>
             </div>
-            <select id="az-access-mode" class="az-sr-only" tabindex="-1" aria-hidden="true">
+            <select id="az-access-mode" class="az-sr-only" hidden style="display:none" tabindex="-1" aria-hidden="true">
               <option value="readonly">只读</option>
               <option value="core">可写</option>
               <option value="full">完全</option>
@@ -154,6 +154,6 @@
   </div>
 
   <div id="az-toast" class="az-toast" hidden></div>
-  <script src="agent.js?v=0.99.0"></script>
+  <script src="agent.js?v=0.99.0-win2"></script>
 </body>
 </html>
