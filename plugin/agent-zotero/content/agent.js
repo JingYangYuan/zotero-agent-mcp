@@ -1202,6 +1202,45 @@
     state.backend = active || "claude";
   }
 
+  const ACCESS_MODE_LABELS = { readonly: "只读", core: "可写", full: "完全" };
+  function syncAccessModeUI(mode) {
+    const m = ["core", "full"].includes(mode) ? mode : "readonly";
+    const sel = $("az-access-mode");
+    if (sel) {
+      sel.value = m;
+      sel.setAttribute("data-mode", m);
+    }
+    const btn = $("az-access-mode-btn");
+    const lbl = $("az-access-mode-label");
+    if (btn) btn.setAttribute("data-mode", m);
+    if (lbl) lbl.textContent = ACCESS_MODE_LABELS[m] || "只读";
+    const menu = $("az-access-mode-menu");
+    if (menu) {
+      menu.querySelectorAll(".az-mode-opt").forEach((opt) => {
+        opt.setAttribute("aria-checked", opt.getAttribute("data-mode") === m ? "true" : "false");
+      });
+    }
+  }
+  function setAccessModeMenuOpen(open) {
+    const menu = $("az-access-mode-menu");
+    const btn = $("az-access-mode-btn");
+    if (!menu || !btn) return;
+    menu.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  function applyAccessMode(mode) {
+    const m = ["core", "full"].includes(mode) ? mode : "readonly";
+    syncAccessModeUI(m);
+    state.bridge?.setMcpAccessMode?.(m);
+    const label =
+      m === "full"
+        ? "已切换为完全模式（含集合与删除）"
+        : m === "core"
+        ? "已切换为可写模式（可新增/修改条目）"
+        : "已切换为只读模式（仅查询）";
+    toast(label);
+  }
+
   window.onAgentZoteroPanelUpdate = function (payload) {
     if (!payload) return;
     const prevScrollKey = getScrollKey();
@@ -1217,10 +1256,8 @@
     if (payload.libraryScope && $("az-scope")) {
       $("az-scope").value = payload.libraryScope;
     }
-    if (payload.mcpAccessMode && $("az-access-mode")) {
-      const m = ["core", "full"].includes(payload.mcpAccessMode) ? payload.mcpAccessMode : "readonly";
-      $("az-access-mode").value = m;
-      $("az-access-mode").setAttribute("data-mode", m);
+    if (payload.mcpAccessMode) {
+      syncAccessModeUI(payload.mcpAccessMode);
     }
     let scopeUiChanged = false;
     if (payload.isVirtualScope !== undefined && Boolean(payload.isVirtualScope) !== state.isVirtualScope) {
@@ -1407,12 +1444,7 @@
     if ($("az-scope")) {
       $("az-scope").value = init.libraryScope || init.snapshot?.libraryScope || "item";
     }
-    if ($("az-access-mode")) {
-      const initMode = init.mcpAccessMode || init.snapshot?.mcpAccessMode || "readonly";
-      const m = ["core", "full"].includes(initMode) ? initMode : "readonly";
-      $("az-access-mode").value = m;
-      $("az-access-mode").setAttribute("data-mode", m);
-    }
+    syncAccessModeUI(init.mcpAccessMode || init.snapshot?.mcpAccessMode || "readonly");
     syncScopeSelectForVirtualScope();
     renderChips();
     renderCenterPresets();
@@ -1429,17 +1461,30 @@
       state.bridge?.setLibraryScope?.(ev.target.value);
     });
     $("az-access-mode")?.addEventListener("change", (ev) => {
-      const m = ["core", "full"].includes(ev.target.value) ? ev.target.value : "readonly";
-      ev.target.value = m;
-      ev.target.setAttribute("data-mode", m);
-      state.bridge?.setMcpAccessMode?.(m);
-      const label =
-        m === "full"
-          ? "已切换为完全模式（含集合与删除）"
-          : m === "core"
-          ? "已切换为可写模式（可新增/修改条目）"
-          : "已切换为只读模式（仅查询）";
-      toast(label);
+      applyAccessMode(ev.target.value);
+    });
+    $("az-access-mode-btn")?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const menu = $("az-access-mode-menu");
+      setAccessModeMenuOpen(menu ? menu.hidden : false);
+    });
+    $("az-access-mode-menu")?.addEventListener("click", (ev) => {
+      const opt = ev.target && ev.target.closest ? ev.target.closest(".az-mode-opt") : null;
+      if (!opt) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      setAccessModeMenuOpen(false);
+      applyAccessMode(opt.getAttribute("data-mode"));
+    });
+    document.addEventListener("click", (ev) => {
+      const menu = $("az-access-mode-menu");
+      if (!menu || menu.hidden) return;
+      const wrap = ev.target && ev.target.closest ? ev.target.closest(".az-mode-wrap") : null;
+      if (!wrap) setAccessModeMenuOpen(false);
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") setAccessModeMenuOpen(false);
     });
     $("az-model")?.addEventListener("change", (ev) => {
       const val = ev.target.value;
