@@ -2023,19 +2023,19 @@ await test("Reader search highlights matches with jump list & bottom nav, and Ag
   assert.ok(!/<rect[^>]*stroke="#cc2936"/i.test(readerHtml), "reader.html inline brand SVG must not keep outer red rect border");
 });
 
-await test("Library toolbar companion button mounts LEFT of search box with collection menu & virtual scope support", () => {
+await test("Library toolbar companion button mounts at trailing end of toolbar with collection menu & virtual scope support", () => {
   const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
   assert.ok(
     companionJs.includes('const LIB_BTN_ID = "az-library-companion-btn"') &&
       companionJs.includes('doc.getElementById("zotero-tb-search-spinner")') &&
       companionJs.includes('doc.getElementById("zotero-tb-search")') &&
-      companionJs.includes("toolbar.insertBefore(btn, anchor)") &&
+      companionJs.includes("toolbar.appendChild(btn)") &&
       companionJs.includes('doc.getElementById("zotero-collectionmenu")') &&
       companionJs.includes("function makeVirtualScopeContext(") &&
       companionJs.includes("function getSelectedCollectionOrLibraryContext(") &&
       companionJs.includes("attachLibraryToolbarButton(win);") &&
       companionJs.includes("attachCollectionContextMenu(win);"),
-    "companion.js must mount companion button left of #zotero-tb-search, add collection menu, and support virtual collection/library contexts",
+    "companion.js must mount companion button at trailing end of items toolbar, add collection menu, and support virtual collection/library contexts",
   );
   // Extract and unit-test attachLibraryToolbarButton insertion order (LEFT of search box)
   const start = companionJs.indexOf("  function attachLibraryToolbarButton(");
@@ -2092,7 +2092,7 @@ await test("Library toolbar companion button mounts LEFT of search box with coll
   attach({ document: fakeDoc });
   const btnIdx = children.findIndex((c) => c.id === "az-library-companion-btn");
   const searchIdx = children.findIndex((c) => c.id === "zotero-tb-search");
-  assert.ok(btnIdx >= 0 && btnIdx < searchIdx, `companion button must be inserted LEFT of #zotero-tb-search (got ${btnIdx} vs ${searchIdx})`);
+  assert.ok(btnIdx >= 0 && btnIdx > searchIdx, `companion button must be appended AFTER #zotero-tb-search (got ${btnIdx} vs ${searchIdx})`);
 });
 
 await test("Batch parse prompt (no auto-translate), open-reader-only scope, 4-char submenu, virtual-scope review button & no ItemPane icon", async () => {
@@ -2673,10 +2673,10 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
   const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
   assert.ok(
     runnerJs.includes("async function resolveNativeCodexBinary(") &&
-      runnerJs.includes("disclaim: true") &&
+      runnerJs.includes("disclaim: !isWindows()") &&
       runnerJs.includes("environmentAppend: false") &&
       !runnerJs.includes("proc.kill(15)"),
-    "cli-runner.js must launch native Codex binary cleanly and use ms timeout (not signal 15) in proc.kill()",
+    "cli-runner.js must launch native Codex binary cleanly (with !isWindows() disclaim guard) and use ms timeout (not signal 15) in proc.kill()",
   );
 });
 
@@ -2898,8 +2898,8 @@ await test("Collection selection auto-switches open companion & Zotero 11 multi-
   const s1Idx = w1.toolbar.children.indexOf(w1.search);
   const b2Idx = w2.toolbar.children.findIndex((c) => String(c.className).includes("az-lib-companion-btn"));
   const s2Idx = w2.toolbar.children.indexOf(w2.search);
-  assert.ok(b1Idx >= 0 && b1Idx < s1Idx, "window 1 libraryView must mount companion button left of search box");
-  assert.ok(b2Idx >= 0 && b2Idx < s2Idx, "window 2 libraryView must mount companion button left of search box");
+  assert.ok(b1Idx >= 0 && b1Idx > s1Idx, "window 1 libraryView must mount companion button at trailing end of toolbar");
+  assert.ok(b2Idx >= 0 && b2Idx > s2Idx, "window 2 libraryView must mount companion button at trailing end of toolbar");
 
   // 2. Opening companion in Window 1 (colA) and Window 2 (colB) keeps states strictly isolated
   const ctxA = { isVirtualScope: true, scopeKind: "collection", key: "col_COLAAAA1", collectionKey: "COLAAAA1", collectionID: 1, collectionName: "分类A", libraryID: 1, title: "分类：分类A" };
