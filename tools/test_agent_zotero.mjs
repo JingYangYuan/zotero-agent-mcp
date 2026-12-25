@@ -2598,16 +2598,18 @@ await test("Virtual-scope literature review strips [bXXXX] red citations & both 
   const zamPrefs = fs.readFileSync(path.join(rootDir, "plugin/prefs.xhtml"), "utf8");
   const azPrefs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
   assert.ok(
-    zamPrefs.includes("#zotero-agent-mcp-prefs hbox { gap: 8px; }") &&
-      zamPrefs.includes("button { margin: 2px 4px !important; }") &&
+    zamPrefs.includes("#zotero-agent-mcp-prefs hbox:not(.button-box) { gap: 8px; }") &&
+      zamPrefs.includes("button:not([image]) > .button-box > .button-icon { display: none !important; }") &&
+      zamPrefs.includes(".button-text { margin: 0 !important; text-align: center !important; }") &&
       zamPrefs.includes("min-height: 36px"),
-    "Zotero-Agent prefs pane must space hbox buttons and client rows",
+    "Zotero-Agent prefs pane must space hbox buttons, center button text, and space client rows",
   );
   assert.ok(
-    azPrefs.includes("#agent-zotero-prefs hbox { gap: 8px; }") &&
-      azPrefs.includes("button { margin: 2px 4px !important; }") &&
+    azPrefs.includes("#agent-zotero-prefs hbox:not(.button-box) { gap: 8px; }") &&
+      azPrefs.includes("button:not([image]) > .button-box > .button-icon { display: none !important; }") &&
+      azPrefs.includes(".button-text { margin: 0 !important; text-align: center !important; }") &&
       azPrefs.includes("min-height: 36px"),
-    "Agent-Zotero prefs pane must space hbox buttons and client rows",
+    "Agent-Zotero prefs pane must space hbox buttons, center button text, and space client rows",
   );
 });
 
