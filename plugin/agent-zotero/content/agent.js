@@ -954,6 +954,17 @@
     return { id, label: shortModelLabel(id) };
   }
 
+  function fitModelSelectWidth() {
+    const sel = $("az-model");
+    if (!sel) return;
+    const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    const text = (opt && opt.textContent ? opt.textContent : "默认模型").trim();
+    let visualLen = 0;
+    for (const ch of text) visualLen += ch.charCodeAt(0) > 127 ? 1.8 : 1;
+    const w = Math.round(Math.max(66, Math.min(132, visualLen * 6.8 + 24)));
+    sel.style.width = `${w}px`;
+  }
+
   function renderModelSelect() {
     const sel = $("az-model");
     if (!sel) return;
@@ -987,6 +998,7 @@
 
     sel.value = state.model || "";
     sel.title = state.model ? `当前模型：${state.model}` : "切换模型（默认）";
+    fitModelSelectWidth();
   }
 
   function modelHasEmbeddedThinking(backend, modelId) {
@@ -1501,6 +1513,7 @@
       }
       state.model = val;
       ev.target.title = val ? `当前模型：${val}` : "切换模型（默认）";
+      fitModelSelectWidth();
       renderThinkingSelect();
       state.bridge?.setModelForBackend?.(state.backend, val);
     });
