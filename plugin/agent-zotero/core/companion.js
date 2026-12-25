@@ -992,15 +992,33 @@
     return targets;
   }
 
-  async function scanUnparsedPdfTargets(win) {
+  async function scanUnparsedPdfTargets(win, targetCtx) {
     const pane =
       (win && win.ZoteroPane) ||
       (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
-    const col = pane && typeof pane.getSelectedCollection === "function" ? pane.getSelectedCollection() : null;
-    const libraryID =
-      (col && col.libraryID) ||
-      (pane && typeof pane.getSelectedLibraryID === "function" ? pane.getSelectedLibraryID() : 1) ||
-      1;
+    let col = null;
+    let libraryID = 1;
+    if (targetCtx && targetCtx.isVirtualScope) {
+      if (targetCtx.scopeKind === "collection" && targetCtx.collectionID) {
+        try {
+          col =
+            (global.Zotero.Collections &&
+              typeof global.Zotero.Collections.get === "function" &&
+              global.Zotero.Collections.get(targetCtx.collectionID)) ||
+            null;
+        } catch (e) {}
+        libraryID = (col && col.libraryID) || targetCtx.libraryID || 1;
+      } else {
+        col = null;
+        libraryID = targetCtx.libraryID || 1;
+      }
+    } else {
+      col = pane && typeof pane.getSelectedCollection === "function" ? pane.getSelectedCollection() : null;
+      libraryID =
+        (col && col.libraryID) ||
+        (pane && typeof pane.getSelectedLibraryID === "function" ? pane.getSelectedLibraryID() : 1) ||
+        1;
+    }
     let libraryName = "我的文库";
     try {
       const lib = global.Zotero.Libraries && global.Zotero.Libraries.get && global.Zotero.Libraries.get(libraryID);
@@ -1195,12 +1213,12 @@
     return getBatchParseSnapshot();
   }
 
-  async function maybePromptBatchParseOnLibraryOpen(win) {
+  async function maybePromptBatchParseOnLibraryOpen(win, targetCtx) {
     if (state.batchParseJob && state.batchParseJob.running) {
       pushBatchParseState();
       return;
     }
-    const summary = await scanUnparsedPdfTargets(win);
+    const summary = await scanUnparsedPdfTargets(win, targetCtx);
     if (summary && (summary.collectionPending > 0 || summary.libraryPending > 0)) {
       state.pendingBatchParsePrompt = summary;
       pushAgentPanelUpdate(state.activeAgentItem, null, {
@@ -3926,7 +3944,7 @@
       delete iframe.dataset.azPendingSrc;
       iframe.setAttribute("src", pendingUrl);
       if (fromLibraryPage) {
-        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow(), resolved).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
         });
       } else if (resolved && !resolved.isVirtualScope) {
@@ -3969,7 +3987,7 @@
       }
       pushAgentPanelUpdate(resolved, session.messages || [], extra);
       if (fromLibraryPage) {
-        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow(), resolved).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
         });
       } else if (attachment) {
@@ -5184,10 +5202,10 @@
           !panel.collapsed &&
           panel.getAttribute("collapsed") !== "true" &&
           !(panel.dataset && panel.dataset.azClosing === "1");
-        if (isOpen) {
+        const target = getSelectedCollectionOrLibraryContext(win);
+        if (isOpen && state.activeAgentItem && target && state.activeAgentItem.key === target.key) {
           closeAgentPanel(win);
         } else {
-          const target = getSelectedCollectionOrLibraryContext(win);
           openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
         }
       });
@@ -5207,6 +5225,51 @@
     }
   }
 
+  function resolveCollectionContextFromPopup(win) {
+    try {
+      const pane =
+        (win && win.ZoteroPane) ||
+        (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
+      const cv = pane && pane.collectionsView;
+      const targetIdx =
+        cv && cv.tree && typeof cv.tree._targetIndex === "number" && cv.tree._targetIndex >= 0
+          ? cv.tree._targetIndex
+          : null;
+      if (targetIdx !== null && typeof cv.getRow === "function") {
+        const row = cv.getRow(targetIdx);
+        if (row) {
+          const isCol =
+            typeof row.isCollection === "function" ? row.isCollection() : row.type === "collection";
+          if (isCol) {
+            const col =
+              row.ref ||
+              (row.id &&
+                global.Zotero.Collections &&
+                typeof global.Zotero.Collections.get === "function" &&
+                global.Zotero.Collections.get(row.id));
+            if (col) return makeVirtualScopeContext({ kind: "collection", collection: col });
+          }
+          const isLib =
+            typeof row.isLibrary === "function" ? row.isLibrary() : row.type === "library";
+          if (isLib) {
+            const libID = (row.ref && row.ref.libraryID) || row.libraryID || 1;
+            let libName =
+              (row.ref && row.ref.name) ||
+              (typeof row.getName === "function" && row.getName()) ||
+              "我的文库";
+            try {
+              const lib =
+                global.Zotero.Libraries && global.Zotero.Libraries.get && global.Zotero.Libraries.get(libID);
+              if (lib && lib.name) libName = lib.name;
+            } catch (e) {}
+            return makeVirtualScopeContext({ kind: "library", libraryID: libID, name: libName });
+          }
+        }
+      }
+    } catch (e) {}
+    return getSelectedCollectionOrLibraryContext(win);
+  }
+
   function attachCollectionContextMenu(win) {
     const doc = win && win.document;
     if (!doc) return;
@@ -5215,18 +5278,29 @@
     if (!menu || doc.getElementById(COL_MENU_ID)) return;
     const createXul = typeof doc.createXULElement === "function" ? (t) => doc.createXULElement(t) : null;
     if (!createXul) return;
+    let popupTargetCtx = null;
+    const onPopupShowing = () => {
+      popupTargetCtx = resolveCollectionContextFromPopup(win);
+    };
+    menu.addEventListener("popupshowing", onPopupShowing);
     const mi = createXul("menuitem");
     mi.id = COL_MENU_ID;
     mi.setAttribute("label", "在Agent中打开本分类");
     mi.setAttribute("class", "menuitem-iconic");
     mi.setAttribute("image", getURI("icons", "icon-16.svg"));
     mi.addEventListener("command", () => {
-      const ctx = getSelectedCollectionOrLibraryContext(win);
+      const ctx = popupTargetCtx || resolveCollectionContextFromPopup(win);
+      popupTargetCtx = null;
       if (ctx) openAgentPanel(ctx, win, { forceScope: true, fromLibraryPage: true });
     });
     menu.appendChild(mi);
     const prev = state.windowCleanup.get(win) || [];
-    prev.push(() => removeElementById(doc, COL_MENU_ID));
+    prev.push(() => {
+      try {
+        menu.removeEventListener("popupshowing", onPopupShowing);
+      } catch (e) {}
+      removeElementById(doc, COL_MENU_ID);
+    });
     state.windowCleanup.set(win, prev);
   }
 

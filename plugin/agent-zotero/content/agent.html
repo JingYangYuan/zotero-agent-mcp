@@ -41,13 +41,21 @@
     </div>
   </div>
 
-  <main id="az-stream" class="az-stream">
-    <div id="az-center-empty" class="az-center-empty">
-      <span id="az-center-icon" class="az-center-icon" style="width:48px;height:48px;" aria-hidden="true"></span>
-      <div id="az-center-presets" class="az-center-presets"></div>
-    </div>
-    <div id="az-msgs" class="az-msgs"></div>
-  </main>
+  <div class="az-stream-wrap">
+    <main id="az-stream" class="az-stream">
+      <div id="az-center-empty" class="az-center-empty">
+        <span id="az-center-icon" class="az-center-icon" style="width:48px;height:48px;" aria-hidden="true"></span>
+        <div id="az-center-presets" class="az-center-presets"></div>
+      </div>
+      <div id="az-msgs" class="az-msgs"></div>
+    </main>
+    <aside id="az-turn-nav" class="az-turn-nav" aria-label="多轮对话导航" hidden>
+      <div class="az-turn-popover-wrap">
+        <div id="az-turn-popover" class="az-turn-popover" role="list"></div>
+      </div>
+      <div id="az-turn-pill" class="az-turn-pill" tabindex="0" title="悬停跳转多轮对话"></div>
+    </aside>
+  </div>
 
   <footer class="az-foot">
     <div id="az-chips" class="az-chips" hidden></div>

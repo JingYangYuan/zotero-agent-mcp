@@ -2224,7 +2224,8 @@ await test("Companion chat preserves per-tab scroll position across tab switches
       agentJs.includes("function saveCurrentScrollPosition(") &&
       agentJs.includes("function applyScrollTop(") &&
       agentJs.includes("forceScrollBottomOnce") &&
-      agentJs.includes('streamEl.addEventListener("scroll", () => saveCurrentScrollPosition(), { passive: true })') &&
+      agentJs.includes("saveCurrentScrollPosition();") &&
+      agentJs.includes("updateActiveTurnFromScroll();") &&
       agentJs.includes("renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom })"),
     "agent.js must track and restore scroll position per item/session across switches and only auto-follow when appropriate",
   );
@@ -2258,6 +2259,47 @@ await test("Reader & companion follow Zotero/OS theme live in two modes (light /
       readerJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";') &&
       agentJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";'),
     "reader.js and agent.js must stay strictly light/black and never persist stale readerTheme",
+  );
+});
+
+await test("Agent sidebar adds right-edge multi-turn jump capsule with smooth hover-scale popover", () => {
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+
+  for (const id of ["az-turn-nav", "az-turn-pill", "az-turn-popover"]) {
+    assert.ok(agentHtml.includes(`id="${id}"`), `agent.html missing #${id}`);
+  }
+  assert.ok(agentHtml.includes('class="az-stream-wrap"'), "agent.html must wrap #az-stream in .az-stream-wrap");
+  assert.ok(
+    agentCss.includes("--turn-glass:") &&
+      agentCss.includes(".az-turn-nav") &&
+      agentCss.includes(".az-turn-pill") &&
+      agentCss.includes(".az-turn-popover") &&
+      agentCss.includes("scale(0.86)") &&
+      agentCss.includes("scale(1)"),
+    "agent.css must style the theme-aware hover-scale turn navigation popover",
+  );
+  assert.ok(
+    agentJs.includes("function renderTurnNav(") &&
+      agentJs.includes("function updateActiveTurnFromScroll(") &&
+      agentJs.includes("function jumpToTurn(") &&
+      agentJs.includes('behavior: "smooth"') &&
+      agentJs.includes("turns.length < 2"),
+    "agent.js must render turn nav when >=2 turns and smoothly jump to selected turns",
+  );
+});
+
+await test("Right-clicking a different collection switches Agent context & batch scan target", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(
+    companionJs.includes("function resolveCollectionContextFromPopup(") &&
+      companionJs.includes("cv.tree._targetIndex") &&
+      companionJs.includes('menu.addEventListener("popupshowing", onPopupShowing)') &&
+      companionJs.includes("async function scanUnparsedPdfTargets(win, targetCtx)") &&
+      companionJs.includes("targetCtx.collectionID") &&
+      companionJs.includes("state.activeAgentItem.key === target.key"),
+    "companion.js must resolve right-clicked collection row via _targetIndex, capture on popupshowing, pass targetCtx to batch scan, and switch on toolbar click for different collection",
   );
 });
 

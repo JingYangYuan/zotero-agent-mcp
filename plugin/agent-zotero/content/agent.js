@@ -38,6 +38,7 @@
     forceScrollBottomOnce: false,
     restoringScroll: false,
     scrollRestoreRaf: 0,
+    activeTurnIdx: 0,
   };
 
   const THINKING_LABELS = {
@@ -468,17 +469,23 @@
     box.textContent = "";
     if (!hasMsgs) {
       state.lastRenderedMsgCount = 0;
+      renderTurnNav([]);
       return;
     }
 
     let lastUserMsg = null;
+    let turnIdx = 0;
+    const turns = [];
     for (const m of state.messages) {
       if (m.role === "user") {
         lastUserMsg = m;
+        const myTurnIdx = turnIdx++;
         const el = document.createElement("div");
         el.className = "az-msg-user";
+        el.dataset.turnIdx = String(myTurnIdx);
+        let singleQuote = "";
         if (m.quote) {
-          const singleQuote = String(m.quote).replace(/\s+/g, " ").trim();
+          singleQuote = String(m.quote).replace(/\s+/g, " ").trim();
           const q = document.createElement("div");
           q.className = "az-msg-quote";
           const qText = document.createElement("span");
@@ -500,13 +507,19 @@
           el.appendChild(q);
         }
         const builtinLabel = detectBuiltinPromptLabel(m);
-        const t = document.createElement("div");
-        t.textContent =
+        const visibleText =
           builtinLabel && (m.isBuiltinPrompt || builtinLabel !== (m.text || "").trim())
             ? builtinLabel
             : m.text || "";
+        const t = document.createElement("div");
+        t.textContent = visibleText;
         el.appendChild(t);
         box.appendChild(el);
+        const navLabel =
+          builtinLabel && singleQuote
+            ? `${builtinLabel} · ${singleQuote}`
+            : String(visibleText || singleQuote || `第 ${myTurnIdx + 1} 轮`).replace(/\s+/g, " ").trim();
+        turns.push({ idx: myTurnIdx, label: navLabel });
       } else {
         const el = document.createElement("div");
         el.className = "az-msg-asst";
@@ -615,6 +628,7 @@
     }
 
     bindCiteRefs(box);
+    renderTurnNav(turns);
     state.lastRenderedMsgCount = state.messages.length;
     const lastMsg = state.messages[state.messages.length - 1];
     const isStreaming = Boolean(state.streaming || (lastMsg && lastMsg.streaming));
@@ -642,6 +656,129 @@
     } else {
       applyScrollTop(stream, prevTop, { toBottom: false });
     }
+    updateActiveTurnFromScroll();
+  }
+
+  function syncTurnNavActive(idx) {
+    state.activeTurnIdx = idx;
+    const pill = $("az-turn-pill");
+    if (pill) {
+      const ticks = pill.querySelectorAll(".az-turn-tick");
+      let bestTick = null;
+      let bestDiff = Infinity;
+      ticks.forEach((tk) => {
+        const tIdx = parseInt(tk.dataset.turnIdx || "-1", 10);
+        const diff = Math.abs(tIdx - idx);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestTick = tk;
+        }
+      });
+      ticks.forEach((tk) => tk.classList.toggle("active", tk === bestTick));
+    }
+    const pop = $("az-turn-popover");
+    if (pop) {
+      pop.querySelectorAll(".az-turn-item").forEach((btn) => {
+        const tIdx = parseInt(btn.dataset.turnIdx || "-1", 10);
+        btn.classList.toggle("active", tIdx === idx);
+      });
+    }
+  }
+
+  function updateActiveTurnFromScroll() {
+    const stream = $("az-stream");
+    const nav = $("az-turn-nav");
+    if (!stream || !nav || nav.hidden) return;
+    const nodes = stream.querySelectorAll(".az-msg-user[data-turn-idx]");
+    if (!nodes.length) return;
+    if (isNearBottom(stream, 24)) {
+      const lastIdx = parseInt(nodes[nodes.length - 1].dataset.turnIdx || "0", 10);
+      syncTurnNavActive(lastIdx);
+      return;
+    }
+    const threshold = stream.scrollTop + 48;
+    let activeIdx = parseInt(nodes[0].dataset.turnIdx || "0", 10);
+    for (const node of nodes) {
+      if (node.offsetTop <= threshold) {
+        activeIdx = parseInt(node.dataset.turnIdx || "0", 10);
+      } else {
+        break;
+      }
+    }
+    syncTurnNavActive(activeIdx);
+  }
+
+  function jumpToTurn(turnIdx) {
+    const stream = $("az-stream");
+    if (!stream) return;
+    cancelPendingScrollRestore();
+    const targetEl = stream.querySelector(`.az-msg-user[data-turn-idx="${turnIdx}"]`);
+    if (!targetEl) return;
+    const targetTop = Math.max(0, targetEl.offsetTop - 12);
+    if (typeof stream.scrollTo === "function") {
+      stream.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      stream.scrollTop = targetTop;
+    }
+    syncTurnNavActive(turnIdx);
+    targetEl.classList.remove("az-turn-flash");
+    void targetEl.offsetWidth;
+    targetEl.classList.add("az-turn-flash");
+    setTimeout(() => {
+      try {
+        targetEl.classList.remove("az-turn-flash");
+      } catch (e) {}
+    }, 900);
+  }
+
+  function renderTurnNav(turns) {
+    const nav = $("az-turn-nav");
+    const pill = $("az-turn-pill");
+    const pop = $("az-turn-popover");
+    if (!nav || !pill || !pop) return;
+    if (!Array.isArray(turns) || turns.length < 2) {
+      nav.hidden = true;
+      pill.textContent = "";
+      pop.textContent = "";
+      return;
+    }
+    nav.hidden = false;
+    pill.textContent = "";
+    pop.textContent = "";
+
+    const maxTicks = 16;
+    const tickIndices = [];
+    if (turns.length <= maxTicks) {
+      for (const t of turns) tickIndices.push(t.idx);
+    } else {
+      for (let i = 0; i < maxTicks; i++) {
+        const pos = Math.round((i * (turns.length - 1)) / (maxTicks - 1));
+        tickIndices.push(turns[pos].idx);
+      }
+    }
+    for (const idx of tickIndices) {
+      const tk = document.createElement("span");
+      tk.className = "az-turn-tick";
+      tk.dataset.turnIdx = String(idx);
+      pill.appendChild(tk);
+    }
+
+    for (const t of turns) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "az-turn-item";
+      btn.setAttribute("role", "listitem");
+      btn.dataset.turnIdx = String(t.idx);
+      btn.textContent = t.label;
+      btn.title = t.label;
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        jumpToTurn(t.idx);
+      });
+      pop.appendChild(btn);
+    }
+    updateActiveTurnFromScroll();
   }
 
   function updateStreamingUI(flag, status) {
@@ -1385,10 +1522,26 @@
 
     const streamEl = $("az-stream");
     if (streamEl) {
-      streamEl.addEventListener("scroll", () => saveCurrentScrollPosition(), { passive: true });
+      streamEl.addEventListener(
+        "scroll",
+        () => {
+          saveCurrentScrollPosition();
+          updateActiveTurnFromScroll();
+        },
+        { passive: true },
+      );
       for (const evt of ["wheel", "pointerdown", "touchstart"]) {
         streamEl.addEventListener(evt, () => cancelPendingScrollRestore(), { passive: true });
       }
+    }
+    const turnNav = $("az-turn-nav");
+    if (turnNav) {
+      turnNav.addEventListener("mouseenter", () => {
+        const activeBtn = $("az-turn-popover")?.querySelector(".az-turn-item.active");
+        if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+          activeBtn.scrollIntoView({ block: "nearest" });
+        }
+      });
     }
 
     if (init.snapshot) window.onAgentZoteroPanelUpdate(init.snapshot);
