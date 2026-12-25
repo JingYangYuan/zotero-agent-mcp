@@ -503,11 +503,19 @@
       quickPrompts: [],
     };
     let raw = P("quickPromptsJson");
+    let defById = new Map((defList || []).map((q) => [q.id, q]));
     let list = [];
     if (raw) {
       try {
         let parsed = JSON.parse(String(raw));
-        if (Array.isArray(parsed)) list = parsed.filter((x) => x && x.id && x.label);
+        if (Array.isArray(parsed)) {
+          list = parsed
+            .filter((x) => x && x.id && x.label)
+            .map((x) => {
+              let def = defById.get(x.id);
+              return def ? Object.assign({}, x, { label: def.label }) : x;
+            });
+        }
       } catch (e) {}
     }
     if (!list.length) {

@@ -2312,6 +2312,11 @@ await test("Quick-action and empty-state Chinese buttons use concise 2-char labe
   const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
   assert.ok(agentJs.includes('sumBtn.textContent = "导读";'), "empty state summary button must be 导读");
   assert.ok(companionJs.includes('const label = "综述";'), "virtual scope review button must be 综述");
+  assert.ok(
+    companionJs.includes("const defById = new Map((defList || []).map((q) => [q.id, q]));") &&
+      companionJs.includes("return def ? Object.assign({}, x, { label: def.label }) : x;"),
+    "getEffectiveQuickPrompts must always apply canonical built-in labels",
+  );
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

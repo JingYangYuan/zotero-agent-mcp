@@ -186,12 +186,18 @@
 
   function getEffectiveQuickPrompts() {
     const defList = getLangDefaultPrompts().quickPrompts || Constants.QUICK_PROMPTS;
+    const defById = new Map((defList || []).map((q) => [q.id, q]));
     const raw = Prefs.get("quickPromptsJson");
     if (raw) {
       try {
         const parsed = JSON.parse(String(raw));
         if (Array.isArray(parsed)) {
-          const valid = parsed.filter((x) => x && x.id && x.label && String(x.prompt || "").trim());
+          const valid = parsed
+            .filter((x) => x && x.id && x.label && String(x.prompt || "").trim())
+            .map((x) => {
+              const def = defById.get(x.id);
+              return def ? Object.assign({}, x, { label: def.label }) : x;
+            });
           if (valid.length) return valid;
         }
       } catch (e) {}
