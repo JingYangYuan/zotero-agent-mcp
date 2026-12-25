@@ -768,8 +768,9 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   background: var(--elev);
   border: 1px solid var(--hairline);
   border-radius: 12px;
-  padding: 8px 10px 7px;
+  padding: 8px 10px 6px;
   box-shadow: var(--shadow);
+  transition: border-color 140ms ease;
 }
 .az-pending-quote {
   display: flex;
@@ -814,7 +815,7 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   flex-shrink: 0;
 }
 .az-pq-clear:hover { color: var(--ink); }
-.az-composer:focus-within { border-color: var(--accent); }
+.az-composer:focus-within { border-color: rgba(127, 127, 127, 0.36); }
 
 .az-composer textarea {
   width: 100%;
@@ -842,66 +843,72 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px 6px;
+  gap: 4px;
   margin-top: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .az-cb-left, .az-cb-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
+  flex-wrap: nowrap;
 }
 .az-cb-left {
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+  flex: 0 1 auto;
   white-space: nowrap;
 }
 .az-cb-right {
   flex: 1 1 auto;
   margin-left: auto;
   justify-content: flex-end;
-  flex-wrap: nowrap;
 }
 
 .az-select {
-  border: 1px solid var(--hairline);
-  background: var(--hover);
+  border: none;
+  background: transparent;
   color: var(--ink-soft);
   border-radius: 6px;
-  height: 25px;
-  padding: 0 5px;
+  height: 24px;
+  padding: 0 3px;
   font-family: var(--font-ui);
-  font-size: var(--ui-meta-size);
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
   outline: none;
-  max-width: 96px;
+  max-width: 72px;
   white-space: nowrap;
-  flex-shrink: 0;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 140ms ease, color 140ms ease;
 }
 .az-select:hover {
-  background: var(--hairline);
+  background: var(--hover);
   color: var(--ink);
 }
 .az-select option {
   background: var(--elev);
   color: var(--ink);
 }
+#az-scope {
+  max-width: 56px;
+  flex-shrink: 0;
+}
 .az-select-model {
-  flex: 0 1 136px;
-  min-width: 74px;
-  max-width: 152px;
+  flex: 0 1 112px;
+  min-width: 56px;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: var(--ui-size);
+  font-size: 11px;
 }
 .az-select-think {
   flex: 0 0 auto;
-  max-width: 64px;
-  font-size: var(--ui-size);
+  max-width: 48px;
+  font-size: 11px;
 }
 .az-sr-only {
   position: absolute;
@@ -924,9 +931,14 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
 .az-mode-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  height: 22px;
   padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--hover);
   font-weight: 500;
+  font-size: 11px;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1145,6 +1157,7 @@ html[data-theme="black"] .az-select-mode[data-mode="full"] {
 .az-send-btn, .az-stop-btn {
   width: 24px;
   height: 24px;
+  margin-left: 3px;
   border: none;
   border-radius: 50%;
   display: inline-flex;
