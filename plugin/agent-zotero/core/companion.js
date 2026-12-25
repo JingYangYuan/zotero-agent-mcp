@@ -80,10 +80,10 @@
     return mapped || "简体中文";
   }
 
-  function getCitationContract(langOverride) {
+  function getCitationContract(langOverride, opts = {}) {
     const lang = getEffectivePromptLang(langOverride);
     if (typeof Constants.buildCitationContractForLang === "function") {
-      return Constants.buildCitationContractForLang(lang);
+      return Constants.buildCitationContractForLang(lang, opts);
     }
     return "";
   }
@@ -2715,7 +2715,11 @@
       if (!isVirtual && parsedDoc && attachment && Prefs.get("autoTranslateOnOpen") !== false) {
         ensureTranslateJob(parent, parsedDoc, { force: false, background: true }).catch(() => {});
       }
-      const citeIndex = !isVirtual && parsedDoc ? cacheDocAndIndex(itemKey, parsedDoc) : initialCiteIndex;
+      const citeIndex = isVirtual
+        ? { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0 }
+        : parsedDoc
+        ? cacheDocAndIndex(itemKey, parsedDoc)
+        : initialCiteIndex;
 
       const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
       const promptLabels = getPromptLabels(promptLang);
@@ -2776,7 +2780,13 @@
           focusAnchorBlock = `${promptLabels.selectedAnchorHeader}${loc}${closeBracket}\n${promptLabels.selectedAnchorRule}\n> ${String(quote).trim().replace(/\n+/g, "\n> ")}\n\n`;
         }
         const ctxPrefix = context ? `${context}\n\n` : "";
-        fullPrompt = `${ctxPrefix}${historyText}${getCitationContract(promptLang)}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
+        if (isVirtual) {
+          systemPrompt +=
+            promptLang && /zh|中文|汉语|汉文/i.test(promptLang)
+              ? "\n\n【跨文献模式硬约束】当前是分类/文库范围对话，严禁输出任何单篇段落编号 [bXXXX] 或页码，只允许在句末引用 [item:8位KEY]。"
+              : "\n\n[Collection/Library Mode] NEVER output single-paper paragraph tags [bXXXX] or page numbers. Only use [item:8-char-KEY] citations.";
+        }
+        fullPrompt = `${ctxPrefix}${historyText}${getCitationContract(promptLang, { virtualScope: isVirtual })}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
       }
 
       let lastPushTs = 0;
@@ -2923,14 +2933,14 @@
         const target = isCollection ? `分類「${scopeName}」內全部文獻` : `當前文庫「${scopeName}」內文獻`;
         return {
           label,
-          prompt: `請基於${target}，撰寫一篇結構清晰的學術文獻綜述。要求：1）凝練核心研究問題與演進脈絡；2）梳理主要理論視角、爭論焦點與分析層次；3）比較研究方法、材料數據與關鍵發現；4）總結共識、分歧與研究缺口，並提出未來研究方向；5）凡涉及具體文獻的論斷，在句末附上可點擊的 [item:ITEMKEY] 引用（切勿將引用作為句子成分或代詞）。`,
+          prompt: `請基於${target}，撰寫一篇結構清晰的學術文獻綜述。要求：1）凝練核心研究問題與演進脈絡；2）梳理主要理論視角、爭論焦點與分析層次；3）比較研究方法、材料數據與關鍵發現；4）總結共識、分歧與研究缺口，並提出未來研究方向；5）凡涉及具體文獻的論斷，僅在句末附上可點擊的 [item:ITEMKEY] 引用（嚴禁輸出任何 [bXXXX] 段落編號或頁碼，切勿將引用作為句子成分或代詞）。`,
         };
       }
       const label = "综述";
       const target = isCollection ? `分类「${scopeName}」内全部文献` : `当前文库「${scopeName}」内文献`;
       return {
         label,
-        prompt: `请基于${target}，撰写一篇结构清晰的学术文献综述。要求：1）凝练核心研究问题与演进脉络；2）梳理主要理论视角、争论焦点与分析层次；3）比较研究方法、材料数据与关键发现；4）总结共识、分歧与研究缺口，并提出未来研究方向；5）凡涉及具体文献的论断，在句末附上可点击的 [item:ITEMKEY] 引用（切勿将引用作为句子成分或代词）。`,
+        prompt: `请基于${target}，撰写一篇结构清晰的学术文献综述。要求：1）凝练核心研究问题与演进脉络；2）梳理主要理论视角、争论焦点与分析层次；3）比较研究方法、材料数据与关键发现；4）总结共识、分歧与研究缺口，并提出未来研究方向；5）凡涉及具体文献的论断，仅在句末附上可点击的 [item:ITEMKEY] 引用（严禁输出任何 [bXXXX] 段落编号或页码，切勿将引用作为句子成分或代词）。`,
       };
     }
     if (langKey === "ja") {
@@ -2938,14 +2948,14 @@
       const target = isCollection ? `コレクション「${scopeName}」内の文献` : `現在のライブラリ「${scopeName}」内の文献`;
       return {
         label,
-        prompt: `${target}に基づき、構造化された学術的文献レビューを作成してください。1）中心的な研究課題と展開の流れ、2）主要な理論的視点・論争・分析水準、3）研究手法・データ・主要知見の比較、4）合意点・相違点・研究ギャップおよび今後の課題、5）各文献への言及には文末にクリック可能な [item:ITEMKEY] 引用を付けてください。`,
+        prompt: `${target}に基づき、構造化された学術的文献レビューを作成してください。1）中心的な研究課題と展開の流れ、2）主要な理論的視点・論争・分析水準、3）研究手法・データ・主要知見の比較、4）合意点・相違点・研究ギャップおよび今後の課題、5）各文献への言及には文末にクリック可能な [item:ITEMKEY] 引用のみを付けてください（[bXXXX] 段落IDやページ番号は出力しないこと）。`,
       };
     }
     const label = "Literature Review";
     const target = isCollection ? `the collection "${scopeName}"` : `the library "${scopeName}"`;
     return {
       label,
-      prompt: `Write a structured academic literature review synthesizing the works in ${target}. Cover: (1) core research questions and intellectual trajectory; (2) major theoretical perspectives, debates, and levels of analysis; (3) comparison of research designs, data, and key findings; (4) consensus, tensions, gaps, and future directions. Attach clickable [item:ITEMKEY] citations at the end of claims referencing specific papers (never use citations as grammatical subjects, objects, or pronouns).`,
+      prompt: `Write a structured academic literature review synthesizing the works in ${target}. Cover: (1) core research questions and intellectual trajectory; (2) major theoretical perspectives, debates, and levels of analysis; (3) comparison of research designs, data, and key findings; (4) consensus, tensions, gaps, and future directions. Attach ONLY clickable [item:ITEMKEY] citations at the end of claims referencing specific papers (never output [bXXXX] paragraph IDs or page numbers, and never use citations as grammatical subjects, objects, or pronouns).`,
     };
   }
 
@@ -4314,10 +4324,10 @@
       const { attachment } = isVirtual ? { attachment: null } : resolveRegularAndAttachment(item || resolved);
       const { data: sessionData, session } = await getActiveSessionObj(resolved.key);
       const running = state.activeRuns.has(`sb:${resolved.key}:${session.id}`);
-      const baseCiteIndex = isVirtual ? null : await getCiteIndex(resolved.key);
-      const citeIndex = isVirtual
-        ? null
-        : await attachCitedItemTitles(baseCiteIndex, session.messages || [], resolved.libraryID);
+      const baseCiteIndex = isVirtual
+        ? { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0 }
+        : await getCiteIndex(resolved.key);
+      const citeIndex = await attachCitedItemTitles(baseCiteIndex, session.messages || [], resolved.libraryID);
       const extra = {
         citeIndex,
         sessions: buildSessionSummaries(resolved.key, sessionData),
@@ -6064,7 +6074,11 @@
         msgs = sObj.session.messages || [];
         running = state.activeRuns.has(`sb:${item.key}:${sObj.session.id}`);
       }
-      const baseCiteIndex = item ? await getCiteIndex(item.key) : null;
+      const baseCiteIndex = isVirtualScope
+        ? { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0 }
+        : item
+        ? await getCiteIndex(item.key)
+        : null;
       const citeIndex = item ? await attachCitedItemTitles(baseCiteIndex, msgs, item.libraryID) : baseCiteIndex;
       const detected = await getDetectedCLIsCached(prefs);
       let pendingQuote = null;

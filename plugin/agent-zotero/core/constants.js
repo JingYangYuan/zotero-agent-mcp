@@ -646,9 +646,45 @@
     };
   }
 
-  function buildCitationContractForLang(targetLang) {
+  function buildCitationContractForLang(targetLang, { virtualScope = false } = {}) {
     const lang = String(targetLang || "简体中文").trim() || "简体中文";
     const langKey = normalizeTargetLangKey(lang);
+    if (virtualScope) {
+      if (langKey === "zh") {
+        if (isTargetTraditionalChinese(lang)) {
+          return [
+            "【文獻綜述引用格式與語句完整性要求】",
+            "1. 當前為分類/文庫跨文獻綜述模式：嚴禁輸出任何單篇段落編號（絕對不要寫 [bXXXX]）或頁碼（不要寫 [p.X] 或 p.X），即使工具返回的同步筆記裡含有 [bXXXX] 也必須忽略。",
+            "2. 凡引用某篇具體文獻，僅在句末或分句末尾附上 [item:8位KEY]（取自 zotero-agent 返回的條目 key，如 [item:ABCD1234]）；介面會渲染為藍色可點擊上標，點擊直接打開對應文獻 PDF。嚴禁編造不存在的 key。",
+            "3. 嚴禁把 [item:KEY] 當作句子主語、賓語、定語或代詞使用——刪去上標後句子必須依然完整通順。",
+          ].join("\n");
+        }
+        return [
+          "【文献综述引用格式与语句完整性要求】",
+          "1. 当前为分类/文库跨文献综述模式：严禁输出任何单篇段落编号（绝对不要写 [bXXXX]）或页码（不要写 [p.X] 或 p.X），即使工具返回的同步笔记里含有 [bXXXX] 也必须忽略。",
+          "2. 凡引用某篇具体文献，仅在句末或分句末尾附上 [item:8位KEY]（取自 zotero-agent 返回的条目 key，如 [item:ABCD1234]）；界面会渲染为蓝色可点击上标，点击直接打开对应文献 PDF。严禁编造不存在的 key。",
+          "3. 严禁把 [item:KEY] 当作句子主语、宾语、定语或代词使用——删去上标后句子必须依然完整通顺。",
+        ].join("\n");
+      }
+      if (langKey === "ja") {
+        return [
+          "【文献レビュー引用書式の要件】",
+          "1. 現在はコレクション/ライブラリ横断レビューモードです。単一論文の段落ID（[bXXXX]）やページ番号（[p.X]）は絶対に出力しないでください（同期ノートに含まれていても無視してください）。",
+          "2. 各文献を参照する際は、文末に [item:8桁KEY]（例：[item:ABCD1234]）のみを付記してください。",
+          "3. [item:KEY] を主語・目的語・代名詞として使わないでください。",
+        ].join("\n");
+      }
+      const vLines = [
+        "[Literature Review Citation Format Requirements]",
+        "1. You are in collection/library-wide literature review mode. NEVER output single-paper paragraph IDs ([bXXXX]) or page numbers ([p.X] / p.X), even if synced notes returned by zotero-agent contain [bXXXX] tags.",
+        "2. Only attach clickable cross-paper citations [item:8-char-KEY] (e.g. [item:ABCD1234]) at the end of claims referencing specific papers. Never fabricate keys.",
+        "3. NEVER use [item:KEY] as a grammatical subject, object, modifier, or pronoun—every sentence must remain complete and natural with all superscripts removed.",
+      ];
+      if (langKey !== "en") {
+        vLines.push(`4. Respond strictly in ${lang}.`);
+      }
+      return vLines.join("\n");
+    }
     if (langKey === "zh") {
       if (isTargetTraditionalChinese(lang)) {
         return [

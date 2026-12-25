@@ -274,13 +274,22 @@
 
   function getCiteIndexWithTitles() {
     const keys = Object.keys(state.itemTitleCache || {});
-    if (!keys.length) return state.citeIndex;
+    if (!keys.length) {
+      return state.isVirtualScope
+        ? Object.assign({}, state.citeIndex || {}, { isVirtualScope: true, blocks: {} })
+        : state.citeIndex;
+    }
     const base = state.citeIndex || { blocks: {}, pageToBlock: {}, order: [], totalPages: 0 };
     const items = Object.assign({}, base.items || {});
     for (const k of keys) {
       if (state.itemTitleCache[k]) items[k] = { title: state.itemTitleCache[k] };
     }
-    return Object.assign({}, base, { items });
+    const merged = Object.assign({}, base, { items });
+    if (state.isVirtualScope) {
+      merged.isVirtualScope = true;
+      merged.blocks = {};
+    }
+    return merged;
   }
 
   const _titleFetchInFlight = new Set();
@@ -290,6 +299,7 @@
       return state.md.renderMarkdown(text || "", {
         citeIndex: getCiteIndexWithTitles(),
         citeMode: "sup",
+        allowBlockCites: !state.isVirtualScope,
       });
     }
     return String(text || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));

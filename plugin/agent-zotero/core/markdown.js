@@ -546,9 +546,14 @@
   }
 
   function createCitationState(options = {}) {
+    const ci = options.citeIndex || null;
     return {
-      citeIndex: options.citeIndex || null,
+      citeIndex: ci,
       citeMode: options.citeMode === "none" ? "none" : options.citeMode === "page" ? "page" : "sup",
+      allowBlockCites:
+        options.allowBlockCites !== undefined
+          ? Boolean(options.allowBlockCites)
+          : !(ci && ci.isVirtualScope),
       map: new Map(),
       list: [],
     };
@@ -569,7 +574,7 @@
     return padded;
   }
 
-  function resolveSingleCiteToken(rawTok, citeIndex) {
+  function resolveSingleCiteToken(rawTok, citeIndex, allowBlockCites = true) {
     const t = String(rawTok || "").trim();
     if (!t) return null;
     // Cross-paper Zotero item citation: item:ABCD1234 / key:ABCD1234 / zotero:ABCD1234
@@ -584,6 +589,9 @@
         page: 0,
         preview: itemInfo && itemInfo.title ? String(itemInfo.title) : "",
       };
+    }
+    if (!allowBlockCites || (citeIndex && citeIndex.isVirtualScope)) {
+      return null;
     }
     // Block anchor: b0003 / #b0003
     if (/^#?b\d{1,5}$/i.test(t)) {
@@ -642,7 +650,7 @@
 
   // Parse a citation expression inner text (e.g. "b0003, b0005", "b0003–b0005", "p.1, 2", "pp. 3-5")
   // Returns { matched: boolean, segments: Array<{ entry, sepBefore }> }
-  function parseCiteExpression(rawInner, citeIndex) {
+  function parseCiteExpression(rawInner, citeIndex, allowBlockCites = true) {
     let s = String(rawInner || "").trim();
     if (!s) return { matched: false, items: [] };
     // Unwrap nested single brackets inside parenthesized expressions
@@ -665,7 +673,7 @@
     while ((m = tokRe.exec(s)) !== null) {
       const sep = s.slice(lastEnd, m.index);
       const isRange = /[–—\-~]/.test(sep) && items.length > 0;
-      const target = resolveSingleCiteToken(m[1], citeIndex);
+      const target = resolveSingleCiteToken(m[1], citeIndex, allowBlockCites);
       if (target) {
         items.push({ target, isRange });
       }
@@ -719,6 +727,7 @@
     }
 
     const citeIndex = state.citeIndex;
+    const allowBlockCites = state.allowBlockCites !== false;
     // 1. Parenthesized citation-only lists like （[b0003], [b0005]） / （[item:ABCD1234]） / ([p.1]–[p.3])
     s = s.replace(/([（(])([^（）()\n]{1,120}?)([）)])/g, (full, openP, inner, closeP) => {
       if (!((openP === "（" && closeP === "）") || (openP === "(" && closeP === ")"))) {
@@ -727,25 +736,25 @@
       if (!/(?:(?:item|key|zotero)\s*[:：]\s*[A-Za-z0-9]{8}|#?b\d{3,5}|pp?\.?\s*\d{1,4})/i.test(inner)) {
         return full;
       }
-      const parsed = parseCiteExpression(inner, citeIndex);
+      const parsed = parseCiteExpression(inner, citeIndex, allowBlockCites);
       if (!parsed.matched) return full;
       return renderCiteSup(parsed.items, state, asText);
     });
 
     // 2. Double-bracket / lenticular / single-bracket citation lists & ranges
     s = s.replace(/\[\[\s*([^[\]\n]{1,96}?)\s*\]\]/g, (full, inner) => {
-      const parsed = parseCiteExpression(inner, citeIndex);
+      const parsed = parseCiteExpression(inner, citeIndex, allowBlockCites);
       return parsed.matched ? renderCiteSup(parsed.items, state, asText) : full;
     });
     s = s.replace(/【\s*([^【】\n]{1,96}?)\s*】/g, (full, inner) => {
-      const parsed = parseCiteExpression(inner, citeIndex);
+      const parsed = parseCiteExpression(inner, citeIndex, allowBlockCites);
       return parsed.matched ? renderCiteSup(parsed.items, state, asText) : full;
     });
     s = s.replace(/\[([^[\]\n]{1,96}?)\]/g, (full, inner) => {
       if (!/(?:^|[\s,，、;；–—\-~])(?:(?:item|key|zotero)\s*[:：]\s*[A-Za-z0-9]{8}|#?b\d{3,5}|pp?\.?\s*\d{1,4})/i.test(inner)) {
         return full;
       }
-      const parsed = parseCiteExpression(inner, citeIndex);
+      const parsed = parseCiteExpression(inner, citeIndex, allowBlockCites);
       return parsed.matched ? renderCiteSup(parsed.items, state, asText) : full;
     });
 

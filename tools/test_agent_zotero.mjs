@@ -711,7 +711,18 @@ await test("bootstrap.js startup() registers prefs, sidebar, reader hooks, and i
   assert.equal(ocState.text, "完成");
 
   const zcodeSpec = Runner.buildCommandSpec({ backend: "zcode", commandPath: "/mock/zcode", prompt: "hi" });
-  assert.ok(zcodeSpec.args.includes("-p") && zcodeSpec.args.includes("--mode") && zcodeSpec.args.includes("plan") && !zcodeSpec.args.includes("--json"));
+  assert.ok(
+    zcodeSpec.args.includes("-p") &&
+      zcodeSpec.args.includes("--mode") &&
+      zcodeSpec.args[zcodeSpec.args.indexOf("--mode") + 1] === "yolo" &&
+      zcodeSpec.args.includes("--disallowed-tools") &&
+      zcodeSpec.args[zcodeSpec.args.indexOf("--disallowed-tools") + 1].includes("ExitPlanMode") &&
+      zcodeSpec.args[zcodeSpec.args.indexOf("--disallowed-tools") + 1].includes("Bash") &&
+      zcodeSpec.args.includes("--output-format") &&
+      zcodeSpec.args[zcodeSpec.args.indexOf("--output-format") + 1] === "stream-json" &&
+      !zcodeSpec.args.includes("--json"),
+    "zcode spec must use --mode yolo --disallowed-tools with stream-json and omit --json",
+  );
   assert.ok(calls.prefsSet > 0, "default prefs should be written");
   assert.equal(calls.prefsPane?.id, "agent-zotero-prefs");
   assert.ok(calls.prefsPane?.src.startsWith("file:///mock/agent-zotero/prefs/preferences.xhtml"));
@@ -2510,7 +2521,13 @@ await test("Full local-agent audit: DSH ACP/headless/YAML, Codex app-server, Gro
   // Grok spec + stream parser (timestamp_ms chunks must not duplicate final assistant event)
   const grokSpec = Runner.buildCommandSpec({ backend: "grok", commandPath: "/mock/grok", model: "magpie/test", thinking: "high", prompt: "hi" });
   assert.equal(grokSpec.mode, "grok-stream-json");
-  assert.ok(grokSpec.args.includes("--include-partial-messages") && grokSpec.args.includes("stream-json"));
+  assert.ok(
+    grokSpec.args.includes("--include-partial-messages") &&
+      grokSpec.args.includes("stream-json") &&
+      grokSpec.args.includes("--no-plan") &&
+      grokSpec.args.includes("--disallowed-tools"),
+    "grok spec must disable plan mode and disallow mutating/plan-exit tools",
+  );
   const gState = { text: "", sawDelta: false, error: "", status: "", completed: false };
   assert.equal(Runner.parseStreamLine("grok-stream-json", JSON.stringify({ type: "thinking", subtype: "delta", text: "think" }), gState), "");
   assert.equal(gState.status, "thinking");
@@ -2565,6 +2582,32 @@ await test("Full local-agent audit: DSH ACP/headless/YAML, Codex app-server, Gro
       runnerJs.includes("hermes-acp") &&
       runnerJs.includes("async function readGrokSettingsModels("),
     "cli-runner.js must wire DSH ACP+--patch, Codex app-server, Grok models, and Hermes ACP",
+  );
+});
+
+await test("Virtual-scope literature review strips [bXXXX] red citations & both prefs panes space buttons", () => {
+  const virtualIndex = { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0, items: { ABCD1234: { title: "Paper A" } } };
+  const res = MD.renderMarkdownWithCitations("理论基础[b0001][b0002]（[b0003]），后续研究[item:ABCD1234]。", { citeIndex: virtualIndex });
+  assert.ok(!res.html.includes("data-block-id="), "virtual scope must never emit red paragraph data-block-id links");
+  assert.ok(!res.html.includes("[b0001]") && !res.html.includes("[b0003]") && !res.html.includes("（）"), "virtual scope must strip [bXXXX] without empty parens");
+  assert.ok(res.html.includes('data-item-key="ABCD1234"') && res.html.includes("az-cite-item") && res.html.includes(">[1]</a>"), "virtual scope must preserve blue [item:KEY] links");
+
+  const vContract = sandbox.CLICompanionConstants.buildCitationContractForLang("简体中文", { virtualScope: true });
+  assert.ok(vContract.includes("严禁输出任何单篇段落编号") && vContract.includes("[item:8位KEY]"), "virtual citation contract must forbid [bXXXX] and require [item:KEY]");
+
+  const zamPrefs = fs.readFileSync(path.join(rootDir, "plugin/prefs.xhtml"), "utf8");
+  const azPrefs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  assert.ok(
+    zamPrefs.includes("#zotero-agent-mcp-prefs hbox { gap: 8px; }") &&
+      zamPrefs.includes("button { margin: 2px 4px !important; }") &&
+      zamPrefs.includes("min-height: 36px"),
+    "Zotero-Agent prefs pane must space hbox buttons and client rows",
+  );
+  assert.ok(
+    azPrefs.includes("#agent-zotero-prefs hbox { gap: 8px; }") &&
+      azPrefs.includes("button { margin: 2px 4px !important; }") &&
+      azPrefs.includes("min-height: 36px"),
+    "Agent-Zotero prefs pane must space hbox buttons and client rows",
   );
 });
 

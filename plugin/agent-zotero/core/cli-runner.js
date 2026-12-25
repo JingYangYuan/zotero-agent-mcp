@@ -231,6 +231,36 @@
     "mcp__zotero-agent__zotero_cite",
   ];
 
+  const ZCODE_DISALLOWED_TOOLS = [
+    "Bash",
+    "Edit",
+    "Write",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "AskUserQuestion",
+    "Agent",
+    "Skill",
+    "CreateSession",
+    "ForkSession",
+    "SendToSession",
+    "InterruptSession",
+    "RenameSession",
+    "TodoWrite",
+    "mcp__zotero-agent__zotero_add_item",
+    "mcp__zotero-agent__zotero_delete",
+    "mcp__zotero-agent__zotero_update_item",
+    "mcp__zotero-agent__zotero_manage_collection",
+  ];
+
+  const GROK_DISALLOWED_TOOLS = [
+    "Bash",
+    "Edit",
+    "Write",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "AskUserQuestion",
+  ];
+
   const THINKING_LEVELS_BY_BACKEND = {
     claude: ["", "low", "medium", "high", "xhigh", "max"],
     codex: ["", "low", "medium", "high", "xhigh"],
@@ -949,7 +979,17 @@
     }
 
     if (backend === "zcode") {
-      const args = ["-p", fullPrompt, "--mode", "plan", "--no-color", "--output-format", "stream-json"];
+      const args = [
+        "-p",
+        fullPrompt,
+        "--mode",
+        "yolo",
+        "--disallowed-tools",
+        ZCODE_DISALLOWED_TOOLS.join(","),
+        "--no-color",
+        "--output-format",
+        "stream-json",
+      ];
       args.push(...extra);
       return {
         command: commandPath,
@@ -978,8 +1018,11 @@
         "--output-format",
         "stream-json",
         "--include-partial-messages",
+        "--no-plan",
         "--permission-mode",
-        "plan",
+        "dontAsk",
+        "--disallowed-tools",
+        GROK_DISALLOWED_TOOLS.join(","),
       ];
       if (model) args.push("-m", String(model).trim());
       if (eff) args.push("--effort", eff);
@@ -1322,6 +1365,12 @@
     if (obj.type === "tool.call" || obj.type === "tool.started") {
       const tName = (obj.payload && (obj.payload.name || obj.payload.toolName)) || obj.name || "";
       if (tName) state.status = "calling:" + String(tName);
+      return "";
+    }
+
+    if (obj.type === "tool.turn_control.stop" && !state.text.trim()) {
+      const reason = (obj.payload && (obj.payload.reason || obj.payload.toolName)) || "turn stopped";
+      state.error = "ZCode 工具调用中止了本轮回复：" + String(reason);
       return "";
     }
 
@@ -2340,8 +2389,11 @@
               "--output-format",
               "stream-json",
               "--include-partial-messages",
+              "--no-plan",
               "--permission-mode",
-              "plan",
+              "dontAsk",
+              "--disallowed-tools",
+              GROK_DISALLOWED_TOOLS.join(","),
             ];
             if (effectiveModel) args.push("-m", effectiveModel);
             if (eff) args.push("--effort", eff);
@@ -2363,7 +2415,9 @@
               "-p",
               "请完整阅读附件文件并严格按其中要求作答。",
               "--mode",
-              "plan",
+              "yolo",
+              "--disallowed-tools",
+              ZCODE_DISALLOWED_TOOLS.join(","),
               "--no-color",
               "--output-format",
               "stream-json",
@@ -2691,7 +2745,13 @@
         throw new Error(`CLI 退出异常（code ${exitCode}）${detail ? ": " + detail : ""}`);
       }
       if (!state.text.trim() && stderrText.trim()) {
-        throw new Error(`CLI 未返回正文：${stderrText.trim().slice(0, 600)}`);
+        const cleanedErr = stderrText
+          .replace(/^ZCode Built-in skipped[^\n]*$/gim, "")
+          .trim();
+        if (cleanedErr) {
+          throw new Error(`CLI 未返回正文：${cleanedErr.slice(0, 600)}`);
+        }
+        throw new Error("CLI 未返回正文（可能被工具权限或中断策略终止，请重试或切换 Agent）");
       }
       return {
         text: state.text.trim(),
@@ -2765,6 +2825,7 @@
 
   const exported = {
     READONLY_ZOTERO_MCP_TOOLS,
+    ZCODE_DISALLOWED_TOOLS,
     THINKING_LEVELS_BY_BACKEND,
     getThinkingOptions,
     mapEffortForBackend,
