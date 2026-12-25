@@ -1188,7 +1188,7 @@
         "Agent-Zotero",
         job.failed
           ? `批量解析完成：成功 ${job.succeeded}/${job.total}，失败 ${job.failed}`
-          : `批量解析完成：共 ${job.succeeded} 篇（未自动翻译）`,
+          : `批量解析完成：共 ${job.succeeded} 篇`,
       );
     }
     return getBatchParseSnapshot();

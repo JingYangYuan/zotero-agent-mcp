@@ -830,9 +830,9 @@
     if (descEl) {
       if (hasCol) {
         const colName = prompt.collectionName || "当前分类";
-        descEl.textContent = `本分类「${colName}」有 ${prompt.collectionPending} 篇待解析 · 全库共 ${prompt.libraryPending} 篇待解析（仅解析 PDF，不自动翻译）`;
+        descEl.textContent = `本分类「${colName}」有 ${prompt.collectionPending} 篇待解析 · 全库共 ${prompt.libraryPending} 篇待解析`;
       } else {
-        descEl.textContent = `当前文库有 ${prompt.libraryPending} 篇待解析 PDF（仅解析，不自动翻译）`;
+        descEl.textContent = `当前文库有 ${prompt.libraryPending} 篇待解析 PDF`;
       }
     }
     if (colBtn) {
