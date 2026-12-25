@@ -31,6 +31,16 @@
     <span id="az-paper-title" class="az-paper-title"></span>
   </div>
 
+  <div id="az-batch-bar" class="az-batch-bar" hidden>
+    <div class="az-batch-row">
+      <span id="az-batch-text" class="az-batch-text"></span>
+      <button id="az-batch-stop" type="button" class="az-batch-stop">停止</button>
+    </div>
+    <div class="az-batch-track">
+      <div id="az-batch-fill" class="az-batch-fill"></div>
+    </div>
+  </div>
+
   <main id="az-stream" class="az-stream">
     <div id="az-center-empty" class="az-center-empty">
       <span id="az-center-icon" class="az-center-icon" style="width:48px;height:48px;" aria-hidden="true"></span>
@@ -91,6 +101,18 @@
           <button id="az-rename-cancel" type="button" class="az-btn-sm">取消</button>
           <button id="az-rename-save" type="button" class="az-btn-sm az-btn-primary">保存</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="az-batch-parse-modal" class="az-modal-bg" hidden>
+    <div class="az-modal">
+      <div id="az-bp-title" class="az-modal-title">云端解析未缓存文献</div>
+      <div id="az-bp-desc" class="az-bp-desc"></div>
+      <div class="az-bp-actions">
+        <button id="az-bp-col" type="button" class="az-btn-sm az-btn-primary">解析本分类</button>
+        <button id="az-bp-lib" type="button" class="az-btn-sm">解析全库</button>
+        <button id="az-bp-skip" type="button" class="az-btn-sm">暂不解析</button>
       </div>
     </div>
   </div>

@@ -8,6 +8,11 @@
     md: null,
     itemKey: "",
     title: "",
+    isVirtualScope: false,
+    scopeKind: "item",
+    literatureReviewLabel: "文献综述",
+    batchParsePrompt: null,
+    batchParse: null,
     sessions: [],
     activeSessionId: "",
     messages: [],
@@ -174,6 +179,16 @@
     const box = $("az-center-presets");
     if (!box) return;
     box.textContent = "";
+
+    if (state.isVirtualScope) {
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "az-preset-btn";
+      revBtn.textContent = state.literatureReviewLabel || "文献综述";
+      revBtn.addEventListener("click", () => state.bridge?.literatureReview?.());
+      box.appendChild(revBtn);
+      return;
+    }
 
     const sumBtn = document.createElement("button");
     sumBtn.type = "button";
@@ -782,9 +797,96 @@
     state.bridge.ask(q, mergedOpts);
   }
 
+  function syncScopeSelectForVirtualScope() {
+    const sel = $("az-scope");
+    if (!sel) return;
+    const itemOpt = sel.querySelector('option[value="item"]');
+    if (itemOpt) {
+      itemOpt.disabled = Boolean(state.isVirtualScope);
+      itemOpt.hidden = Boolean(state.isVirtualScope);
+    }
+    if (state.isVirtualScope && sel.value === "item") {
+      sel.value = state.scopeKind === "collection" ? "collection" : "library";
+    }
+  }
+
+  function renderBatchParsePrompt(prompt) {
+    state.batchParsePrompt = prompt || null;
+    const modal = $("az-batch-parse-modal");
+    if (!modal) return;
+    if (!prompt || (!prompt.collectionPending && !prompt.libraryPending)) {
+      modal.hidden = true;
+      return;
+    }
+    const titleEl = $("az-bp-title");
+    if (titleEl) {
+      titleEl.textContent = prompt.isCloudMinerU ? "云端 MinerU 解析" : "解析未缓存文献";
+    }
+    const colBtn = $("az-bp-col");
+    const libBtn = $("az-bp-lib");
+    const hasCol = Boolean(prompt.collectionID && prompt.collectionPending > 0);
+    const hasLib = Boolean(prompt.libraryPending > 0);
+    const descEl = $("az-bp-desc");
+    if (descEl) {
+      if (hasCol) {
+        const colName = prompt.collectionName || "当前分类";
+        descEl.textContent = `本分类「${colName}」有 ${prompt.collectionPending} 篇待解析 · 全库共 ${prompt.libraryPending} 篇待解析（仅解析 PDF，不自动翻译）`;
+      } else {
+        descEl.textContent = `当前文库有 ${prompt.libraryPending} 篇待解析 PDF（仅解析，不自动翻译）`;
+      }
+    }
+    if (colBtn) {
+      colBtn.hidden = !hasCol;
+      colBtn.textContent = `解析本分类 (${prompt.collectionPending})`;
+    }
+    if (libBtn) {
+      libBtn.hidden = !hasLib;
+      libBtn.textContent = `解析全库 (${prompt.libraryPending})`;
+      libBtn.classList.toggle("az-btn-primary", !hasCol);
+    }
+    modal.hidden = false;
+  }
+
+  function renderBatchParseBar(bp) {
+    state.batchParse = bp || null;
+    const bar = $("az-batch-bar");
+    if (!bar) return;
+    if (!bp || !bp.total) {
+      bar.hidden = true;
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round((bp.done / Math.max(1, bp.total)) * 100)));
+    const fill = $("az-batch-fill");
+    if (fill) fill.style.width = `${pct}%`;
+    const text = $("az-batch-text");
+    if (text) {
+      if (bp.running) {
+        const prefix = bp.isCloudMinerU ? "云端解析" : "解析中";
+        text.textContent = `${prefix} ${bp.done}/${bp.total}${bp.currentTitle ? " · " + bp.currentTitle : ""}`;
+      } else if (bp.aborted) {
+        text.textContent = `已停止解析（${bp.succeeded}/${bp.total}）`;
+      } else {
+        text.textContent = `解析完成 ${bp.succeeded}/${bp.total}${bp.failed ? "（失败 " + bp.failed + "）" : ""}`;
+      }
+    }
+    const stopBtn = $("az-batch-stop");
+    if (stopBtn) stopBtn.textContent = bp.running ? "停止" : "关闭";
+    bar.hidden = false;
+  }
+
   function renderChips() {
     const box = $("az-chips");
+    if (!box) return;
     box.textContent = "";
+    if (state.isVirtualScope) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "az-chip";
+      b.textContent = state.literatureReviewLabel || "文献综述";
+      b.addEventListener("click", () => state.bridge?.literatureReview?.());
+      box.appendChild(b);
+      return;
+    }
     for (const qp of (state.quickPrompts || []).slice(0, 4)) {
       const b = document.createElement("button");
       b.type = "button";
@@ -822,6 +924,30 @@
     }
     if (payload.libraryScope && $("az-scope")) {
       $("az-scope").value = payload.libraryScope;
+    }
+    let scopeUiChanged = false;
+    if (payload.isVirtualScope !== undefined && Boolean(payload.isVirtualScope) !== state.isVirtualScope) {
+      state.isVirtualScope = Boolean(payload.isVirtualScope);
+      scopeUiChanged = true;
+    }
+    if (payload.scopeKind !== undefined && payload.scopeKind !== state.scopeKind) {
+      state.scopeKind = payload.scopeKind || "item";
+      scopeUiChanged = true;
+    }
+    if (payload.literatureReviewLabel !== undefined && payload.literatureReviewLabel !== state.literatureReviewLabel) {
+      state.literatureReviewLabel = payload.literatureReviewLabel || "文献综述";
+      scopeUiChanged = true;
+    }
+    if (scopeUiChanged) {
+      syncScopeSelectForVirtualScope();
+      renderChips();
+      renderCenterPresets();
+    }
+    if (payload.batchParsePrompt !== undefined) {
+      renderBatchParsePrompt(payload.batchParsePrompt);
+    }
+    if (payload.batchParse !== undefined) {
+      renderBatchParseBar(payload.batchParse);
     }
     if (payload.itemKey !== undefined) {
       if (payload.itemKey !== state.itemKey && !payload.pendingQuote) {
@@ -946,6 +1072,9 @@
     state.thinking = init.thinking || init.snapshot?.thinking || "";
     state.modelChoices = init.modelChoices || init.snapshot?.modelChoices || [];
     state.thinkingOptions = init.thinkingOptions || init.snapshot?.thinkingOptions || [""];
+    state.isVirtualScope = Boolean(init.isVirtualScope ?? init.snapshot?.isVirtualScope);
+    state.scopeKind = init.scopeKind || init.snapshot?.scopeKind || "item";
+    state.literatureReviewLabel = init.literatureReviewLabel || init.snapshot?.literatureReviewLabel || "文献综述";
     renderBackends(state.presets, init.backend || "claude", init.detected || {});
     renderCliIcon(state.backend, state.customTemplate);
     renderTabs();
@@ -954,6 +1083,7 @@
     if ($("az-scope")) {
       $("az-scope").value = init.libraryScope || init.snapshot?.libraryScope || "item";
     }
+    syncScopeSelectForVirtualScope();
     renderChips();
     renderCenterPresets();
     refreshModelsForBackend(state.backend);
@@ -1077,6 +1207,49 @@
     $("btn-clear").addEventListener("click", () => state.bridge?.clearChat());
     $("btn-close").addEventListener("click", () => state.bridge?.closePanel());
     $("btn-stop").addEventListener("click", () => state.bridge?.stop());
+
+    const closeBatchModal = () => {
+      const m = $("az-batch-parse-modal");
+      if (m) m.hidden = true;
+      state.batchParsePrompt = null;
+      state.bridge?.dismissBatchParsePrompt?.();
+    };
+    $("az-bp-skip")?.addEventListener("click", closeBatchModal);
+    $("az-batch-parse-modal")?.addEventListener("click", (ev) => {
+      if (ev.target === $("az-batch-parse-modal")) closeBatchModal();
+    });
+    $("az-bp-col")?.addEventListener("click", () => {
+      const p = state.batchParsePrompt;
+      if (!p || !p.collectionID) return;
+      const m = $("az-batch-parse-modal");
+      if (m) m.hidden = true;
+      state.bridge?.startBatchParse?.({
+        scope: "collection",
+        collectionID: p.collectionID,
+        libraryID: p.libraryID,
+        scopeLabel: p.collectionName || "本分类",
+      });
+    });
+    $("az-bp-lib")?.addEventListener("click", () => {
+      const p = state.batchParsePrompt;
+      if (!p) return;
+      const m = $("az-batch-parse-modal");
+      if (m) m.hidden = true;
+      state.bridge?.startBatchParse?.({
+        scope: "library",
+        libraryID: p.libraryID,
+        scopeLabel: p.libraryName || "全库",
+      });
+    });
+    $("az-batch-stop")?.addEventListener("click", () => {
+      state.bridge?.stopBatchParse?.();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        const m = $("az-batch-parse-modal");
+        if (m && !m.hidden) closeBatchModal();
+      }
+    });
 
     const submit = () => {
       const inp = $("az-input");

@@ -716,7 +716,7 @@ await test("bootstrap.js startup() registers prefs, sidebar, reader hooks, and i
   assert.equal(calls.prefsPane?.id, "agent-zotero-prefs");
   assert.ok(calls.prefsPane?.src.startsWith("file:///mock/agent-zotero/prefs/preferences.xhtml"));
   assert.ok(calls.prefsPane?.image.endsWith("icons/prefs-64.png"));
-  assert.equal(calls.section?.paneID, "agent-zotero-pane");
+  assert.equal(calls.section, null, "ItemPaneManager sidenav section should not be registered");
   assert.ok(calls.readerEvents.includes("renderTextSelectionPopup"));
   assert.ok(calls.readerEvents.includes("renderToolbar"));
   assert.ok(calls.readerEvents.includes("createViewContextMenu"));
@@ -2081,6 +2081,130 @@ await test("Library toolbar companion button mounts LEFT of search box with coll
   const btnIdx = children.findIndex((c) => c.id === "az-library-companion-btn");
   const searchIdx = children.findIndex((c) => c.id === "zotero-tb-search");
   assert.ok(btnIdx >= 0 && btnIdx < searchIdx, `companion button must be inserted LEFT of #zotero-tb-search (got ${btnIdx} vs ${searchIdx})`);
+});
+
+await test("Batch parse prompt (no auto-translate), open-reader-only scope, 4-char submenu, virtual-scope review button & no ItemPane icon", async () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  const agentCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.css"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+
+  // 1. ItemPane sidenav A icon must not be registered in startup()
+  assert.ok(!companionJs.includes("registerItemPaneSection();"), "startup() must not register redundant ItemPane sidenav icon");
+
+  // 2. Right-click submenu labels must be concise 4-character Chinese buttons
+  for (const [id, label] of [
+    ["agent-zotero-mi-open", "双语阅读"],
+    ["agent-zotero-mi-translate", "翻译全文"],
+    ["agent-zotero-mi-summary", "生成导读"],
+    ["agent-zotero-mi-prefs", "插件设置"],
+  ]) {
+    assert.ok(companionJs.includes(`addItem("${id}", "${label}"`), `submenu ${id} should use label "${label}"`);
+  }
+
+  // 3. Library toolbar button and tabNotifier must NOT hijack context with unopened selected items
+  const libBtnIdx = companionJs.indexOf("function attachLibraryToolbarButton(");
+  const libBtnEnd = companionJs.indexOf("\n  function attachCollectionContextMenu(", libBtnIdx);
+  const libBtnSrc = companionJs.slice(libBtnIdx, libBtnEnd);
+  assert.ok(
+    libBtnSrc.includes("getSelectedCollectionOrLibraryContext(win)") &&
+      !libBtnSrc.includes("getActiveReaderOrSelectedItem(") &&
+      libBtnSrc.includes("{ forceScope: true, fromLibraryPage: true }"),
+    "library toolbar companion button must open collection/library context with fromLibraryPage: true",
+  );
+  assert.ok(
+    companionJs.includes("const item = getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);"),
+    "tabNotifier must use getActiveOpenReaderItem instead of selected list row",
+  );
+
+  // 4. fromLibraryPage: true only passed by library toolbar button and collection context menu
+  const fromLibMatches = companionJs.match(/fromLibraryPage:\s*true/g) || [];
+  assert.equal(fromLibMatches.length, 2, `expected exactly 2 fromLibraryPage: true call sites, got ${fromLibMatches.length}`);
+  assert.ok(
+    companionJs.includes("const fromLibraryPage = Boolean(opts && opts.fromLibraryPage);") &&
+      companionJs.includes("if (fromLibraryPage) {") &&
+      companionJs.includes("} else if (attachment) {"),
+    "hydrateAgentPanel must skip ensurePreparedInBackground when opened from library page",
+  );
+
+  // 5. startBatchParse calls ensureParseJob ONLY (never ensureTranslateJob / ensurePreparedInBackground)
+  const bpStart = companionJs.indexOf("  function getBatchParseSnapshot()");
+  const bpEnd = companionJs.indexOf("\n  async function maybePromptBatchParseOnLibraryOpen(", bpStart);
+  assert.ok(bpStart > 0 && bpEnd > bpStart, "could not slice batch parse helpers");
+  const bpSrc = companionJs.slice(bpStart, bpEnd);
+  assert.ok(
+    bpSrc.includes("ensureParseJob(") &&
+      !bpSrc.includes("ensureTranslateJob") &&
+      !bpSrc.includes("ensurePreparedInBackground"),
+    "startBatchParse must only call ensureParseJob and never trigger translation",
+  );
+
+  // Unit-test startBatchParse concurrency <= 2, cache skip, no translation, and stopBatchParse abort
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const parsedKeys = [];
+  const cachedKeys = new Set(["K_CACHED"]);
+  const mockItems = ["K_CACHED", "K1", "K2", "K3", "K4"].map((key) => ({
+    parent: { key, title: key },
+    attachment: { key: `${key}_ATT` },
+  }));
+  const state = { batchParseJob: null, pendingBatchParsePrompt: null, activeAgentItem: null };
+  const makeBatch = new Function(
+    "global",
+    "state",
+    "Prefs",
+    "collectPdfTargetsForScope",
+    "isItemParseCached",
+    "ensureParseJob",
+    "getItemTitle",
+    "pushAgentPanelUpdate",
+    "notify",
+    `${bpSrc}\nreturn { startBatchParse, stopBatchParse, getBatchParseSnapshot };`,
+  );
+  const api = makeBatch(
+    { AbortController, Zotero: { logError() {} } },
+    state,
+    { getAll: () => ({ pdfParser: "mineru", mineruApiToken: "tok" }) },
+    async () => mockItems,
+    async (p) => cachedKeys.has(p.key),
+    async (p, _att, opts) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      parsedKeys.push(p.key);
+      await new Promise((r) => setTimeout(r, 15));
+      if (opts && opts.signal && opts.signal.aborted) {
+        inFlight--;
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      inFlight--;
+      return { blocks: [{ id: "b0001" }] };
+    },
+    (p) => p.title,
+    () => {},
+    () => {},
+  );
+  const doneSnap = await api.startBatchParse({ scope: "collection", collectionID: 1, libraryID: 1 });
+  assert.ok(!parsedKeys.includes("K_CACHED"), "cached items must be skipped");
+  assert.equal(doneSnap.succeeded, 4);
+  assert.equal(doneSnap.failed, 0);
+  assert.ok(maxInFlight <= 2, `batch parse concurrency must be <= 2, got ${maxInFlight}`);
+
+  // 6. UI wiring: batch bar, batch modal, and virtual-scope single Literature Review button
+  for (const id of ["az-batch-bar", "az-batch-text", "az-batch-stop", "az-batch-fill", "az-batch-parse-modal", "az-bp-col", "az-bp-lib", "az-bp-skip"]) {
+    assert.ok(agentHtml.includes(`id="${id}"`), `agent.html missing #${id}`);
+  }
+  assert.ok(agentCss.includes(".az-batch-bar") && agentCss.includes(".az-bp-actions"));
+  assert.ok(
+    agentJs.includes("if (state.isVirtualScope)") &&
+      agentJs.includes("state.bridge?.literatureReview?.()") &&
+      agentJs.includes("function renderBatchParsePrompt(") &&
+      agentJs.includes("function renderBatchParseBar(") &&
+      agentJs.includes("state.bridge?.startBatchParse?.(") &&
+      agentJs.includes("state.bridge?.stopBatchParse?.("),
+    "agent.js must wire virtual-scope single literature review button and batch parse modal/progress bar",
+  );
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

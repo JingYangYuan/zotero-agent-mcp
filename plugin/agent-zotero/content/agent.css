@@ -747,6 +747,71 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   color: #fff;
 }
 
+.az-batch-bar {
+  padding: 5px 10px 6px;
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.az-batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.az-batch-text {
+  font-size: var(--ui-meta-size);
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.az-batch-stop {
+  border: 1px solid var(--hairline);
+  background: var(--elev);
+  color: var(--ink-soft);
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: var(--ui-meta-size);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.az-batch-stop:hover { color: var(--ink); background: var(--hover); }
+.az-batch-track {
+  width: 100%;
+  height: 2px;
+  background: var(--hairline);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.az-batch-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--brand);
+  transition: width 180ms ease;
+}
+
+.az-bp-desc {
+  font-size: var(--ui-meta-size);
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+.az-bp-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.az-bp-actions .az-btn-sm {
+  width: 100%;
+  text-align: center;
+  padding: 5px 10px;
+}
+
 .az-send-btn, .az-stop-btn {
   width: 24px;
   height: 24px;

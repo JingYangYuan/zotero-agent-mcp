@@ -60,6 +60,8 @@
     translateJobs: new Map(), // itemKey -> Promise<{ translations, done, total }>
     translateProgress: new Map(), // itemKey -> progress obj
     pausedTranslateKeys: new Set(), // itemKey paused explicitly by user
+    batchParseJob: null,
+    pendingBatchParsePrompt: null,
   };
 
   const UI_DEFAULT_TARGET_LANGS = new Set(["简体中文", "繁体中文", "繁體中文", "English", "日本語"]);
@@ -675,7 +677,7 @@
     pushAgentPanelUpdate(parentItem, null, { statusText });
   }
 
-  async function ensureParseJob(parent, attachment, { force = false, extractImages = undefined } = {}) {
+  async function ensureParseJob(parent, attachment, { force = false, extractImages = undefined, signal = null } = {}) {
     if (!parent || !attachment) return null;
     const itemKey = parent.key;
     if (!force && state.parseJobs.has(itemKey)) {
@@ -714,6 +716,7 @@
       try {
         const parsed = await PdfParser.parseAttachment(attachment, itemKey, prefs, {
           force,
+          signal,
           publicationTitle: getPublicationTitle(parent),
           onStatus: (text) => {
             emitToTab(itemKey, "status", { text });
@@ -903,6 +906,313 @@
         try { global.Zotero.logError(e); } catch (_) {}
       }
     })();
+  }
+
+  function isPdfFileAttachment(att) {
+    return Boolean(
+      att &&
+        !att.deleted &&
+        typeof att.getFilePathAsync === "function" &&
+        (att.attachmentContentType === "application/pdf" || /\.pdf$/i.test(att.attachmentFilename || "")),
+    );
+  }
+
+  async function isItemParseCached(parent, prefs) {
+    if (!parent || !parent.key) return false;
+    const p = prefs || Prefs.getAll();
+    const mode = p.pdfParser || "mineru";
+    const hasMineruKey = Boolean(String(p.mineruApiToken || "").trim());
+    const cached = state.docMemory.get(parent.key) || (await Cache.readJSON(parent.key, "doc.json", null));
+    return Boolean(cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey));
+  }
+
+  function collectCollectionRegularItems(col) {
+    const out = [];
+    const seenItems = new Set();
+    const seenCols = new Set();
+    let recursive = false;
+    try {
+      recursive = Boolean(global.Zotero.Prefs && global.Zotero.Prefs.get("recursiveCollections"));
+    } catch (e) {}
+
+    const visit = (c, allowRecurse) => {
+      if (!c || (c.id !== undefined && seenCols.has(c.id))) return;
+      if (c.id !== undefined) seenCols.add(c.id);
+      let direct = [];
+      try {
+        direct = typeof c.getChildItems === "function" ? c.getChildItems(false, false) || [] : [];
+      } catch (e) {
+        try {
+          direct = typeof c.getChildItems === "function" ? c.getChildItems() || [] : [];
+        } catch (_) {}
+      }
+      let addedDirect = 0;
+      for (const it of direct) {
+        if (!it || it.deleted || !(it.isRegularItem && it.isRegularItem())) continue;
+        const k = it.key || String(it.id || "");
+        if (!k || seenItems.has(k)) continue;
+        seenItems.add(k);
+        out.push(it);
+        addedDirect++;
+      }
+      let subCols = [];
+      try {
+        subCols = typeof c.getChildCollections === "function" ? c.getChildCollections() || [] : [];
+      } catch (e) {}
+      if ((allowRecurse || addedDirect === 0) && subCols.length > 0) {
+        for (const sub of subCols) {
+          visit(sub, true);
+        }
+      }
+    };
+
+    visit(col, recursive);
+    return out;
+  }
+
+  async function collectPdfTargetsForScope({ scope = "collection", collectionID = null, libraryID = 1 } = {}) {
+    let items = [];
+    if (scope === "collection" && collectionID && global.Zotero.Collections && global.Zotero.Collections.get) {
+      const col = global.Zotero.Collections.get(collectionID);
+      if (col) items = collectCollectionRegularItems(col);
+    } else if (global.Zotero.Items && typeof global.Zotero.Items.getAll === "function") {
+      const all = await global.Zotero.Items.getAll(libraryID || 1, false, false);
+      items = (all || []).filter((it) => it && !it.deleted && it.isRegularItem && it.isRegularItem());
+    }
+    const seen = new Set();
+    const targets = [];
+    for (const it of items) {
+      const { parent, attachment } = resolveRegularAndAttachment(it);
+      if (!parent || !parent.key || seen.has(parent.key)) continue;
+      if (!isPdfFileAttachment(attachment)) continue;
+      seen.add(parent.key);
+      targets.push({ parent, attachment });
+    }
+    return targets;
+  }
+
+  async function scanUnparsedPdfTargets(win) {
+    const pane =
+      (win && win.ZoteroPane) ||
+      (global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane());
+    const col = pane && typeof pane.getSelectedCollection === "function" ? pane.getSelectedCollection() : null;
+    const libraryID =
+      (col && col.libraryID) ||
+      (pane && typeof pane.getSelectedLibraryID === "function" ? pane.getSelectedLibraryID() : 1) ||
+      1;
+    let libraryName = "我的文库";
+    try {
+      const lib = global.Zotero.Libraries && global.Zotero.Libraries.get && global.Zotero.Libraries.get(libraryID);
+      if (lib && lib.name) libraryName = lib.name;
+    } catch (e) {}
+
+    const prefs = Prefs.getAll();
+    const mode = prefs.pdfParser || "mineru";
+    const isCloudMinerU = mode === "mineru" && Boolean(String(prefs.mineruApiToken || "").trim());
+    const cachedMap = new Map();
+    const checkCached = async (parent) => {
+      if (cachedMap.has(parent.key)) return cachedMap.get(parent.key);
+      const ok = await isItemParseCached(parent, prefs);
+      cachedMap.set(parent.key, ok);
+      return ok;
+    };
+
+    let collectionPending = 0;
+    let collectionTotal = 0;
+    if (col) {
+      const colTargets = await collectPdfTargetsForScope({ scope: "collection", collectionID: col.id, libraryID });
+      collectionTotal = colTargets.length;
+      for (const t of colTargets) {
+        if (!(await checkCached(t.parent))) collectionPending++;
+      }
+    }
+
+    const libTargets = await collectPdfTargetsForScope({ scope: "library", libraryID });
+    const libraryTotal = libTargets.length;
+    let libraryPending = 0;
+    for (const t of libTargets) {
+      if (!(await checkCached(t.parent))) libraryPending++;
+    }
+
+    return {
+      collectionID: col ? col.id : null,
+      collectionKey: col ? col.key || "" : "",
+      collectionName: col ? String(col.name || "").trim() : "",
+      collectionPending,
+      collectionTotal,
+      libraryID,
+      libraryName,
+      libraryPending,
+      libraryTotal,
+      isCloudMinerU,
+    };
+  }
+
+  function getBatchParseSnapshot() {
+    const job = state.batchParseJob;
+    if (!job) return null;
+    return {
+      running: Boolean(job.running),
+      aborted: Boolean(job.aborted),
+      finished: Boolean(job.finished),
+      scope: job.scope,
+      scopeLabel: job.scopeLabel,
+      total: job.total,
+      done: job.done,
+      succeeded: job.succeeded,
+      failed: job.failed,
+      currentTitle: job.currentTitle || "",
+      isCloudMinerU: Boolean(job.isCloudMinerU),
+    };
+  }
+
+  function pushBatchParseState() {
+    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: getBatchParseSnapshot() });
+  }
+
+  function stopBatchParse() {
+    const job = state.batchParseJob;
+    if (!job) return false;
+    if (job.running) {
+      job.aborted = true;
+      job.running = false;
+      job.finished = true;
+      job.currentTitle = "";
+      try {
+        if (job.controller && typeof job.controller.abort === "function") job.controller.abort();
+      } catch (e) {}
+      pushBatchParseState();
+      return true;
+    }
+    state.batchParseJob = null;
+    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParse: null });
+    return true;
+  }
+
+  async function startBatchParse({ scope = "collection", collectionID = null, libraryID = 1, scopeLabel = "" } = {}) {
+    state.pendingBatchParsePrompt = null;
+    pushAgentPanelUpdate(state.activeAgentItem, null, { batchParsePrompt: null });
+
+    if (state.batchParseJob && state.batchParseJob.running) {
+      stopBatchParse();
+    }
+
+    const prefs = Prefs.getAll();
+    const mode = prefs.pdfParser || "mineru";
+    const isCloudMinerU = mode === "mineru" && Boolean(String(prefs.mineruApiToken || "").trim());
+
+    const targets = await collectPdfTargetsForScope({ scope, collectionID, libraryID });
+    const queue = [];
+    for (const t of targets) {
+      if (!(await isItemParseCached(t.parent, prefs))) {
+        queue.push(t);
+      }
+    }
+
+    if (queue.length === 0) {
+      notify("Agent-Zotero", "所选范围均已解析缓存，无需重复解析");
+      return { total: 0, done: 0, succeeded: 0, failed: 0 };
+    }
+
+    const controller =
+      typeof global.AbortController === "function"
+        ? new global.AbortController()
+        : { signal: null, abort() {} };
+
+    const job = {
+      running: true,
+      aborted: false,
+      finished: false,
+      scope,
+      scopeLabel: scopeLabel || (scope === "collection" ? "本分类" : "全库"),
+      total: queue.length,
+      done: 0,
+      succeeded: 0,
+      failed: 0,
+      currentTitle: "",
+      isCloudMinerU,
+      controller,
+    };
+    state.batchParseJob = job;
+    pushBatchParseState();
+
+    const CONCURRENCY = 2;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (!job.aborted) {
+        const idx = cursor++;
+        if (idx >= queue.length) break;
+        const target = queue[idx];
+        job.currentTitle = getItemTitle(target.parent);
+        pushBatchParseState();
+
+        if (await isItemParseCached(target.parent, prefs)) {
+          job.succeeded++;
+          job.done++;
+          pushBatchParseState();
+          continue;
+        }
+
+        try {
+          await ensureParseJob(target.parent, target.attachment, {
+            force: false,
+            signal: controller.signal,
+          });
+          if (job.aborted) break;
+          job.succeeded++;
+        } catch (e) {
+          if (job.aborted || (e && e.name === "AbortError")) break;
+          job.failed++;
+          try { global.Zotero.logError(e); } catch (_) {}
+        }
+        job.done++;
+        pushBatchParseState();
+      }
+    };
+
+    const workers = [];
+    const count = Math.min(CONCURRENCY, queue.length);
+    for (let i = 0; i < count; i++) workers.push(worker());
+    await Promise.all(workers);
+
+    if (state.batchParseJob === job) {
+      job.running = false;
+      job.finished = true;
+      job.currentTitle = "";
+      pushBatchParseState();
+    }
+
+    if (!job.aborted) {
+      notify(
+        "Agent-Zotero",
+        job.failed
+          ? `批量解析完成：成功 ${job.succeeded}/${job.total}，失败 ${job.failed}`
+          : `批量解析完成：共 ${job.succeeded} 篇（未自动翻译）`,
+      );
+    }
+    return getBatchParseSnapshot();
+  }
+
+  async function maybePromptBatchParseOnLibraryOpen(win) {
+    if (state.batchParseJob && state.batchParseJob.running) {
+      pushBatchParseState();
+      return;
+    }
+    const summary = await scanUnparsedPdfTargets(win);
+    if (summary && (summary.collectionPending > 0 || summary.libraryPending > 0)) {
+      state.pendingBatchParsePrompt = summary;
+      pushAgentPanelUpdate(state.activeAgentItem, null, {
+        batchParsePrompt: summary,
+        batchParse: getBatchParseSnapshot(),
+      });
+    } else {
+      state.pendingBatchParsePrompt = null;
+      pushAgentPanelUpdate(state.activeAgentItem, null, {
+        batchParsePrompt: null,
+        batchParse: getBatchParseSnapshot(),
+      });
+    }
   }
 
   function getZoteroDarkThemePref() {
@@ -2235,6 +2545,51 @@
 
   /* ================= Independent Full-Height Agent Sidebar ================= */
 
+  function getLiteratureReviewSpec(item, langOverride) {
+    const promptLang = getEffectivePromptLang(langOverride);
+    const langKey =
+      typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(promptLang) : "zh";
+    const isTrad =
+      langKey === "zh" &&
+      typeof Constants.isTargetTraditionalChinese === "function" &&
+      Constants.isTargetTraditionalChinese(promptLang);
+    const isCollection = Boolean(item && item.scopeKind === "collection");
+    const scopeName = isCollection
+      ? item.collectionName || item.title || "当前分类"
+      : (item && item.title) || "当前文库";
+
+    if (langKey === "zh") {
+      if (isTrad) {
+        const label = "文獻綜述";
+        const target = isCollection ? `分類「${scopeName}」內全部文獻` : `當前文庫「${scopeName}」內文獻`;
+        return {
+          label,
+          prompt: `請基於${target}，撰寫一篇結構清晰的學術文獻綜述。要求：1）凝練核心研究問題與演進脈絡；2）梳理主要理論視角、爭論焦點與分析層次；3）比較研究方法、材料數據與關鍵發現；4）總結共識、分歧與研究缺口，並提出未來研究方向；5）凡涉及具體文獻的論斷，在句末附上可點擊的 [item:ITEMKEY] 引用（切勿將引用作為句子成分或代詞）。`,
+        };
+      }
+      const label = "文献综述";
+      const target = isCollection ? `分类「${scopeName}」内全部文献` : `当前文库「${scopeName}」内文献`;
+      return {
+        label,
+        prompt: `请基于${target}，撰写一篇结构清晰的学术文献综述。要求：1）凝练核心研究问题与演进脉络；2）梳理主要理论视角、争论焦点与分析层次；3）比较研究方法、材料数据与关键发现；4）总结共识、分歧与研究缺口，并提出未来研究方向；5）凡涉及具体文献的论断，在句末附上可点击的 [item:ITEMKEY] 引用（切勿将引用作为句子成分或代词）。`,
+      };
+    }
+    if (langKey === "ja") {
+      const label = "文献レビュー";
+      const target = isCollection ? `コレクション「${scopeName}」内の文献` : `現在のライブラリ「${scopeName}」内の文献`;
+      return {
+        label,
+        prompt: `${target}に基づき、構造化された学術的文献レビューを作成してください。1）中心的な研究課題と展開の流れ、2）主要な理論的視点・論争・分析水準、3）研究手法・データ・主要知見の比較、4）合意点・相違点・研究ギャップおよび今後の課題、5）各文献への言及には文末にクリック可能な [item:ITEMKEY] 引用を付けてください。`,
+      };
+    }
+    const label = "Literature Review";
+    const target = isCollection ? `the collection "${scopeName}"` : `the library "${scopeName}"`;
+    return {
+      label,
+      prompt: `Write a structured academic literature review synthesizing the works in ${target}. Cover: (1) core research questions and intellectual trajectory; (2) major theoretical perspectives, debates, and levels of analysis; (3) comparison of research designs, data, and key findings; (4) consensus, tensions, gaps, and future directions. Attach clickable [item:ITEMKEY] citations at the end of claims referencing specific papers (never use citations as grammatical subjects, objects, or pronouns).`,
+    };
+  }
+
   function pushAgentPanelUpdate(parentItem, messages, extra = {}) {
     try {
       let resolvedParent = parentItem;
@@ -2265,6 +2620,12 @@
       if (resolvedParent) {
         payload.itemKey = resolvedParent.key;
         payload.title = getItemTitle(resolvedParent);
+        payload.isVirtualScope = Boolean(resolvedParent.isVirtualScope);
+        payload.scopeKind = resolvedParent.scopeKind || "item";
+        payload.literatureReviewLabel = getLiteratureReviewSpec(resolvedParent).label;
+        if (resolvedParent.isVirtualScope && payload.libraryScope === "item") {
+          payload.libraryScope = resolvedParent.scopeKind || "library";
+        }
       }
       if (Array.isArray(messages)) {
         payload.messages = messages;
@@ -2297,7 +2658,7 @@
       async ask(question, opts = {}) {
         const item =
           state.activeAgentItem ||
-          getActiveReaderOrSelectedItem(win) ||
+          getActiveOpenReaderItem(win) ||
           getSelectedCollectionOrLibraryContext(win);
         if (!item) {
           notify("Agent-Zotero", "请先打开或选中一篇文献。", true);
@@ -2317,7 +2678,7 @@
       async summarize() {
         const item =
           state.activeAgentItem ||
-          getActiveReaderOrSelectedItem(win) ||
+          getActiveOpenReaderItem(win) ||
           getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         state.activeAgentItem = item;
@@ -2326,6 +2687,19 @@
           isSummary: true,
           titleHint: "全文导读",
           displayLabel: "全文导读",
+          isBuiltinPrompt: true,
+        });
+      },
+      async literatureReview() {
+        const item = state.activeAgentItem || getSelectedCollectionOrLibraryContext(win);
+        if (!item) return;
+        state.activeAgentItem = item;
+        const { label, prompt } = getLiteratureReviewSpec(item);
+        await askInSidebar(item, {
+          question: prompt,
+          isSummary: false,
+          titleHint: label,
+          displayLabel: label,
           isBuiltinPrompt: true,
         });
       },
@@ -2353,7 +2727,7 @@
         });
       },
       async createSession() {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -2376,7 +2750,7 @@
         });
       },
       async switchSession(sessionId) {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -2393,7 +2767,7 @@
         });
       },
       async closeSession(sessionId) {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
@@ -2421,7 +2795,7 @@
         });
       },
       async renameSession(sessionId, newTitle) {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return { ok: false };
         const clean = String(newTitle || "").replace(/\s+/g, " ").trim().slice(0, 40);
         if (!clean) return { ok: false };
@@ -2440,7 +2814,7 @@
         return { ok: true, title: clean };
       },
       async autoNameSession(sessionId) {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) throw new Error("未选中任何文献");
         const k = item.key;
         const data = await loadSessions(k);
@@ -2535,7 +2909,7 @@
         Prefs.set("libraryScope", valid);
       },
       openMarkdownReader() {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) {
           notify("Agent-Zotero", "当前为分类/全库对话，请先选中具体文献。", true);
           return;
@@ -2543,13 +2917,13 @@
         openMarkdownReader(item);
       },
       async jumpToPDF(pageNum) {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) return;
         const { attachment } = resolveRegularAndAttachment(item);
         if (attachment) await jumpToPDF(attachment, pageNum);
       },
       async jumpToBlock(blockId, pageNum = null, quote = "") {
-        const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+        const item = state.activeAgentItem || getActiveOpenReaderItem(win);
         if (!item || item.isVirtualScope) return;
         await openMarkdownReader(item, {
           focusBlockId: blockId || "",
@@ -2605,6 +2979,16 @@
       },
       closePanel() {
         closeAgentPanel(win);
+      },
+      startBatchParse(opts) {
+        return startBatchParse(opts || {});
+      },
+      stopBatchParse() {
+        return stopBatchParse();
+      },
+      dismissBatchParsePrompt() {
+        state.pendingBatchParsePrompt = null;
+        pushAgentPanelUpdate(state.activeAgentItem, null, { batchParsePrompt: null });
       },
     };
   }
@@ -3367,7 +3751,7 @@
     return Object.assign({}, res, { blockId: effBlockId, annotations: list });
   }
 
-  function getActiveReaderOrSelectedItem(win) {
+  function getActiveOpenReaderItem(win) {
     try {
       const Zotero_Tabs = win && win.Zotero_Tabs;
       if (Zotero_Tabs && Zotero_Tabs.selectedID && global.Zotero.Reader) {
@@ -3385,6 +3769,14 @@
           }
         }
       }
+    } catch (e) {}
+    return null;
+  }
+
+  function getActiveReaderOrSelectedItem(win) {
+    const openItem = getActiveOpenReaderItem(win);
+    if (openItem) return openItem;
+    try {
       const pane = global.Zotero.getActiveZoteroPane && global.Zotero.getActiveZoteroPane();
       const items = pane && pane.getSelectedItems ? pane.getSelectedItems() : [];
       if (items && items[0]) return resolveRegularAndAttachment(items[0]).parent;
@@ -3474,20 +3866,26 @@
     }
   }
 
-  async function hydrateAgentPanel(resolved, item, iframe) {
+  async function hydrateAgentPanel(resolved, item, iframe, opts = {}) {
+    const fromLibraryPage = Boolean(opts && opts.fromLibraryPage);
+    if (!fromLibraryPage) {
+      state.pendingBatchParsePrompt = null;
+    }
     // First open: mount iframe.src only AFTER the slide animation finishes so nothing stutters
     if (iframe && !iframe.getAttribute("src") && iframe.dataset && iframe.dataset.azPendingSrc) {
       const pendingUrl = iframe.dataset.azPendingSrc;
       delete iframe.dataset.azPendingSrc;
       iframe.setAttribute("src", pendingUrl);
-      if (resolved) {
-        if (!resolved.isVirtualScope) {
-          const { attachment } = resolveRegularAndAttachment(item || resolved);
-          if (attachment) {
-            global.setTimeout(() => {
-              ensurePreparedInBackground(resolved, attachment);
-            }, 120);
-          }
+      if (fromLibraryPage) {
+        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+          try { global.Zotero.logError(e); } catch (_) {}
+        });
+      } else if (resolved && !resolved.isVirtualScope) {
+        const { attachment } = resolveRegularAndAttachment(item || resolved);
+        if (attachment) {
+          global.setTimeout(() => {
+            ensurePreparedInBackground(resolved, attachment);
+          }, 120);
         }
       }
       return;
@@ -3508,7 +3906,11 @@
         streaming: running,
         statusText: running ? "思考中…" : "已就绪",
         libraryScope: isVirtual ? resolved.scopeKind : Prefs.get("libraryScope") || "item",
+        batchParse: getBatchParseSnapshot(),
       };
+      if (!fromLibraryPage) {
+        extra.batchParsePrompt = null;
+      }
       if (
         state.pendingAgentQuote &&
         state.pendingAgentQuote.quote &&
@@ -3517,9 +3919,28 @@
         extra.pendingQuote = state.pendingAgentQuote.quote;
       }
       pushAgentPanelUpdate(resolved, session.messages || [], extra);
-      if (attachment) ensurePreparedInBackground(resolved, attachment);
+      if (fromLibraryPage) {
+        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+          try { global.Zotero.logError(e); } catch (_) {}
+        });
+      } else if (attachment) {
+        ensurePreparedInBackground(resolved, attachment);
+      }
     } else {
-      pushAgentPanelUpdate(null, [], { sessions: [], activeSessionId: "", streaming: false, statusText: "已就绪" });
+      const extra = {
+        sessions: [],
+        activeSessionId: "",
+        streaming: false,
+        statusText: "已就绪",
+        batchParse: getBatchParseSnapshot(),
+      };
+      if (!fromLibraryPage) extra.batchParsePrompt = null;
+      pushAgentPanelUpdate(null, [], extra);
+      if (fromLibraryPage) {
+        maybePromptBatchParseOnLibraryOpen(state.activeAgentWin || global.Zotero.getMainWindow()).catch((e) => {
+          try { global.Zotero.logError(e); } catch (_) {}
+        });
+      }
     }
   }
 
@@ -3571,7 +3992,7 @@
     const iframe = win.document.getElementById("az-agent-iframe") || state.agentPanelIframe;
     const resolved = item
       ? resolveRegularAndAttachment(item).parent
-      : getActiveReaderOrSelectedItem(win) || getSelectedCollectionOrLibraryContext(win);
+      : getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
     if (resolved) {
       state.activeAgentItem = resolved;
       if (resolved.isVirtualScope && opts && opts.forceScope && resolved.scopeKind) {
@@ -3631,7 +4052,7 @@
         else runOpen();
       });
       if (mySeq !== state.agentPanelAnimSeq) return;
-      await hydrateAgentPanel(resolved, item, iframe);
+      await hydrateAgentPanel(resolved, item, iframe, opts);
     } else {
       resetAgentPanelInlineStyles(panel);
       panel.collapsed = false;
@@ -3640,7 +4061,7 @@
         splitter.collapsed = false;
         splitter.removeAttribute("collapsed");
       }
-      await hydrateAgentPanel(resolved, item, iframe);
+      await hydrateAgentPanel(resolved, item, iframe, opts);
     }
   }
 
@@ -4049,11 +4470,11 @@
       popup.appendChild(mi);
     };
 
-    addItem("agent-zotero-mi-open", "打开 Markdown 双语对照阅读", (it) => openMarkdownReader(it));
-    addItem("agent-zotero-mi-translate", "打开并立即翻译全文", (it) =>
+    addItem("agent-zotero-mi-open", "双语阅读", (it) => openMarkdownReader(it));
+    addItem("agent-zotero-mi-translate", "翻译全文", (it) =>
       openMarkdownReader(it, { autoTranslate: true }),
     );
-    addItem("agent-zotero-mi-summary", "生成全文导读并存入子笔记", async (it) => {
+    addItem("agent-zotero-mi-summary", "生成导读", async (it) => {
       const { parent, attachment } = resolveRegularAndAttachment(it);
       if (!parent) return;
       notify("Agent-Zotero", "正在后台调用 CLI 生成导读…");
@@ -4073,7 +4494,7 @@
         notify("Agent-Zotero", `导读生成失败：${e.message || e}`, true);
       }
     });
-    addItem("agent-zotero-mi-prefs", "Agent-Zotero 设置…", () => openPreferences());
+    addItem("agent-zotero-mi-prefs", "插件设置", () => openPreferences());
 
     menu.appendChild(popup);
     itemMenu.appendChild(menu);
@@ -4717,8 +5138,8 @@
         if (isOpen) {
           closeAgentPanel(win);
         } else {
-          const target = getActiveReaderOrSelectedItem(win) || getSelectedCollectionOrLibraryContext(win);
-          openAgentPanel(target, win);
+          const target = getSelectedCollectionOrLibraryContext(win);
+          openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
         }
       });
       if (anchor && typeof toolbar.insertBefore === "function") {
@@ -4752,7 +5173,7 @@
     mi.setAttribute("image", getURI("icons", "icon-16.svg"));
     mi.addEventListener("command", () => {
       const ctx = getSelectedCollectionOrLibraryContext(win);
-      if (ctx) openAgentPanel(ctx, win, { forceScope: true });
+      if (ctx) openAgentPanel(ctx, win, { forceScope: true, fromLibraryPage: true });
     });
     menu.appendChild(mi);
     const prev = state.windowCleanup.get(win) || [];
@@ -4818,7 +5239,6 @@
     }
 
     await registerPrefsPane();
-    registerItemPaneSection();
     try {
       registerReaderListeners();
     } catch (e) {
@@ -4845,7 +5265,7 @@
               const win = global.Zotero.getMainWindow();
               const panel = win && win.document && win.document.getElementById("az-agent-panel");
               if (!panel || panel.collapsed) return;
-              const item = getActiveReaderOrSelectedItem(win) || getSelectedCollectionOrLibraryContext(win);
+              const item = getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
               if (item) openAgentPanel(item, win);
             },
           },
@@ -4876,6 +5296,12 @@
   }
 
   function shutdown() {
+    try {
+      stopBatchParse();
+    } catch (e) {}
+    state.batchParseJob = null;
+    state.pendingBatchParsePrompt = null;
+
     for (const key of Array.from(state.activeRuns.keys())) {
       abortRun(key);
     }
@@ -5018,6 +5444,7 @@
       const qps = getEffectiveQuickPrompts();
       pushAgentPanelUpdate(state.activeAgentItem, null, {
         quickPrompts: qps,
+        literatureReviewLabel: getLiteratureReviewSpec(state.activeAgentItem).label,
       });
       for (const k of state.openTabs.keys()) {
         emitToTab(k, "prompts-updated", { quickPrompts: qps });
@@ -5081,7 +5508,7 @@
       const win = state.activeAgentWin || global.Zotero.getMainWindow();
       const bridge = state.agentPanelBridge || createAgentPanelBridge(win);
       state.agentPanelBridge = bridge;
-      const item = state.activeAgentItem || getActiveReaderOrSelectedItem(win);
+      const item = state.activeAgentItem || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
       let msgs = [];
       if (item) {
         state.activeAgentItem = item;
@@ -5090,7 +5517,13 @@
       const theme = resolveReadingTheme();
       const backend = prefs.cliBackend || "claude";
       const customTemplate = prefs.customTemplate || "";
-      const libraryScope = prefs.libraryScope || "item";
+      const isVirtualScope = Boolean(item && item.isVirtualScope);
+      const scopeKind = (item && item.scopeKind) || "item";
+      const literatureReviewLabel = getLiteratureReviewSpec(item).label;
+      let libraryScope = prefs.libraryScope || "item";
+      if (isVirtualScope && libraryScope === "item") {
+        libraryScope = scopeKind === "collection" ? "collection" : "library";
+      }
       const fontSize = Number(prefs.defaultFontSize) || 24;
       const lineHeight = Number(prefs.readerLineHeight) || 1.8;
       const font = prefs.readerFont || "serif";
@@ -5123,6 +5556,9 @@
         theme,
         itemKey: item ? item.key : "",
         title: item ? getItemTitle(item) : "",
+        isVirtualScope,
+        scopeKind,
+        literatureReviewLabel,
         backend,
         model,
         thinking,
@@ -5139,12 +5575,17 @@
         messages: msgs,
         streaming: running,
         statusText: running ? "思考中…" : "已就绪",
+        batchParsePrompt: state.pendingBatchParsePrompt || null,
+        batchParse: getBatchParseSnapshot(),
       };
       if (pendingQuote) snapshot.pendingQuote = pendingQuote;
       return {
         bridge,
         md: MD,
         theme,
+        isVirtualScope,
+        scopeKind,
+        literatureReviewLabel,
         backend,
         model,
         thinking,
