@@ -1057,7 +1057,8 @@ with zipfile.ZipFile(${JSON.stringify(xpiPath)}) as z:
   const { names, manifest } = JSON.parse(listOut);
   const zApp = manifest.applications?.zotero || {};
   assert.equal(manifest.name, "Zotero-Agent-Zotero");
-  assert.equal(manifest.version, "0.99.0");
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
+  assert.equal(manifest.version, pkgVersion);
   assert.equal(zApp.id, "zotero-agent-mcp@yjy.dev");
   assert.ok(zApp.update_url, "Zotero 11 requires applications.zotero.update_url");
   assert.equal(new URL(zApp.update_url).protocol, "https:");
