@@ -4737,6 +4737,18 @@
     return null;
   }
 
+  function clampAgentPanelWidth(win, rawWidth) {
+    let winW = 1280;
+    try {
+      const iw = win && Number(win.innerWidth);
+      if (Number.isFinite(iw) && iw >= 400) winW = iw;
+    } catch (e) {}
+    const maxAllowed = Math.max(280, Math.min(720, Math.floor(winW * 0.45)));
+    const parsed = Number(rawWidth);
+    const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 380;
+    return Math.round(Math.max(280, Math.min(maxAllowed, base)));
+  }
+
   function ensureAgentPanel(win) {
     const doc = win && win.document;
     if (!doc) return null;
@@ -4746,6 +4758,9 @@
     const ctxBox = doc.getElementById("zotero-context-pane");
     const hostParent = ctxBox && ctxBox.parentNode;
     if (!hostParent) return null;
+    try {
+      if (ctxBox.style && !ctxBox.style.minWidth) ctxBox.style.minWidth = "0px";
+    } catch (e) {}
 
     const splitter = doc.createXULElement("splitter");
     splitter.id = "az-agent-splitter";
@@ -4757,9 +4772,9 @@
     panel = doc.createXULElement("vbox");
     panel.id = "az-agent-panel";
     panel.setAttribute("collapsed", "true");
-    const width = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
+    const width = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:280px;max-width:960px;width:${width}px;flex:0 0 auto;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
+    panel.style.cssText = `min-width:280px;max-width:45vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -4773,7 +4788,7 @@
       ev.stopPropagation();
       const startX = ev.screenX;
       const rect = panel.getBoundingClientRect();
-      const startW = Math.round((rect && rect.width) || Number(Prefs.get("agentPanelWidth")) || 380);
+      const startW = clampAgentPanelWidth(win, (rect && rect.width) || Prefs.get("agentPanelWidth"));
       let latestW = startW;
       splitter.dataset.azDragging = "1";
       splitter.style.background = "rgba(127, 127, 127, 0.35)";
@@ -4783,7 +4798,7 @@
       const onMove = (moveEv) => {
         moveEv.preventDefault();
         const delta = startX - moveEv.screenX;
-        latestW = Math.round(Math.max(280, Math.min(960, startW + delta)));
+        latestW = clampAgentPanelWidth(win, startW + delta);
         panel.style.width = `${latestW}px`;
         panel.style.flexBasis = `${latestW}px`;
         panel.setAttribute("width", String(latestW));
@@ -4818,7 +4833,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win2`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win3`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
@@ -4983,7 +4998,8 @@
     panel.style.zIndex = "25";
     panel.style.pointerEvents = "";
     panel.style.margin = "0";
-    panel.style.flex = "0 0 auto";
+    panel.style.flexGrow = "0";
+    panel.style.flexShrink = "0";
     panel.style.isolation = "isolate";
   }
 
@@ -5043,12 +5059,14 @@
       const mySeq = ps ? ++ps.animSeq : ++state.agentPanelAnimSeq;
       const activeReaderKey = getActiveReaderTabKey(win);
       if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-begin", {});
-      const targetW = Math.max(280, Math.min(960, Number(Prefs.get("agentPanelWidth")) || 380));
+      const targetW = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
       resetAgentPanelInlineStyles(panel);
       panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
       panel.style.transition = "none";
       panel.style.minWidth = "280px";
+      panel.style.maxWidth = "45vw";
       panel.style.width = `${targetW}px`;
+      panel.style.flex = `0 0 ${targetW}px`;
       panel.setAttribute("width", String(targetW));
       panel.style.opacity = "0";
       panel.style.transform = "translate3d(100%, 0, 0)";
@@ -5098,14 +5116,15 @@
   }
 
   function setAgentPanelWidth(px, ownerWin) {
-    const next = Math.round(Math.max(280, Math.min(960, Number(px) || 380)));
+    const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
+    const next = clampAgentPanelWidth(win, px);
     Prefs.set("agentPanelWidth", next);
     try {
-      const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
       const panel = win && win.document && win.document.getElementById("az-agent-panel");
       if (panel) {
         panel.setAttribute("width", String(next));
         panel.style.width = `${next}px`;
+        panel.style.flexBasis = `${next}px`;
       }
     } catch (e) {}
     return next;
