@@ -4743,10 +4743,49 @@
       const iw = win && Number(win.innerWidth);
       if (Number.isFinite(iw) && iw >= 400) winW = iw;
     } catch (e) {}
-    const maxAllowed = Math.max(280, Math.min(720, Math.floor(winW * 0.45)));
+    const maxAllowed = Math.max(280, Math.min(560, Math.floor(winW * 0.40)));
     const parsed = Number(rawWidth);
     const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 380;
     return Math.round(Math.max(280, Math.min(maxAllowed, base)));
+  }
+
+  function applyHostFlexShrink(doc, active) {
+    if (!doc) return;
+    try {
+      const tabsDeck = doc.getElementById("tabs-deck");
+      const ctxBox = doc.getElementById("zotero-context-pane");
+      const hostParent = ctxBox && ctxBox.parentNode;
+      if (active) {
+        if (tabsDeck && tabsDeck.style) {
+          if (tabsDeck.dataset && tabsDeck.dataset.azOrigMinW === undefined) {
+            tabsDeck.dataset.azOrigMinW = tabsDeck.style.minWidth || "";
+            tabsDeck.dataset.azOrigOverflow = tabsDeck.style.overflow || "";
+          }
+          tabsDeck.style.minWidth = "0px";
+          tabsDeck.style.overflow = "hidden";
+        }
+        if (ctxBox && ctxBox.style) {
+          if (ctxBox.dataset && ctxBox.dataset.azOrigMinW === undefined) {
+            ctxBox.dataset.azOrigMinW = ctxBox.style.minWidth || "";
+          }
+          ctxBox.style.minWidth = "0px";
+        }
+        if (hostParent && hostParent.style) {
+          hostParent.style.overflow = "hidden";
+        }
+      } else {
+        if (tabsDeck && tabsDeck.style && tabsDeck.dataset && tabsDeck.dataset.azOrigMinW !== undefined) {
+          tabsDeck.style.minWidth = tabsDeck.dataset.azOrigMinW;
+          tabsDeck.style.overflow = tabsDeck.dataset.azOrigOverflow || "";
+          delete tabsDeck.dataset.azOrigMinW;
+          delete tabsDeck.dataset.azOrigOverflow;
+        }
+        if (ctxBox && ctxBox.style && ctxBox.dataset && ctxBox.dataset.azOrigMinW !== undefined) {
+          ctxBox.style.minWidth = ctxBox.dataset.azOrigMinW;
+          delete ctxBox.dataset.azOrigMinW;
+        }
+      }
+    } catch (e) {}
   }
 
   function ensureAgentPanel(win) {
@@ -4758,9 +4797,6 @@
     const ctxBox = doc.getElementById("zotero-context-pane");
     const hostParent = ctxBox && ctxBox.parentNode;
     if (!hostParent) return null;
-    try {
-      if (ctxBox.style && !ctxBox.style.minWidth) ctxBox.style.minWidth = "0px";
-    } catch (e) {}
 
     const splitter = doc.createXULElement("splitter");
     splitter.id = "az-agent-splitter";
@@ -4774,7 +4810,7 @@
     panel.setAttribute("collapsed", "true");
     const width = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:280px;max-width:45vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
+    panel.style.cssText = `min-width:280px;max-width:40vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -4833,7 +4869,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win3`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win4`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
@@ -5047,6 +5083,7 @@
       }
     }
     syncLibraryToolbarBtnState(win, true);
+    applyHostFlexShrink(win.document, true);
     const wasCollapsed =
       Boolean(panel.collapsed) ||
       panel.getAttribute("collapsed") === "true" ||
@@ -5064,7 +5101,7 @@
       panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
       panel.style.transition = "none";
       panel.style.minWidth = "280px";
-      panel.style.maxWidth = "45vw";
+      panel.style.maxWidth = "40vw";
       panel.style.width = `${targetW}px`;
       panel.style.flex = `0 0 ${targetW}px`;
       panel.setAttribute("width", String(targetW));
@@ -5139,10 +5176,12 @@
     if (panel.collapsed || panel.getAttribute("collapsed") === "true") {
       if (splitter) splitter.collapsed = true;
       syncLibraryToolbarBtnState(win, false);
+    applyHostFlexShrink(win.document, false);
       return;
     }
     if (panel.dataset && panel.dataset.azClosing === "1") return;
     syncLibraryToolbarBtnState(win, false);
+    applyHostFlexShrink(win.document, false);
     const ps = getPanelState(win, true);
     const mySeq = ps ? ++ps.animSeq : ++state.agentPanelAnimSeq;
     cancelAgentPanelAnim(win);
