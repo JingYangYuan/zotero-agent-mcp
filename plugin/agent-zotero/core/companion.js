@@ -4743,47 +4743,38 @@
       const iw = win && Number(win.innerWidth);
       if (Number.isFinite(iw) && iw >= 400) winW = iw;
     } catch (e) {}
-    const maxAllowed = Math.max(280, Math.min(560, Math.floor(winW * 0.40)));
+    const maxAllowed = Math.max(260, Math.min(520, Math.floor(winW * 0.36)));
     const parsed = Number(rawWidth);
-    const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 380;
-    return Math.round(Math.max(280, Math.min(maxAllowed, base)));
+    const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 360;
+    return Math.round(Math.max(260, Math.min(maxAllowed, base)));
   }
 
   function applyHostFlexShrink(doc, active) {
     if (!doc) return;
+    const STYLE_ID = "az-host-layout-style";
     try {
-      const tabsDeck = doc.getElementById("tabs-deck");
-      const ctxBox = doc.getElementById("zotero-context-pane");
-      const hostParent = ctxBox && ctxBox.parentNode;
-      if (active) {
-        if (tabsDeck && tabsDeck.style) {
-          if (tabsDeck.dataset && tabsDeck.dataset.azOrigMinW === undefined) {
-            tabsDeck.dataset.azOrigMinW = tabsDeck.style.minWidth || "";
-            tabsDeck.dataset.azOrigOverflow = tabsDeck.style.overflow || "";
-          }
-          tabsDeck.style.minWidth = "0px";
-          tabsDeck.style.overflow = "hidden";
-        }
-        if (ctxBox && ctxBox.style) {
-          if (ctxBox.dataset && ctxBox.dataset.azOrigMinW === undefined) {
-            ctxBox.dataset.azOrigMinW = ctxBox.style.minWidth || "";
-          }
-          ctxBox.style.minWidth = "0px";
-        }
-        if (hostParent && hostParent.style) {
-          hostParent.style.overflow = "hidden";
-        }
-      } else {
-        if (tabsDeck && tabsDeck.style && tabsDeck.dataset && tabsDeck.dataset.azOrigMinW !== undefined) {
-          tabsDeck.style.minWidth = tabsDeck.dataset.azOrigMinW;
-          tabsDeck.style.overflow = tabsDeck.dataset.azOrigOverflow || "";
-          delete tabsDeck.dataset.azOrigMinW;
-          delete tabsDeck.dataset.azOrigOverflow;
-        }
-        if (ctxBox && ctxBox.style && ctxBox.dataset && ctxBox.dataset.azOrigMinW !== undefined) {
-          ctxBox.style.minWidth = ctxBox.dataset.azOrigMinW;
-          delete ctxBox.dataset.azOrigMinW;
-        }
+      const existing = doc.getElementById(STYLE_ID);
+      if (!active) {
+        if (existing && typeof existing.remove === "function") existing.remove();
+        return;
+      }
+      if (existing) return;
+      const style = doc.createElementNS
+        ? doc.createElementNS("http://www.w3.org/1999/xhtml", "style")
+        : doc.createElement("style");
+      style.id = STYLE_ID;
+      style.textContent = [
+        "#zotero-pane-stack > hbox { min-width: 0 !important; overflow: hidden !important; }",
+        "#tabs-deck { min-width: 0 !important; flex: 1 1 0px !important; overflow: hidden !important; }",
+        ":is(#zotero-collections-pane, .zotero-collections-pane) { min-width: 140px !important; }",
+        ":is(#zotero-items-pane-container, .zotero-items-pane-container, #zotero-items-pane, .zotero-items-pane) { min-width: 240px !important; }",
+        ":is(#zotero-items-toolbar, .zotero-items-toolbar) { min-width: 0 !important; overflow: hidden !important; }",
+        ":is(#zotero-tb-search, .zotero-tb-search) { min-width: 60px !important; flex: 1 1 80px !important; }",
+        "#zotero-context-pane { min-width: 0 !important; }",
+      ].join("\n");
+      const target = doc.head || doc.documentElement;
+      if (target && typeof target.appendChild === "function") {
+        target.appendChild(style);
       }
     } catch (e) {}
   }
@@ -4810,7 +4801,7 @@
     panel.setAttribute("collapsed", "true");
     const width = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:280px;max-width:40vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
+    panel.style.cssText = `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -4869,7 +4860,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win4`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win5`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
@@ -5100,8 +5091,8 @@
       resetAgentPanelInlineStyles(panel);
       panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
       panel.style.transition = "none";
-      panel.style.minWidth = "280px";
-      panel.style.maxWidth = "40vw";
+      panel.style.minWidth = "260px";
+      panel.style.maxWidth = "36vw";
       panel.style.width = `${targetW}px`;
       panel.style.flex = `0 0 ${targetW}px`;
       panel.setAttribute("width", String(targetW));
