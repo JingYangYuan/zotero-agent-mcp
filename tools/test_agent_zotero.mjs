@@ -2930,4 +2930,175 @@ await test("Collection selection auto-switches open companion & Zotero 11 multi-
   assert.equal(w1.toolbar.children.filter((c) => String(c.className).includes("az-lib-companion-btn")).length, 0);
 });
 
+await test("reader.js footnote map prevents per-page cross-matching, supports legacy caches, cross-page continuation & endnotes", () => {
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const start = readerJs.indexOf("  const CIRCLED_DIGITS =");
+  const end = readerJs.indexOf("  function closeFootnotePopover()");
+  assert.ok(start > 0 && end > start, "could not slice footnote helpers from reader.js");
+
+  const makeNode = (type, value = "") => ({
+    nodeType: type,
+    nodeValue: value,
+    parentElement: null,
+    children: [],
+    replaceWith(frag) {
+      const parent = this.parentElement;
+      if (!parent) return;
+      const idx = parent.children.indexOf(this);
+      if (idx === -1) return;
+      const items = frag.nodeType === 11 ? frag.children : [frag];
+      for (const it of items) it.parentElement = parent;
+      parent.children.splice(idx, 1, ...items);
+    },
+  });
+  const makeEl = (tag) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: "",
+      dataset: {},
+      textContent: "",
+      title: "",
+      children: [],
+      parentElement: null,
+      classList: { contains: (c) => el.className.split(/\s+/).includes(c) },
+      closest: (sel) => (sel.split(/\s*,\s*/).some((s) => s === el.tagName.toLowerCase()) ? el : null),
+      addEventListener() {},
+      appendChild(child) {
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const fakeDoc = {
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (v) => makeNode(3, v),
+    createDocumentFragment: () => {
+      const frag = {
+        nodeType: 11,
+        children: [],
+        appendChild(c) {
+          frag.children.push(c);
+          return c;
+        },
+      };
+      return frag;
+    },
+    createTreeWalker: (root) => {
+      const nodes = [];
+      const walk = (node) => {
+        for (const c of node.children || []) {
+          if (c.nodeType === 3) nodes.push(c);
+          else walk(c);
+        }
+      };
+      walk(root);
+      let idx = 0;
+      return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+    },
+  };
+  const fnCtx = {
+    document: fakeDoc,
+    Node: { TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    Map,
+    Set,
+    RegExp,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    parseInt,
+    Boolean,
+    openFootnotePopover() {},
+  };
+  vm.runInContext(
+    `${readerJs.slice(start, end)}\nglobalThis.FN = { buildFootnoteMap, lookupFootnote, enhanceFootnotesInEl };`,
+    vm.createContext(fnCtx),
+  );
+  const { buildFootnoteMap, lookupFootnote, enhanceFootnotesInEl } = fnCtx.FN;
+
+  // 1. Per-page restarting numbering: p.1 ①, p.2 ①, p.3 ① exact match; deleting p.1 ① and p.3 ① must NOT cross-match p.2 ①
+  const basePerPage = [
+    { id: "p1_body", page: 1, type: "paragraph", text: "正文一①以及补充②。" },
+    { id: "fn_p1_1", page: 1, type: "footnote", text: "① 第一页第一注。" },
+    { id: "fn_p1_2", page: 1, type: "footnote", text: "② 第一页第二注。" },
+    { id: "p2_body", page: 2, type: "paragraph", text: "正文二①以及补充②。" },
+    { id: "fn_p2_1", page: 2, type: "footnote", text: "① 第二页第一注。" },
+    { id: "fn_p2_2", page: 2, type: "footnote", text: "② 第二页第二注。" },
+    { id: "p3_body", page: 3, type: "paragraph", text: "正文三①。" },
+    { id: "fn_p3_1", page: 3, type: "footnote", text: "① 第三页第一注。" },
+  ];
+  const fullMap = buildFootnoteMap(basePerPage);
+  assert.equal(fullMap.isPerPage, true);
+  assert.equal(lookupFootnote(fullMap, 1, "①")?.id, "fn_p1_1");
+  assert.equal(lookupFootnote(fullMap, 2, "①")?.id, "fn_p2_1");
+  assert.equal(lookupFootnote(fullMap, 3, "①")?.id, "fn_p3_1");
+
+  const deletedMap = buildFootnoteMap(basePerPage.filter((b) => b.id !== "fn_p1_1" && b.id !== "fn_p3_1"));
+  assert.equal(deletedMap.isPerPage, true, "remaining p.1/p.2 duplicate ② keeps per-page mode active");
+  assert.equal(lookupFootnote(deletedMap, 1, "①"), null, "missing p.1 ① must NOT cross-match p.2 ①");
+  assert.equal(lookupFootnote(deletedMap, 3, "①"), null, "missing p.3 ① must NOT cross-match p.2 ①");
+  assert.equal(lookupFootnote(deletedMap, 2, "①")?.id, "fn_p2_1");
+
+  // 2. Legacy cache compatibility: reference/paragraph circled, quote footnote, inline split, questionnaire exclusion, Roman ^i^
+  const legacyMap = buildFootnoteMap([
+    { id: "leg_ref", page: 1, type: "reference", text: "① 旧缓存误标为 reference 的脚注。" },
+    { id: "leg_para", page: 1, type: "paragraph", text: "② 旧缓存误标为 paragraph 的脚注。" },
+    { id: "leg_q1", page: 1, type: "quote", text: "> ③ 引用块脚注。" },
+    { id: "leg_q2", page: 1, type: "quote", text: "> \\* 星号引用注释。" },
+    { id: "leg_inline", page: 2, type: "paragraph", text: "① 第一条行内脚注。② 第二条行内脚注。" },
+    { id: "leg_opt1", page: 2, type: "paragraph", text: "① 是 ② 否 ③ 不知道" },
+    { id: "leg_opt2", page: 2, type: "paragraph", text: "⑥ 其他" },
+    { id: "leg_rom1", page: 3, type: "footnote", text: "i First roman note." },
+    { id: "leg_rom3", page: 3, type: "footnote", text: "iii Third roman note." },
+  ]);
+  assert.equal(lookupFootnote(legacyMap, 1, "①")?.id, "leg_ref");
+  assert.equal(lookupFootnote(legacyMap, 1, "②")?.id, "leg_para");
+  assert.equal(lookupFootnote(legacyMap, 1, "③")?.id, "leg_q1");
+  assert.equal(lookupFootnote(legacyMap, 1, "③")?.text, "引用块脚注。");
+  assert.equal(lookupFootnote(legacyMap, 1, "*")?.id, "leg_q2");
+  assert.equal(lookupFootnote(legacyMap, 2, "①")?.id, "leg_inline");
+  assert.equal(lookupFootnote(legacyMap, 2, "②")?.id, "leg_inline_1");
+  assert.equal(legacyMap.hiddenIds.has("leg_opt1"), false, "questionnaire choice line must not be absorbed");
+  assert.equal(legacyMap.hiddenIds.has("leg_opt2"), false, "short questionnaire option must not be absorbed");
+  assert.equal(lookupFootnote(legacyMap, 3, "i")?.id, "leg_rom1");
+  assert.equal(lookupFootnote(legacyMap, 3, "iii")?.id, "leg_rom3");
+
+  // enhanceFootnotesInEl: strict lowercase paired ^i^..^xx^ converts when backed; x^2 / a^i / ^I^ / unbacked ^v^ stay intact
+  const root = makeEl("div");
+  root.appendChild(makeNode(3, "platform^i^ and ^iii^ vs x^2, a^i, ^I^, ^v^"));
+  enhanceFootnotesInEl(root, 3, legacyMap);
+  const buttons = root.children.filter((c) => c.tagName === "SUP").map((s) => s.children[0]?.textContent);
+  assert.deepEqual(Array.from(buttons), ["i", "iii"]);
+  const plainText = root.children.filter((c) => c.nodeType === 3).map((t) => t.nodeValue).join("");
+  assert.ok(plainText.includes("x^2, a^i, ^I^, ^v^"), `unexpected plain text: ${plainText}`);
+
+  // 3. Per-page cross-page continuation: allowed when p+1 has same number and NO inline marker on p+1 body
+  const contAllowedMap = buildFootnoteMap([
+    { id: "cp1_b", page: 1, type: "paragraph", text: "正文一①以及②。" },
+    { id: "cp1_2", page: 1, type: "footnote", text: "② 第一页第二注。" },
+    { id: "cp2_b", page: 2, type: "paragraph", text: "第二页正文不含首号标记，但有②标记。" },
+    { id: "cp2_1", page: 2, type: "footnote", text: "① 续到第二页的第一注。" },
+    { id: "cp2_2", page: 2, type: "footnote", text: "② 第二页第二注。" },
+  ]);
+  assert.equal(contAllowedMap.isPerPage, true);
+  assert.equal(lookupFootnote(contAllowedMap, 1, "①")?.id, "cp2_1", "should allow p+1 continuation when p+1 body lacks inline marker");
+
+  // 4. Continuous / endnote mode (no restart, or duplicate with >=11 highNum) keeps byGlobal fallback
+  const endnoteMap = buildFootnoteMap([
+    { id: "en_body", page: 2, type: "paragraph", text: "See note ② and note ⑫." },
+    { id: "en_2", page: 15, type: "footnote", text: "② Endnote two." },
+    { id: "en_12", page: 15, type: "footnote", text: "12 Endnote twelve." },
+    { id: "en_dup", page: 16, type: "footnote", text: "② OCR-truncated endnote twenty-two." },
+  ]);
+  assert.equal(endnoteMap.isPerPage, false, "highNum >= 11 must prevent false per-page mode");
+  assert.equal(lookupFootnote(endnoteMap, 2, "②")?.id, "en_2", "endnote mode must keep byGlobal fallback");
+  assert.equal(lookupFootnote(endnoteMap, 2, "12")?.id, "en_12");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

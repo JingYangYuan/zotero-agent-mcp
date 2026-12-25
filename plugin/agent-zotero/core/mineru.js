@@ -473,7 +473,8 @@
     if (!t) return false;
     const m =
       t.match(/^\$\^\s*\{?\s*(\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$\s*([\s\S]+)$/) ||
-      t.match(/^<sup[^>]*>\s*(\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>\s*([\s\S]+)$/i);
+      t.match(/^<sup[^>]*>\s*(\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>\s*([\s\S]+)$/i) ||
+      t.match(/^([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}|[∗†‡])\s+([A-Z\u3400-\u9fff][\s\S]+)$/);
     if (!m) return false;
     const tok = m[1];
     const rest = m[2].trim();
@@ -485,9 +486,91 @@
     return true;
   }
 
+  function isNotesHeading(raw) {
+    if (RepairRules && typeof RepairRules.isNotesHeading === "function") {
+      return RepairRules.isNotesHeading(raw);
+    }
+    return /^(?:注释|尾注|注解|注脚|endnotes?|notes?|footnotes?)\s*[:：]?$/i.test(String(raw || "").trim());
+  }
+
+  function isRefBoilerplateSubheading(raw) {
+    if (RepairRules && typeof RepairRules.isReferenceBoilerplateSubheading === "function") {
+      return RepairRules.isReferenceBoilerplateSubheading(raw);
+    }
+    return /^All\s+[A-Za-z][A-Za-z0-9\s&-]{0,40}\s+publications\s+are\s+available\s+at\b/i.test(String(raw || "").trim());
+  }
+
+  function isCircledFootnoteLine(raw, options = {}) {
+    if (RepairRules && typeof RepairRules.isCircledFootnoteLine === "function") {
+      return RepairRules.isCircledFootnoteLine(raw, options);
+    }
+    return /^[①-⑳]\s*\S/.test(String(raw || "").replace(/^>\s*/, "").trim());
+  }
+
+  function isFootnoteQuoteLine(raw) {
+    if (RepairRules && typeof RepairRules.isFootnoteQuoteLine === "function") {
+      return RepairRules.isFootnoteQuoteLine(raw);
+    }
+    const t = String(raw || "").replace(/^>\s*/, "").trim();
+    if (!t) return false;
+    if (isCircledFootnoteLine(t)) return true;
+    if (/^(?:\\?\*|∗|†|‡)\s*[A-Z\u3400-\u9fff]/.test(t)) return true;
+    const nm = t.match(/^(\d{1,3})\s+[A-Z]/);
+    return Boolean(nm && parseInt(nm[1], 10) >= 1 && parseInt(nm[1], 10) <= 250);
+  }
+
+  function isBioOrMetaLine(raw) {
+    if (RepairRules && typeof RepairRules.isBioOrMetaLine === "function") {
+      return RepairRules.isBioOrMetaLine(raw);
+    }
+    return /^(?:DOI\s*[:：]\s*10\.\d{4,}\/|数据来源\s*[:：]|资料来源\s*[:：]|【?责任编辑[:：]|作者简介[:：])/.test(String(raw || "").trim());
+  }
+
+  function isBareUrlLine(raw) {
+    const t = String(raw || "").trim();
+    return /^https?:\/\/\S+(?:\s+\(accessed\b[^)]{0,40}\))?[.,;]?$/i.test(t);
+  }
+
+  function splitGluedCircledFootnotes(raw) {
+    const src = String(raw || "").trim();
+    if (!src || !/[①-⑳]/.test(src)) return [src];
+    // Never split questionnaire choice lists (e.g. "① 是 ② 否")
+    if (/^[①-⑳]\s*[^。\n；！？]{1,16}\s+[②-⑳]\s*[^。\n；！？]{1,16}(?:\s|$)/.test(src)) return [src];
+    // Split on newlines before a circled digit, and after sentence-ending punctuation before ②-⑳
+    const parts = [];
+    for (const line of src.split(/\r?\n+\s*(?=[①-⑳])/)) {
+      const sub = line
+        .split(/(?<=[。；！？])\s*(?=[②-⑳](?:\s|[\u3400-\u9fffA-Za-z《“‘「]))/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      for (const s of sub) parts.push(s);
+    }
+    return parts.length >= 2 && parts.every((p) => p.length >= 4) ? parts : [src];
+  }
+
+  function computeTitleGuess(blocks, fallback = "") {
+    const h1 = (blocks || []).find((b) => b && b.type === "heading" && b.level === 1);
+    let raw = (h1 && h1.text) || "";
+    if (!raw && !fallback) {
+      const first = (blocks || [])[0];
+      if (
+        first &&
+        first.type === "heading" &&
+        first.text &&
+        first.text.length >= 4 &&
+        !isRefHeading(first.text) &&
+        !isNotesHeading(first.text) &&
+        !isNoiseFurniture(first.text)
+      ) {
+        raw = first.text;
+      }
+    }
+    return stripTitleFootnoteMarker(String(raw || fallback || "").replace(/\\\*/g, "*"));
+  }
+
   function stripTitleFootnoteMarker(raw) {
     return String(raw || "")
-      .replace(/(?:\$\^\{[^}]*\}\$|<sup>[^<]*<\/sup>|\\\*|[*†‡]|\[\d{1,2}\])+\s*$/gi, "")
+      .replace(/(?:\$\^\{[^}]*\}\$|<sup>[^<]*<\/sup>|\\\*|[*∗†‡]|\[\s*(?:\d{1,2}|[*∗†‡])\s*\])+\s*$/gi, "")
       .trim();
   }
 
@@ -906,6 +989,16 @@
       needSyntheticHeading = true;
     }
 
+    // Recompute startPage from actual anchor position when no existing ref heading was found
+    // (prevents p.64/p.51 trailing tables from stamping their page onto earlier References, e.g. XVI83NI8 / LDSIJWWS)
+    let resolvedStartPage = startPage;
+    if (refIdx === -1 && insertAt < blocks.length) {
+      const anchorBlk = blocks[Math.max(0, insertAt - 1)];
+      if (anchorBlk && anchorBlk.page) {
+        resolvedStartPage = anchorBlk.page;
+      }
+    }
+
     // Replace only blocks that strictly belong to the truncated/orphan reference set
     const isRefStub = (b, idx) => {
       if (!b || b.type === "figure" || b.type === "table" || b.type === "heading") return false;
@@ -966,7 +1059,7 @@
       const hTitle = hasCjk ? "参考文献" : "References";
       built.push({
         id: `b${String(maxNum).padStart(4, "0")}`,
-        page: startPage,
+        page: resolvedStartPage,
         type: "heading",
         level: 2,
         section: hTitle,
@@ -976,7 +1069,7 @@
     }
     for (const r of recovered) {
       maxNum++;
-      built.push(Object.assign({ id: `b${String(maxNum).padStart(4, "0")}` }, r));
+      built.push(Object.assign({ id: `b${String(maxNum).padStart(4, "0")}` }, r, { page: resolvedStartPage }));
     }
 
     return {
@@ -1143,14 +1236,22 @@
       }
       if (anchorIdx === -2) anchorIdx = blocks.length - 1;
 
-      const anchorPage = (anchorIdx >= 0 && blocks[anchorIdx] && blocks[anchorIdx].page) || (blocks[blocks.length - 1] && blocks[blocks.length - 1].page) || 1;
+      // Never allow trailing-half chunks (refs/index/cover-back) to jump into the first half / index 0
+      if (run.start >= chunks.length * 0.5 && anchorIdx < Math.floor(blocks.length * 0.5)) {
+        anchorIdx = blocks.length - 1;
+      }
+
+      const anchorPage =
+        anchorIdx < 0
+          ? (blocks[0] && blocks[0].page) || 1
+          : (blocks[anchorIdx] && blocks[anchorIdx].page) || (blocks[blocks.length - 1] && blocks[blocks.length - 1].page) || 1;
       const list = insertions.get(anchorIdx) || [];
       inRefRun = false;
       for (let k = run.start; k <= run.end; k++) {
         const ch = chunks[k];
         if (ch.type === "figure" || ch.type === "code") continue;
         const rawClean = sanitizeMineruText(ch.raw).trim();
-        if (!rawClean) continue;
+        if (!rawClean || isNoiseFurniture(rawClean) || (CNKI_WATERMARK_RE.test(rawClean) && rawClean.length < 220)) continue;
         maxNum++;
         if (ch.type === "heading") {
           const hm = rawClean.match(/^(#{1,6})\s+(.*)$/);
@@ -1309,8 +1410,10 @@
     // 1. Split glued reference blobs first (e.g. CNKI footnote block containing 30+ \n-separated refs)
     // and strip CNKI copyright watermarks & publisher SGML margin clusters.
     let working = doc.blocks.slice();
+    const hasRefHeading = working.some((b) => b && b.type === "heading" && isRefHeading(b.text));
     let splitRefs = 0;
     let removedWatermarks = 0;
+    let normalizedText = 0;
     let fixedRefTypes = 0;
     {
       let maxNum = working.length;
@@ -1319,31 +1422,89 @@
         if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
       }
       let inRefSec = false;
+      let inNotesSec = false;
+      let inCircledFnRun = false;
+      let lastFnPage = -1;
       let refCountInSec = 0;
+      let curRefSecTitle = "";
+      let dirtyRefSecPollution = "";
       const expanded = [];
       for (const b of working) {
         if (!b) continue;
         let rawTxt = String(b.text || "").trim();
         let rawMd = String(b.md || rawTxt).trim();
+        const origTxtNorm = rawTxt.replace(/\s+/g, " ").trim();
+        const origMd = rawMd;
+        const hadSupCluster =
+          RepairRules &&
+          RepairRules.WATERMARK_PATTERNS &&
+          RepairRules.WATERMARK_PATTERNS.publisherSupCluster &&
+          RepairRules.WATERMARK_PATTERNS.publisherSupCluster.test(origMd);
         if (b.type === "figure") {
           const cleanCap = sanitizeMineruText(rawTxt).replace(/\s+/g, " ").trim();
           if (cleanCap !== rawTxt) {
             rawTxt = cleanCap;
-            removedWatermarks++;
+            normalizedText++;
           }
         } else if (b.type !== "code") {
           const cleanT = sanitizeMineruText(rawTxt).replace(/\s+/g, " ").trim();
           const cleanM = sanitizeMineruText(rawMd).trim();
-          if (cleanT !== rawTxt.replace(/\s+/g, " ").trim() || cleanM !== rawMd) {
-            removedWatermarks++;
+          if (cleanT !== origTxtNorm || cleanM !== origMd) {
+            normalizedText++;
+            if (hadSupCluster && !RepairRules.WATERMARK_PATTERNS.publisherSupCluster.test(cleanM)) {
+              removedWatermarks++;
+            }
             rawTxt = cleanT.replace(/^\d{1,3}\s+(Abstract\b)/i, "$1");
             rawMd = cleanM.replace(/^\d{1,3}\s+(Abstract\b)/i, "$1");
           }
         }
+        // Reset per-page circled-footnote run when moving far across pages without a Notes section
+        if (inCircledFnRun && !inNotesSec && lastFnPage !== -1 && Math.abs((b.page || 0) - lastFnPage) > 1) {
+          inCircledFnRun = false;
+        }
         if (b.type === "heading") {
-          inRefSec = isRefHeading(rawTxt) || (inRefSec && isRefSubheading(rawTxt));
-          if (!inRefSec) refCountInSec = 0;
+          if (isNoiseFurniture(rawTxt)) {
+            removedWatermarks++;
+            continue;
+          }
+          if (isRefHeading(rawTxt)) {
+            inRefSec = true;
+            inNotesSec = false;
+            inCircledFnRun = false;
+            curRefSecTitle = rawTxt;
+            dirtyRefSecPollution = "";
+          } else if (inRefSec && (isRefSubheading(rawTxt) || isRefBoilerplateSubheading(rawTxt))) {
+            // Keep inRefSec active for subheadings (中文文献/英文文献) and publisher availability banners (2WPKJYGK)
+          } else if (isNotesHeading(rawTxt)) {
+            inNotesSec = true;
+            inRefSec = false;
+            refCountInSec = 0;
+            dirtyRefSecPollution = "";
+          } else {
+            inRefSec = false;
+            inNotesSec = false;
+            refCountInSec = 0;
+            inCircledFnRun = false;
+            dirtyRefSecPollution = "";
+          }
           expanded.push(rawTxt === b.text && rawMd === b.md ? b : Object.assign({}, b, { text: rawTxt, md: rawMd }));
+          continue;
+        }
+        // Standalone Notes heading mis-typed as footnote/paragraph/reference (e.g. HWJS4TXN b0062 "注释:")
+        if (b.type !== "table" && b.type !== "figure" && rawTxt.length <= 24 && isNotesHeading(rawTxt)) {
+          inNotesSec = true;
+          inRefSec = false;
+          refCountInSec = 0;
+          fixedRefTypes++;
+          expanded.push({
+            id: b.id,
+            page: b.page || 1,
+            type: "heading",
+            level: 2,
+            section: rawTxt,
+            text: rawTxt,
+            md: `## ${rawTxt}`,
+          });
           continue;
         }
         if (b.type === "table" || b.type === "figure") {
@@ -1355,18 +1516,136 @@
         }
         if (inRefSec && isRefStopMarker(rawTxt)) {
           inRefSec = false;
+          if (isNotesHeading(rawTxt)) inNotesSec = true;
         }
         if (!rawTxt && b.type !== "figure") {
           removedWatermarks++;
           continue;
         }
-        if (isNoiseFurniture(rawTxt) || (CNKI_WATERMARK_RE.test(rawTxt) && rawTxt.length < 180)) {
+        // Strip leading "> " when checking quote blocks for watermarks or footnotes (UM7FD9GT / RT78U4FL)
+        const quoteInner = b.type === "quote" ? rawTxt.replace(/^>\s*/, "").trim() : "";
+        if (isNoiseFurniture(b.type === "quote" ? quoteInner : rawTxt) || (CNKI_WATERMARK_RE.test(rawTxt) && rawTxt.length < 180)) {
           removedWatermarks++;
           continue;
+        }
+        // Promote quote-wrapped footnotes to footnote and strip "> " prefix
+        if (b.type === "quote" && isFootnoteQuoteLine(quoteInner)) {
+          const cleanMdInner = rawMd.replace(/^>\s*/, "").trim();
+          fixedRefTypes++;
+          if (isCircledFootnoteLine(quoteInner)) {
+            inCircledFnRun = true;
+            lastFnPage = b.page || lastFnPage;
+          }
+          const parts = splitGluedCircledFootnotes(quoteInner);
+          if (parts.length >= 2) {
+            for (let pi = 0; pi < parts.length; pi++) {
+              expanded.push({
+                id: pi === 0 ? b.id : `b${String(++maxNum).padStart(4, "0")}`,
+                page: b.page || 1,
+                type: "footnote",
+                section: b.section || "",
+                text: parts[pi],
+                md: parts[pi],
+              });
+            }
+          } else {
+            expanded.push(Object.assign({}, b, { type: "footnote", text: quoteInner, md: cleanMdInner }));
+          }
+          continue;
+        }
+        // Reclassify Endnotes / Notes section entries out of reference into footnote (M8CQT45A, E6Z9I8F2, QHAVHL4P, Y7VX9VDR, UXQZE3M4, YBAR894C, ZZRD7AQ9, HWJS4TXN, L8KH2KX3, 7K7E2N8L)
+        const blockInNotes = inNotesSec || (b.section && isNotesHeading(b.section));
+        if (blockInNotes) {
+          if (isBioOrMetaLine(rawTxt) || /^\(作者[\u3400-\u9fff]/.test(rawTxt)) {
+            if (b.type === "reference") fixedRefTypes++;
+            expanded.push(Object.assign({}, b, { type: "paragraph", text: rawTxt, md: rawMd }));
+            continue;
+          }
+          const isNoteEntry =
+            b.type === "reference" ||
+            b.type === "footnote" ||
+            isCircledFootnoteLine(rawTxt, { inNotesSection: true, inFootnoteRun: true }) ||
+            /^(?:\[\d{1,3}\](?:\[\d{1,3}\])*|\d{1,3}[.、．])\s*\S/.test(rawTxt);
+          if (isNoteEntry && b.type !== "footnote") {
+            fixedRefTypes++;
+            inCircledFnRun = true;
+            lastFnPage = b.page || lastFnPage;
+            const parts = !inRefSec ? splitGluedCircledFootnotes(rawTxt) : [rawTxt];
+            if (parts.length >= 2) {
+              for (let pi = 0; pi < parts.length; pi++) {
+                expanded.push({
+                  id: pi === 0 ? b.id : `b${String(++maxNum).padStart(4, "0")}`,
+                  page: b.page || 1,
+                  type: "footnote",
+                  section: b.section || "",
+                  text: parts[pi],
+                  md: parts[pi],
+                });
+              }
+            } else {
+              expanded.push(Object.assign({}, b, { type: "footnote", text: rawTxt, md: rawMd }));
+            }
+            continue;
+          }
+        }
+        // Strip embedded dirty "## ..." heading inside a reference entry (e.g. ZZRD7AQ9 b0166) and heal polluted section on following refs
+        let blockSec = b.section || "";
+        if (b.type === "reference") {
+          const dirtyHm = rawMd.match(/\s+##+\s+([^\n]{2,80})$/);
+          if (dirtyHm) {
+            dirtyRefSecPollution = dirtyHm[1].trim();
+            rawMd = rawMd.replace(/\s+##+\s+/, " ");
+          }
+          if (dirtyRefSecPollution && blockSec === dirtyRefSecPollution) {
+            blockSec = curRefSecTitle || "参考文献";
+          }
         }
         if (b.type === "reference") {
           if (isRefHeading(rawTxt)) {
             removedWatermarks++;
+            continue;
+          }
+          // Author bio / DOI / Data source leaked into reference (2339I7X2, HWJS4TXN b0115, VUSGQG6N b0119)
+          if (isBioOrMetaLine(rawTxt) || /^\(作者[\u3400-\u9fff]/.test(rawTxt)) {
+            fixedRefTypes++;
+            expanded.push(Object.assign({}, b, { type: "paragraph", section: blockSec, text: rawTxt, md: rawMd }));
+            continue;
+          }
+          // Explicit superscript footnote inside REFERENCES (GVSEFSCN b0231/b0232, UVFLB7B3 b0158, Q8IL32JM b0053)
+          if (isExplicitSuperscriptFootnoteLine(rawTxt)) {
+            fixedRefTypes++;
+            expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
+            continue;
+          }
+          // Circled footnotes mis-typed as reference when no explicit ref heading or not in ref section (SFCVIHDU, 8VQH6TVE, 9D6QMKK8)
+          if (
+            (!inRefSec || !hasRefHeading || inCircledFnRun) &&
+            isCircledFootnoteLine(rawTxt, { inNotesSection: inNotesSec, inFootnoteRun: inCircledFnRun })
+          ) {
+            fixedRefTypes++;
+            inCircledFnRun = true;
+            lastFnPage = b.page || lastFnPage;
+            const parts = splitGluedCircledFootnotes(rawTxt);
+            if (parts.length >= 2) {
+              for (let pi = 0; pi < parts.length; pi++) {
+                expanded.push({
+                  id: pi === 0 ? b.id : `b${String(++maxNum).padStart(4, "0")}`,
+                  page: b.page || 1,
+                  type: "footnote",
+                  section: blockSec,
+                  text: parts[pi],
+                  md: parts[pi],
+                });
+              }
+            } else {
+              expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
+            }
+            continue;
+          }
+          // Continuation lines inside an active circled-footnote run mis-typed as reference (e.g. 9D6QMKK8 p11-12)
+          if (inCircledFnRun && !hasRefHeading && !inRefSec && (b.page || 0) === lastFnPage) {
+            fixedRefTypes++;
+            expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
             continue;
           }
           if (
@@ -1378,15 +1657,54 @@
           ) {
             inRefSec = false;
             fixedRefTypes++;
-            expanded.push(Object.assign({}, b, { type: "paragraph", text: rawTxt, md: rawMd }));
+            expanded.push(Object.assign({}, b, { type: "paragraph", section: blockSec, text: rawTxt, md: rawMd }));
             continue;
           }
           if (inRefSec) refCountInSec++;
         }
         if (!inRefSec && b.type === "paragraph" && isExplicitSuperscriptFootnoteLine(rawTxt)) {
           fixedRefTypes++;
-          expanded.push(Object.assign({}, b, { type: "footnote", text: rawTxt, md: rawMd }));
+          expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
           continue;
+        }
+        // Circled footnote mis-typed as paragraph (SFCVIHDU raw, NF6QIVVI b0021, L8KH2KX3, ZZRD7AQ9, YBAR894C)
+        // Skip questionnaire option tail lines (e.g. "⑤ 5001 人及以上" following "① ... ② ... ③ ... ④ ..." or inside 问卷 section)
+        const prevExp = expanded[expanded.length - 1];
+        const isQuestionnaireOptionTail =
+          !inNotesSec &&
+          prevExp &&
+          prevExp.type === "paragraph" &&
+          (/问卷/.test(blockSec) ||
+            (!/[。；！？]/.test(String(prevExp.text || "")) &&
+              ((String(prevExp.text || "").match(/(?:^|[^①-⑳])[①-⑳]/g) || []).length >= 2))) &&
+          /^[①-⑳]\s*[^。；！？\n]{1,20}$/.test(rawTxt);
+        if (
+          !inRefSec &&
+          !isQuestionnaireOptionTail &&
+          (b.type === "paragraph" || b.type === "footnote") &&
+          isCircledFootnoteLine(rawTxt, { inNotesSection: inNotesSec, inFootnoteRun: inCircledFnRun })
+        ) {
+          if (b.type === "paragraph") fixedRefTypes++;
+          inCircledFnRun = true;
+          lastFnPage = b.page || lastFnPage;
+          const parts = splitGluedCircledFootnotes(rawTxt);
+          if (parts.length >= 2) {
+            for (let pi = 0; pi < parts.length; pi++) {
+              expanded.push({
+                id: pi === 0 ? b.id : `b${String(++maxNum).padStart(4, "0")}`,
+                page: b.page || 1,
+                type: "footnote",
+                section: blockSec,
+                text: parts[pi],
+                md: parts[pi],
+              });
+            }
+            continue;
+          }
+          if (b.type === "paragraph") {
+            expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
+            continue;
+          }
         }
         if (inRefSec && b.type !== "figure" && b.type !== "table") {
           const origLinesSrc = String(b.text || "").replace(CNKI_WATERMARK_RE, "").trim();
@@ -1403,7 +1721,7 @@
                   id: `b${String(maxNum).padStart(4, "0")}`,
                   page: b.page || 1,
                   type: "paragraph",
-                  section: b.section || "",
+                  section: blockSec,
                   text: line,
                   md: line,
                 });
@@ -1414,7 +1732,7 @@
                 id: `b${String(maxNum).padStart(4, "0")}`,
                 page: b.page || 1,
                 type: inRefSec ? "reference" : "paragraph",
-                section: b.section || "参考文献",
+                section: blockSec || "参考文献",
                 text: line,
                 md: line,
               });
@@ -1424,13 +1742,17 @@
             continue;
           }
           if (b.type === "footnote" || b.type === "quote") {
-            expanded.push(Object.assign({}, b, { type: "reference", text: rawTxt, md: rawTxt }));
+            expanded.push(Object.assign({}, b, { type: "reference", section: blockSec, text: rawTxt, md: rawTxt }));
             splitRefs++;
             refCountInSec++;
             continue;
           }
         }
-        expanded.push(rawTxt === b.text && rawMd === b.md ? b : Object.assign({}, b, { text: rawTxt, md: rawMd }));
+        expanded.push(
+          rawTxt === b.text && rawMd === b.md && blockSec === (b.section || "")
+            ? b
+            : Object.assign({}, b, { section: blockSec, text: rawTxt, md: rawMd }),
+        );
       }
       working = expanded;
     }
@@ -1452,6 +1774,7 @@
       (working.find((b) => b && b.type === "heading" && b.level === 1) || {}).text || doc.titleGuess || "";
     const titleNorm = normalizeHeaderKey(stripTitleFootnoteMarker(rawTitleForKey));
     const headingCounts = new Map();
+    const refLineCounts = new Map();
     for (const b of working) {
       if (!b || !b.text) continue;
       const bTxt = String(b.text).trim();
@@ -1464,6 +1787,10 @@
         if (key && key.length >= 4 && key.length <= 72) {
           headingCounts.set(key, (headingCounts.get(key) || 0) + 1);
         }
+      }
+      if (b.type === "reference" && bTxt.length >= 20 && bTxt.length <= 220) {
+        const rk = normalizeHeaderKey(bTxt);
+        if (rk) refLineCounts.set(rk, (refLineCounts.get(rk) || 0) + 1);
       }
     }
 
@@ -1492,17 +1819,19 @@
         (b.type === "heading" || txt.length < 64);
       const isRefRunningHeader =
         b.type === "reference" &&
-        txt.length < 85 &&
-        !hasCitationYear(txt) &&
-        !/^(?:\[\d+\]|\d+[.．、](?!\d))/.test(txt) &&
-        (isRefHeading(txt) ||
-          /^\d{1,3}\.\d{1,3}\s+/.test(txt) ||
-          (Boolean(titleNorm) && titleNorm.length >= 8 && key === titleNorm) ||
-          (Boolean(pubNorm) &&
-            pubNorm.length >= 6 &&
-            (key === pubNorm ||
-              (key.startsWith(pubNorm + " ") && /^[\d#\s().,\-–—:]+$/.test(key.slice(pubNorm.length))))) ||
-          ((headingCounts.get(key) || 0) >= 2 && !/^[A-Z][A-Za-zÀ-ÿ'`-]+,\s+[A-Z]\./.test(txt)));
+        ((txt.length < 85 &&
+          !hasCitationYear(txt) &&
+          !/^(?:\[\d+\]|\d+[.．、](?!\d))/.test(txt) &&
+          (isRefHeading(txt) ||
+            /^\d{1,3}\.\d{1,3}\s+/.test(txt) ||
+            (Boolean(titleNorm) && titleNorm.length >= 8 && key === titleNorm) ||
+            (Boolean(pubNorm) &&
+              pubNorm.length >= 6 &&
+              (key === pubNorm ||
+                (key.startsWith(pubNorm + " ") && /^[\d#\s().,\-–—:]+$/.test(key.slice(pubNorm.length))))) ||
+            ((headingCounts.get(key) || 0) >= 2 && !/^[A-Z][A-Za-zÀ-ÿ'`-]+,\s+[A-Z]\./.test(txt)))) ||
+          ((refLineCounts.get(key) || 0) >= 2 &&
+            /^[A-Z][^:]{4,70}:\s+.+?\b(?:19|20)\d{2},\s*vol\.\s*\d+,\s*no\.\s*\d+,\s*pp\.\s*\d+/i.test(txt)));
       if (isRepeated || matchesPubTitle || isRefRunningHeader) {
         removedHeaders++;
         continue;
@@ -1552,7 +1881,7 @@
             /^[a-z]/.test(curTxt) ||
             (/^(?:18|19|20)\d{2}\s*,/.test(curTxt) && !/[.。?!？”"’'）)\]]$/.test(prevTxt)) ||
             /^(?:[A-Z][a-z]+(?:\s+[A-Z]{2})?\.?|(?:University\s+)?Press\.?)$/.test(curTxt));
-        if (isAuthorStubPlusYear || isShortTrailingFragment) {
+        if (isAuthorStubPlusYear || isShortTrailingFragment || isBareUrlLine(curTxt)) {
           prev.text = joinSplitParagraphs(prev.text, b.text);
           prev.md = joinSplitParagraphs(prev.md || prev.text, b.md || b.text);
           mergedSplits++;
@@ -1570,7 +1899,7 @@
     return Object.assign({}, doc, {
       blocks: finalBlocks,
       hasTables: finalBlocks.some((b) => b.type === "table"),
-      titleGuess: ((finalBlocks.find((b) => b.type === "heading" && b.level === 1) || {}).text || doc.titleGuess || "").replace(/\\\*/g, "*"),
+      titleGuess: computeTitleGuess(finalBlocks, doc.titleGuess || ""),
       cleanStats: {
         removedHeaders,
         mergedSplits,
@@ -1580,6 +1909,7 @@
         restoredTables: tblRec.restoredTables || 0,
         splitRefs,
         removedWatermarks,
+        normalizedText,
         fixedRefTypes,
       },
     });
@@ -1592,9 +1922,16 @@
     const blocks = [];
     let curSection = "";
     let inReferences = false;
+    let inNotes = false;
     let refCountInSec = 0;
     let maxPage = totalPages || 1;
     let hasTables = false;
+
+    const joinMetaField = (v) => {
+      if (Array.isArray(v)) return v.map((x) => sanitizeMineruText(x || "").trim()).filter(Boolean).join(" ").trim();
+      if (typeof v === "string") return sanitizeMineruText(v).trim();
+      return "";
+    };
 
     for (const item of contentList) {
       if (!item || typeof item !== "object") continue;
@@ -1630,8 +1967,20 @@
         if (lvl >= 1) {
           const hLevel = Math.min(3, lvl);
           curSection = txt;
-          inReferences = isRefHeading(txt) || (inReferences && isRefSubheading(txt));
-          if (!inReferences) refCountInSec = 0;
+          if (isRefHeading(txt)) {
+            inReferences = true;
+            inNotes = false;
+          } else if (inReferences && (isRefSubheading(txt) || isRefBoilerplateSubheading(txt))) {
+            // Keep inReferences active across bilingual subheadings and publisher banners (e.g. 2WPKJYGK)
+          } else if (isNotesHeading(txt)) {
+            inNotes = true;
+            inReferences = false;
+            refCountInSec = 0;
+          } else {
+            inReferences = false;
+            inNotes = false;
+            refCountInSec = 0;
+          }
           blocks.push({
             id: `b${String(blocks.length + 1).padStart(4, "0")}`,
             page,
@@ -1645,6 +1994,23 @@
           if (isRefHeading(txt)) {
             curSection = txt;
             inReferences = true;
+            inNotes = false;
+            refCountInSec = 0;
+            blocks.push({
+              id: `b${String(blocks.length + 1).padStart(4, "0")}`,
+              page,
+              type: "heading",
+              level: 2,
+              section: curSection,
+              text: txt,
+              md: `## ${txt}`,
+            });
+            continue;
+          }
+          if (txt.length <= 24 && isNotesHeading(txt)) {
+            curSection = txt;
+            inNotes = true;
+            inReferences = false;
             refCountInSec = 0;
             blocks.push({
               id: `b${String(blocks.length + 1).padStart(4, "0")}`,
@@ -1660,6 +2026,7 @@
           const inlineStart = !inReferences ? matchInlineRefStart(txt) : null;
           if (inlineStart) {
             inReferences = true;
+            inNotes = false;
             curSection = "References";
             blocks.push({
               id: `b${String(blocks.length + 1).padStart(4, "0")}`,
@@ -1683,13 +2050,38 @@
           if (inReferences && isRefStopMarker(txt)) {
             inReferences = false;
             refCountInSec = 0;
+            if (isNotesHeading(txt)) inNotes = true;
           }
-          if (inReferences) refCountInSec++;
-          const blockType = inReferences
-            ? "reference"
-            : isExplicitSuperscriptFootnoteLine(txt)
-            ? "footnote"
-            : "paragraph";
+          if (inReferences && !isExplicitSuperscriptFootnoteLine(txt) && !isBioOrMetaLine(txt)) refCountInSec++;
+          const blockType =
+            isExplicitSuperscriptFootnoteLine(txt)
+              ? "footnote"
+              : inNotes &&
+                  !isBioOrMetaLine(txt) &&
+                  (isCircledFootnoteLine(txt, { inNotesSection: true }) ||
+                    /^(?:\[\d{1,3}\](?:\[\d{1,3}\])*|\d{1,3}[.、．])\s*\S/.test(txt))
+              ? "footnote"
+              : inReferences && !isBioOrMetaLine(txt)
+              ? "reference"
+              : !inReferences && isCircledFootnoteLine(txt, { inNotesSection: inNotes })
+              ? "footnote"
+              : "paragraph";
+          if (blockType === "footnote" && !inReferences) {
+            const parts = splitGluedCircledFootnotes(txt);
+            if (parts.length >= 2) {
+              for (const part of parts) {
+                blocks.push({
+                  id: `b${String(blocks.length + 1).padStart(4, "0")}`,
+                  page,
+                  type: "footnote",
+                  section: curSection,
+                  text: part,
+                  md: part,
+                });
+              }
+              continue;
+            }
+          }
           blocks.push({
             id: `b${String(blocks.length + 1).padStart(4, "0")}`,
             page,
@@ -1811,37 +2203,47 @@
           refCountInSec = 0;
         }
         hasTables = true;
-        const cap = Array.isArray(item.table_caption) ? sanitizeMineruText(item.table_caption.join(" ")).trim() : "";
+        const cap = joinMetaField(item.table_caption);
         const body = sanitizeMineruText(item.table_body || item.text || "").trim();
-        const plain = [cap, body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()].filter(Boolean).join("\n");
+        const foot = joinMetaField(item.table_footnote);
+        const plain = [cap, body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), foot].filter(Boolean).join("\n");
         if (!plain) continue;
+        const mdParts = [];
+        if (cap) mdParts.push(`**${cap}**`);
+        if (body) mdParts.push(body);
+        if (foot) mdParts.push(foot);
         blocks.push({
           id: `b${String(blocks.length + 1).padStart(4, "0")}`,
           page,
           type: "table",
           section: curSection,
           text: plain,
-          md: cap ? `**${cap}**\n\n${body}` : body,
+          md: mdParts.join("\n\n"),
         });
         continue;
       }
 
-      if (rawType === "image") {
+      if (rawType === "image" || rawType === "chart") {
         if (inReferences && refCountInSec >= 3) {
           inReferences = false;
           refCountInSec = 0;
         }
         const imgPath = String(item.img_path || "").split("/").pop();
         const uri = (imgPath && imageUriMap[imgPath]) || "";
-        const cap = Array.isArray(item.image_caption) ? item.image_caption.join(" ").trim() : `Figure (p.${page})`;
-        if (!uri && !cap) continue;
+        const cap =
+          joinMetaField(rawType === "chart" ? item.chart_caption || item.image_caption : item.image_caption) ||
+          joinMetaField(item.caption) ||
+          (uri ? `Figure (p.${page})` : "");
+        const foot = joinMetaField(rawType === "chart" ? item.chart_footnote || item.image_footnote : item.image_footnote);
+        const fullCap = [cap, foot].filter(Boolean).join("\n");
+        if (!uri && !fullCap) continue;
         blocks.push({
           id: `b${String(blocks.length + 1).padStart(4, "0")}`,
           page,
           type: "figure",
           section: curSection,
-          text: cap,
-          md: uri ? `![${cap}](${uri})` : `_${cap}_`,
+          text: fullCap,
+          md: uri ? `![${cap}](${uri})${foot ? `\n\n${foot}` : ""}` : `_${fullCap}_`,
         });
         continue;
       }
@@ -2181,6 +2583,8 @@
       return { doc, applied: 0 };
     }
     const validTypes = new Set(["heading", "paragraph", "footnote", "reference", "quote", "list"]);
+    const hasRefHeading = doc.blocks.some((b) => b && b.type === "heading" && isRefHeading(b.text));
+    const headingSectionUpdates = new Map(); // heading id -> new section title
     const byId = new Map(doc.blocks.map((b) => [b.id, Object.assign({}, b)]));
     const dropIds = new Set();
     const droppedFingerprints = Array.isArray(doc.aiDroppedFingerprints)
@@ -2217,8 +2621,18 @@
         applied++;
       } else if (op.action === "set_type" && validTypes.has(op.type) && op.type !== target.type) {
         if (target.type === "table" && /<table[\s>]/i.test(String(target.md || ""))) continue;
-        target.type = op.type;
-        if (op.type === "heading") {
+        let nextType = op.type;
+        // Guardrail: without explicit References heading (or inside Notes section), circled footnotes must NEVER become reference
+        if (
+          nextType === "reference" &&
+          (!hasRefHeading || isNotesHeading(target.section)) &&
+          isCircledFootnoteLine(target.text, { inNotesSection: isNotesHeading(target.section) })
+        ) {
+          nextType = "footnote";
+        }
+        if (nextType === target.type) continue;
+        target.type = nextType;
+        if (nextType === "heading") {
           target.level = Math.max(1, Math.min(3, Number(op.level) || target.level || 2));
           target.md = `${"#".repeat(target.level)} ${target.text}`;
         } else {
@@ -2244,14 +2658,28 @@
           continue;
         }
         target.text = nextTxt;
-        target.md = target.type === "heading" ? `${"#".repeat(Math.min(3, target.level || 2))} ${nextTxt}` : nextTxt;
+        if (target.type === "heading") {
+          target.section = nextTxt;
+          target.md = `${"#".repeat(Math.min(3, target.level || 2))} ${nextTxt}`;
+          headingSectionUpdates.set(target.id, nextTxt);
+        } else {
+          target.md = nextTxt;
+        }
         applied++;
       } else if (op.action === "split_block" && Array.isArray(op.items) && op.items.length >= 2) {
         const built = [];
         for (const it of op.items) {
           if (!it || typeof it.text !== "string" || !it.text.trim()) continue;
-          const bType = validTypes.has(it.type) ? it.type : target.type || "paragraph";
+          let bType = validTypes.has(it.type) ? it.type : target.type || "paragraph";
           const bTxt = it.text.trim();
+          // Guardrail: without explicit References heading (or inside Notes section), circled footnotes must NEVER become reference
+          if (
+            bType === "reference" &&
+            (!hasRefHeading || isNotesHeading(target.section)) &&
+            isCircledFootnoteLine(bTxt, { inNotesSection: isNotesHeading(target.section) })
+          ) {
+            bType = "footnote";
+          }
           const entry = {
             id: built.length === 0 ? target.id : `b${String(++maxNum).padStart(4, "0")}`,
             page: target.page || 1,
@@ -2285,12 +2713,17 @@
     }
 
     const nextBlocks = [];
+    let syncedSection = "";
     for (const b of doc.blocks) {
       if (dropIds.has(b.id)) continue;
-      if (replacements.has(b.id)) {
-        for (const nb of replacements.get(b.id)) nextBlocks.push(nb);
-      } else {
-        nextBlocks.push(byId.get(b.id) || b);
+      const itemsToPush = replacements.has(b.id) ? replacements.get(b.id) : [byId.get(b.id) || b];
+      for (const nb of itemsToPush) {
+        if (nb.type === "heading") {
+          syncedSection = headingSectionUpdates.has(nb.id) ? headingSectionUpdates.get(nb.id) : "";
+        } else if (syncedSection) {
+          nb.section = syncedSection;
+        }
+        nextBlocks.push(nb);
       }
     }
     return {

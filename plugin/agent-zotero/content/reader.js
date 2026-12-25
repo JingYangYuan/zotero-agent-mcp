@@ -671,44 +671,180 @@
     const byPage = new Map();
     const byGlobal = new Map();
     const hiddenIds = new Set();
+    const pagesByNum = new Map();
     const list = [];
     let lastFn = null;
 
+    const refHeadingRe =
+      /^(?:[\d一二三四五六七八九十百]+[、.．]\s*|[（(]?[\d一二三四五六七八九十]+[）)]\s*)?(?:references?|bibliography|works\s+cited|literature\s+cited|参考文献|引用文献|主要参考文献|参考书目)\s*[:：]?\s*$/i;
+    const noteHeadingRe =
+      /^(?:[\d一二三四五六七八九十百]+[、.．]\s*|[（(]?[\d一二三四五六七八九十]+[）)]\s*)?(?:notes?|endnotes?|footnotes?|注释|尾注|脚注)\s*[:：]?\s*$/i;
+    const romanLeadRe =
+      /^(i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xvi{0,3}|xix|xx)\s+(?=[A-Z“"'(\[])([\s\S]+)$/;
+
+    const hasRefHeading = (blocks || []).some(
+      (x) =>
+        x &&
+        x.type === "heading" &&
+        refHeadingRe.test(String(x.text || "").replace(/^#+\s*/, "").trim()),
+    );
+
+    const isQuestionnaireCircledLine = (t) => {
+      const s = String(t || "").trim();
+      if (!/^[①-⑳]/.test(s)) return false;
+      const circledMatches = s.match(/[①-⑳]/g) || [];
+      if (circledMatches.length >= 2) {
+        const secondIdx = s.indexOf(circledMatches[1], 1);
+        const firstSeg = s.slice(0, secondIdx);
+        // Questionnaire options pack multiple circled items without sentence-ending punctuation
+        if (!/[。；！？.!?]/.test(firstSeg) && firstSeg.length < 48) return true;
+        return false;
+      }
+      if (
+        s.length < 24 &&
+        !/[。；！？.!?]/.test(s) &&
+        /^[①-⑳]\s*(?:其他|其它|是|否|无|有|男|女|\d+(?:\s*[-–—~～]\s*\d+)?\s*(?:人|万|元|年|岁|%|％)?(?:以上|以下|及以上|及以下)?)\s*$/.test(s)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const stripQuotePrefix = (s) =>
+      String(s || "")
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*>\s?/, ""))
+        .join("\n")
+        .trim();
+
+    const splitInlineCircledFootnotes = (s) => {
+      const text = String(s || "").trim();
+      if (!/^[①-⑳]\s*\S/.test(text) || isQuestionnaireCircledLine(text)) return null;
+      const re = /([。；！？])\s*(?=[②-⑳]\s*\S)/g;
+      const parts = [];
+      let start = 0;
+      let prevNum = parseInt(circledToNum(text[0]), 10);
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const cut = m.index + m[1].length;
+        const nextCh = text.slice(cut).trim()[0];
+        const nextNum = nextCh ? parseInt(circledToNum(nextCh), 10) : 0;
+        if (nextNum > 0 && nextNum === prevNum + 1) {
+          parts.push(text.slice(start, cut).trim());
+          start = cut;
+          prevNum = nextNum;
+        }
+      }
+      if (parts.length === 0) return null;
+      parts.push(text.slice(start).trim());
+      return parts.filter(Boolean);
+    };
+
     const pushEntry = (id, page, lead) => {
+      const p = page || 1;
       const entry = {
         id,
         extraIds: [],
-        page: page || 1,
+        page: p,
         num: lead.num,
         label: lead.label,
         text: lead.text,
       };
       byId.set(id, entry);
       if (entry.num) {
-        byPage.set(`${entry.page}:${entry.num}`, entry);
+        byPage.set(`${p}:${entry.num}`, entry);
         if (!byGlobal.has(entry.num)) byGlobal.set(entry.num, entry);
+        if (!pagesByNum.has(entry.num)) pagesByNum.set(entry.num, new Set());
+        pagesByNum.get(entry.num).add(p);
       }
       list.push(entry);
       return entry;
     };
 
+    const inlineByBlock = [];
+    const inlineTokenRe =
+      /<sup>\s*([①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊∗\uf02a†‡])\s*<\/sup>|\$\^\s*\{?\s*([①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|\\?[*＊∗\uf02a†‡])\s*\}?\s*\$|([①-⑳])|([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})|\^(i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xvi{0,3}|xix|xx)\^/gi;
+    const collectInlineKeys = (b) => {
+      const rawTxt = String(b && b.text ? b.text : "");
+      if (!rawTxt || isQuestionnaireCircledLine(rawTxt.trim())) return;
+      const keys = [];
+      const p = b.page || 1;
+      inlineTokenRe.lastIndex = 0;
+      let m;
+      while ((m = inlineTokenRe.exec(rawTxt)) !== null) {
+        if (m[1] || m[2]) {
+          const tok = String(m[1] || m[2]).replace(/\\/g, "").trim();
+          for (const part of tok.split(/\s*[,，、\-–—]\s*/)) {
+            if (!part) continue;
+            if (CIRCLED_DIGITS.includes(part)) keys.push(`${p}:${circledToNum(part)}`);
+            else if (/^\d{1,3}$/.test(part)) keys.push(`${p}:${part}`);
+            else keys.push(`${p}:*`);
+          }
+        } else if (m[3]) {
+          keys.push(`${p}:${circledToNum(m[3])}`);
+        } else if (m[4]) {
+          const before = rawTxt.slice(Math.max(0, m.index - 8), m.index);
+          if (/(?:^|[\s(（\[])(?:\d+(?:\.\d+)?|m|cm|mm|km|ft|in|R|r|χ|t|F|p)$/i.test(before)) continue;
+          const nStr = unicodeSupToNum(m[4]);
+          const nVal = parseInt(nStr, 10);
+          if (nVal >= 1 && nVal <= 250) keys.push(`${p}:${nStr}`);
+        } else if (m[5]) {
+          keys.push(`${p}:r:${m[5].toLowerCase()}`);
+        }
+      }
+      if (keys.length > 0) inlineByBlock.push({ id: b.id, keys });
+    };
+
+    let inRefSection = false;
     for (let i = 0; i < (blocks || []).length; i++) {
       const b = blocks[i];
-      const isExplicitSupPara =
-        b &&
-        b.type === "paragraph" &&
-        /^(?:\$\^\s*\{?\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$|<sup[^>]*>\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>)\s*\S/i.test(
-          String(b.text || "").trim(),
-        );
-      if (!b || (b.type !== "footnote" && b.type !== "quote" && !isExplicitSupPara)) {
+      if (!b) {
         lastFn = null;
         continue;
       }
-      const txt = String(b.text || "").trim();
+      if (b.type === "heading") {
+        const ht = String(b.text || "").replace(/^#+\s*/, "").trim();
+        if (refHeadingRe.test(ht)) inRefSection = true;
+        else if (noteHeadingRe.test(ht)) inRefSection = false;
+        collectInlineKeys(b);
+        lastFn = null;
+        continue;
+      }
+      const rawTrimmed = String(b.text || "").trim();
+      const txt = b.type === "quote" ? stripQuotePrefix(rawTrimmed) : rawTrimmed;
+      const isExplicitSupPara =
+        b.type === "paragraph" &&
+        /^(?:\$\^\s*\{?\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$|<sup[^>]*>\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>)\s*\S/i.test(
+          txt,
+        );
+      const isCircledPara =
+        b.type === "paragraph" &&
+        /^[①-⑳]\s*\S/.test(txt) &&
+        !isQuestionnaireCircledLine(txt);
+      const isCircledRef =
+        b.type === "reference" &&
+        (!hasRefHeading || !inRefSection) &&
+        /^[①-⑳]\s*\S/.test(txt) &&
+        !isQuestionnaireCircledLine(txt);
+
+      if (
+        b.type !== "footnote" &&
+        b.type !== "quote" &&
+        !isExplicitSupPara &&
+        !isCircledPara &&
+        !isCircledRef
+      ) {
+        collectInlineKeys(b);
+        lastFn = null;
+        continue;
+      }
       if (!txt) continue;
 
-      // Split merged multi-footnote block (e.g. "<sup>1</sup> url1\n<sup>2</sup> url2")
-      if (b.type === "footnote" && txt.includes("\n")) {
+      // Split merged multi-footnote block (newline-separated or inline circled "[。；！？] ②...")
+      if (
+        (b.type === "footnote" || b.type === "quote" || isCircledPara || isCircledRef) &&
+        txt.includes("\n")
+      ) {
         const lines = txt.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
         const parsedLeads = lines.map((l) => parseFootnoteLead(l));
         const leadCount = parsedLeads.filter((p) => p && p.num).length;
@@ -730,26 +866,48 @@
           continue;
         }
       }
+      if (b.type === "footnote" || b.type === "quote" || isCircledPara || isCircledRef) {
+        const inlineParts = splitInlineCircledFootnotes(txt);
+        if (inlineParts && inlineParts.length >= 2) {
+          hiddenIds.add(b.id);
+          for (let idx = 0; idx < inlineParts.length; idx++) {
+            const pLead = parseFootnoteLead(inlineParts[idx]);
+            if (pLead && pLead.num) {
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, pLead);
+            }
+          }
+          continue;
+        }
+      }
+
+      const parseRomanIfFn = (s) => {
+        if (b.type !== "footnote") return null;
+        const rm = String(s || "").match(romanLeadRe);
+        return rm ? { num: `r:${rm[1]}`, label: rm[1], text: rm[2].trim() } : null;
+      };
 
       // Continuation of previous footnote on the same page (e.g. broken across columns)
-      if (lastFn && lastFn.page === b.page && /^[a-z]/.test(txt) && !parseFootnoteLead(txt)) {
+      if (lastFn && lastFn.page === b.page && /^[a-z]/.test(txt) && !parseFootnoteLead(txt) && !parseRomanIfFn(txt)) {
         lastFn.text = `${lastFn.text} ${txt}`.trim();
         lastFn.extraIds.push(b.id);
         hiddenIds.add(b.id);
         continue;
       }
 
-      let lead = parseFootnoteLead(txt);
+      let lead = parseFootnoteLead(txt) || parseRomanIfFn(txt);
       if (isExplicitSupPara && (!lead || !lead.num || /^[=<>+\-×÷\d]/.test(lead.text))) {
+        collectInlineKeys(b);
         lastFn = null;
         continue;
       }
       // Handle MinerU page_footnote whose leading ① was dropped when next block on same page is ②
       if (!lead && b.type === "quote") {
         const next = blocks[i + 1];
-        const nextLead = next && (next.type === "quote" || next.type === "footnote") && next.page === b.page
-          ? parseFootnoteLead(next.text)
-          : null;
+        const nextTxt = next ? (next.type === "quote" ? stripQuotePrefix(next.text) : String(next.text || "").trim()) : "";
+        const nextLead =
+          next && (next.type === "quote" || next.type === "footnote") && next.page === b.page
+            ? parseFootnoteLead(nextTxt)
+            : null;
         if (nextLead && nextLead.num === "2" && nextLead.label === "②") {
           lead = { num: "1", label: "①", text: txt };
         }
@@ -758,6 +916,7 @@
         lead = { num: "", label: "注", text: txt };
       }
       if (!lead) {
+        collectInlineKeys(b);
         lastFn = null;
         continue;
       }
@@ -766,15 +925,59 @@
       lastFn = pushEntry(b.id, b.page, lead);
     }
 
-    return { byId, byPage, byGlobal, hiddenIds, list };
+    const inlineByPage = new Set();
+    for (const rec of inlineByBlock) {
+      if (hiddenIds.has(rec.id)) continue;
+      for (const k of rec.keys) inlineByPage.add(k);
+    }
+
+    // Distinguish per-page restarting numbering from endnote/continuous numbering
+    // whose >20 circled digits may be OCR-truncated to duplicate ②/③/④/⑤/⑲/⑳.
+    const hasNum1Restart = (pagesByNum.get("1")?.size || 0) >= 2;
+    let hasNumericRestart = false;
+    let hasHighNum = false;
+    for (const [n, pages] of pagesByNum.entries()) {
+      if (!/^\d+$/.test(n)) continue;
+      if (parseInt(n, 10) >= 11) hasHighNum = true;
+      if (pages.size >= 2) hasNumericRestart = true;
+    }
+    const isPerPage = hasNum1Restart || (hasNumericRestart && !hasHighNum);
+
+    return { byId, byPage, byGlobal, hiddenIds, list, isPerPage, inlineByPage };
   }
 
   function lookupFootnote(fnMap, page, rawLabel) {
     if (!fnMap) return null;
     const cleaned = String(rawLabel || "").replace(/\\/g, "").trim();
-    const num = CIRCLED_DIGITS.includes(cleaned) ? circledToNum(cleaned) : cleaned === "＊" || cleaned === "∗" || cleaned === "\uf02a" ? "*" : cleaned;
+    let num;
+    if (CIRCLED_DIGITS.includes(cleaned)) {
+      num = circledToNum(cleaned);
+    } else if (cleaned === "＊" || cleaned === "∗" || cleaned === "\uf02a") {
+      num = "*";
+    } else if (/^(?:i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xvi{0,3}|xix|xx)$/.test(cleaned)) {
+      num = `r:${cleaned}`;
+    } else {
+      num = cleaned;
+    }
     if (!num) return null;
-    return fnMap.byPage.get(`${page}:${num}`) || fnMap.byGlobal.get(num) || null;
+    const p = Number(page) || 0;
+    if (p > 0) {
+      const exact = fnMap.byPage.get(`${p}:${num}`);
+      if (exact) return exact;
+    }
+    if (fnMap.isPerPage) {
+      // For per-page restarting numbering, only allow cross-page continuation to p+1
+      // when p+1 carries that footnote number and p+1 body has no inline marker of its own.
+      if (p > 0) {
+        const nextKey = `${p + 1}:${num}`;
+        const nextEntry = fnMap.byPage.get(nextKey);
+        if (nextEntry && !(fnMap.inlineByPage && fnMap.inlineByPage.has(nextKey))) {
+          return nextEntry;
+        }
+      }
+      return null;
+    }
+    return fnMap.byGlobal.get(num) || null;
   }
 
   function createFnButton(label, entry) {
@@ -868,18 +1071,18 @@
       if (built) supEl.replaceWith(built);
     });
 
-    // 2. Replace circled digits (①..⑳), Unicode superscript digits (¹..⁹⁰), and escaped <sup>...</sup> in text nodes
+    // 2. Replace circled digits (①..⑳), Unicode superscript digits (¹..⁹⁰), paired caret roman numerals (^i^..^xx^), and escaped <sup>...</sup> in text nodes
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest("code, pre, a, button, .cc-fn-sup")) continue;
-      if (/[①-⑳¹²³⁴⁵⁶⁷⁸⁹⁰]|<sup>\s*(?:[①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>/i.test(n.nodeValue)) {
+      if (/[①-⑳¹²³⁴⁵⁶⁷⁸⁹⁰]|<sup>\s*(?:[①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>|\^(?:i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xvi{0,3}|xix|xx)\^/i.test(n.nodeValue)) {
         textNodes.push(n);
       }
     }
-    const tokenRe = /<sup>\s*([①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>|([①-⑳])|([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})/gi;
+    const tokenRe = /<sup>\s*([①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>|([①-⑳])|([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})|\^(i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xvi{0,3}|xix|xx)\^/gi;
     for (const tn of textNodes) {
       const src = tn.nodeValue;
       tokenRe.lastIndex = 0;
@@ -888,6 +1091,17 @@
       const frag = document.createDocumentFragment();
       let changed = false;
       while ((m = tokenRe.exec(src)) !== null) {
+        if (m[4]) {
+          // Only match lowercase paired-caret roman numerals backed by an existing footnote entry
+          if (m[4] !== m[4].toLowerCase()) continue;
+          const entry = lookupFootnote(fnMap, page, m[4]);
+          if (!entry) continue;
+          if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+          frag.appendChild(createFnButton(m[4], entry));
+          changed = true;
+          lastIdx = tokenRe.lastIndex;
+          continue;
+        }
         const lbl = m[1] || m[2] || m[3];
         if (m[3]) {
           // Guard against math/unit exponents like m², km², R², χ², 10⁶

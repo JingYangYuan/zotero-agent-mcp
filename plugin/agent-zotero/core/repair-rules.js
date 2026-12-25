@@ -17,7 +17,7 @@
     /(?:\(C\)|©)\s*199\d[-–—. ]*202\d\s*China Academic Journal Electronic Publishing House[\s\S]*$/i;
 
   const PUBLISHER_DOWNLOAD_WATERMARK_RE =
-    /(?:This\s+content\s+downloaded\s+from\s+\S+\s+on\b|All\s+use\s+subject\s+to\s+[^\n]{0,100}Terms\s+and\s+Conditions\b|Downloaded\s+from\s+https?:\/\/\S+\s+by\b|Downloaded\s+by\s+\[?[^\n]{2,80}\]?\s+at\s+\d{1,2}:\d{2}\b|Wiley\s+Online\s+Library\s+on\s+\[)/i;
+    /(?:This\s+content\s+downloaded\s+from\s+\S+\s+on\b|All\s+use\s+subject\s+to\s+[^\n]{0,100}Terms\s+and\s+Conditions\b|Downloaded\s+from\s+(?:https?:\/\/)?\S+\s+(?:by|at|on|Access\s+provided)\b|Downloaded\s+by\s+\[?[^\n]{2,80}\]?\s+at\s+\d{1,2}:\d{2}\b|Wiley\s+Online\s+Library\s+on\s+\[|Link\s+to\s+this\s+article:\s*https?:\/\/journals\.cambridge\.org\/|Submit\s+your\s+(?:next\s+)?manuscript\s+(?:at|to)\b[^\n]{0,100}springeropen(?:\.com|\s+journal)|^Stable\s+URL:\s*https?:\/\/(?:www\.)?jstor\.org\/|Your\s+use\s+of\s+the\s+JSTOR\s+archive\s+indicates\s+your\s+acceptance|JSTOR\s+is\s+a\s+not-for-profit\s+service\s+that\s+helps\s+scholars|©\s*20\d\d\s+JPMorgan\s+Chase\s*&\s*Co\.\s+All\s+rights\s+reserved|^中国知网\s*https?:\/\/(?:www\.)?cnki\.net\b|^世界经济\s*\\?\*\s*20\d\d年第\d+期(?:\s*[·•]\s*\d+)?$|^THE\s+AUSTRALIAN\s+JOURNAL\s+OF\s+CHINESE\s+AFFAIRS,\s*NO\.?\s*\d+\b)/i;
 
   const CNKI_PAGE_JUMP_RE =
     /^[（(【\[〔]?\s*(?:下转|上接|转第|接第)\s*第?\s*\d{1,4}\s*页\s*[）)】\]〕]?$/;
@@ -70,7 +70,66 @@
     if (/^(?:selected\s+)?(?:references?|bibliography|works\s+cited|literature\s+cited|references\s+and\s+notes)$/i.test(norm)) {
       return true;
     }
+    if (/^список\s+(?:источников|литературы)(?:\s+и\s+литературы)?$/i.test(norm)) {
+      return true;
+    }
     return false;
+  }
+
+  function isNotesHeading(raw) {
+    const norm = normalizeHeadingText(raw);
+    if (!norm || norm.length > 30) return false;
+    return /^(?:注释|尾注|注解|注脚|endnotes?|notes?|footnotes?)$/i.test(norm);
+  }
+
+  function isReferenceBoilerplateSubheading(raw) {
+    const t = String(raw || "").replace(/^#{1,6}\s+/, "").replace(/<[^>]+>/g, "").trim();
+    if (!t || t.length > 140) return false;
+    return /^All\s+[A-Za-z][A-Za-z0-9\s&-]{0,40}\s+publications\s+are\s+available\s+at\b/i.test(t);
+  }
+
+  const CIRCLED_OPTION_WORDS_RE =
+    /^[①-⑳]\s*(?:是|否|男|女|同意|不同意|有|无|非常同意|基本同意|比较同意|不太同意|很不同意|不了解|不知道|其他|以上都是|以上都不是)(?:\s|$)/;
+
+  function isCircledFootnoteLine(raw, options = {}) {
+    const t = String(raw || "")
+      .replace(/^>\s*/, "")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    if (!t) return false;
+    // Exclude questionnaire choice lists (e.g. "① 是 ② 否", or >=2 non-adjacent circled options with no sentence-ending punctuation)
+    if (CIRCLED_OPTION_WORDS_RE.test(t)) return false;
+    if (!/[。；！？\n]/.test(t) && /(?<=^|[①-⑳])\s*[^①-⑳]+/.test(t) && (t.match(/(?:^|[^①-⑳])[①-⑳]/g) || []).length >= 2) {
+      return false;
+    }
+    if (/^[①-⑳]\s*[^。\n；！？]{1,32}\s+[②-⑳]\s*[^。\n；！？]{1,32}(?:\s|$)/.test(t)) return false;
+    if (/^[①-⑳]\s*\S/.test(t)) return true;
+    // Over-20 circled-digit OCR splits (e.g. "②1 Don Tapscott...", "④6 ...", "⑪⑭参见...") only in notes/continuous footnote context
+    if (options.inNotesSection || options.inFootnoteRun) {
+      if (/^[①-⑳]{1,2}\d{0,2}\s*\S/.test(t)) return true;
+    }
+    return false;
+  }
+
+  function isFootnoteQuoteLine(raw) {
+    const t = String(raw || "").replace(/^>\s*/, "").trim();
+    if (!t) return false;
+    if (isCircledFootnoteLine(t)) return true;
+    // Star/dagger footnote (e.g. "\* 本文系...", "\* I would like to thank...")
+    if (/^(?:\\?\*|∗|†|‡)\s*[A-Z\u3400-\u9fff]/.test(t)) return true;
+    // Numbered English footnote (e.g. "1 Liu Binyan...", "92 David Ost...") — exclude years >= 251
+    const nm = t.match(/^(\d{1,3})\s+[A-Z]/);
+    if (nm) {
+      const n = parseInt(nm[1], 10);
+      if (n >= 1 && n <= 250) return true;
+    }
+    return false;
+  }
+
+  function isBioOrMetaLine(raw) {
+    const t = String(raw || "").replace(/<[^>]+>/g, "").trim();
+    if (!t) return false;
+    return /^(?:DOI\s*[:：]\s*10\.\d{4,}\/|数据来源\s*[:：]|资料来源\s*[:：]|【?责任编辑[:：]|作者简介[:：]|[\u3400-\u9fff]{2,4}\s*[（(](?:通讯作者|通信作者)[)）][，,]|[\u3400-\u9fff]{2,4}[，,][\u3400-\u9fff]{2,}(?:大学|学院|研究院|研究所).*(?:电子邮箱|E-?mail|教授|副教授|研究员|博士|硕士|研究生))/.test(t);
   }
 
   function isReferenceSubheading(raw) {
@@ -373,6 +432,84 @@
         return s.replace(/(^|\n)([ \t]*)\\-[ \t]+/g, "$1$2- ");
       },
     },
+    {
+      id: "R017_unwrap_bogus_sub_splits",
+      addedIn: "0.99.1",
+      category: "markup",
+      title: "剥离脏 <sub> 标点与词中切分（如 <sub>．</sub>、Euro<sub>p</sub>ean、Democrac<sub>y</sub>），保留化学式与数学下标",
+      apply(s) {
+        if (!/<sub[\s>]/i.test(s)) return s;
+        // Always safe to unwrap fullwidth/ASCII punctuation inside <sub>
+        let out = s.replace(
+          /<sub>\s*([．＝：:，,。.;；、（）()—–\-+×=！？?!“”‘’"'①-⑳*＊∗\uf02a†‡])\s*<\/sub>/gi,
+          "$1",
+        );
+        // Guard math formulas from word-split unwrapping
+        if (out.includes("$") || /\\(?:frac|sum|int|alpha|beta|sigma|theta)/.test(out)) {
+          return out;
+        }
+        // Word-internal Latin split: Euro<sub>p</sub>ean, a<sub>J</sub>ob, Exa<sub>gg</sub>erated
+        out = out.replace(/([A-Za-z])<sub>([A-Za-z]{1,3})<\/sub>([A-Za-z])/g, "$1$2$3");
+        // Word-trailing short lowercase split after >=3 letters: Democrac<sub>y</sub> (keeps v<sub>l</sub>, x<sub>i</sub>, CO<sub>2</sub>)
+        out = out.replace(/([A-Za-z]{3,})<sub>([a-z]{1,2})<\/sub>(?=[\s,.;:!?)）\]”’，。；：！？．]|$)/g, "$1$2");
+        // Word-leading split before >=2 letters: （<sub>J</sub>SNET）, <sub>p</sub>ress
+        out = out.replace(/(^|[\s(（\[“‘])<sub>([A-Za-z]{1,3})<\/sub>([A-Za-z]{2,})/g, "$1$2$3");
+        // Citation page marker: <sub>pp</sub>
+        out = out.replace(/<sub>(pp?\.?)<\/sub>(?=[\s\d.,;:)，。；：．]|$)/gi, "$1");
+        return out;
+      },
+    },
+    {
+      id: "R018_unescape_star_outside_math",
+      addedIn: "0.99.1",
+      category: "escape",
+      title: "清理非数学语境下的多余 \\* 转义（避开 LaTeX $$...$$ / $...$ 及 \\\\ 换行）",
+      apply(s) {
+        if (!s.includes("\\*")) return s;
+        const parts = s.split(/(\$\$[\s\S]*?\$\$|(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$))/g);
+        for (let i = 0; i < parts.length; i += 2) {
+          parts[i] = parts[i].replace(/(?<!\\)\\\*/g, "*");
+        }
+        return parts.join("");
+      },
+    },
+    {
+      id: "R019_normalize_extra_pua",
+      addedIn: "0.99.1",
+      category: "encoding",
+      title: "归一化额外私有区符号（\\uf6d9 → ©、\\uf075 → •）",
+      apply(s) {
+        return s.replace(/\uf6d9/g, "©").replace(/\uf075/g, "•");
+      },
+    },
+    {
+      id: "R020_cjk_open_quote_and_broken_it_math",
+      addedIn: "0.99.1",
+      category: "spacing",
+      title: "清理中文字符与中文开引号之间的异常空格，并修复破损公式 $i \\ t$ → $it$",
+      apply(s) {
+        if (s.includes("```")) return s;
+        let out = s.replace(/\$i\s*\\\s*t\$/g, "$it$");
+        if (!out.includes("$$")) {
+          out = out.replace(/([\u3400-\u9fff])[ \t]+(“)/g, "$1$2");
+        }
+        return out;
+      },
+    },
+    {
+      id: "R021_strip_trailing_cnki_watermark",
+      addedIn: "0.99.1",
+      category: "watermark",
+      title: "剥离正文末尾粘连的 CNKI 水印后缀（保留真实正文；纯水印行交由整块过滤删除）",
+      apply(s) {
+        if (!/cnki\.net/i.test(s)) return s;
+        const stripped = s.replace(/\s*中国知网\s*https?:\/\/(?:www\.)?cnki\.net[^\n]*$/i, "");
+        if (stripped !== s && stripped.trim().length >= 8) {
+          return stripped.trimEnd();
+        }
+        return s;
+      },
+    },
   ];
 
   const CORRUPTION_DETECTORS = [
@@ -492,8 +629,13 @@
     isNoiseFurnitureLine,
     normalizeHeadingText,
     isReferenceHeading,
+    isNotesHeading,
     isReferenceSubheading,
+    isReferenceBoilerplateSubheading,
     isReferenceStopMarker,
+    isCircledFootnoteLine,
+    isFootnoteQuoteLine,
+    isBioOrMetaLine,
     matchInlineRefStart,
     getRuleCatalog,
   };

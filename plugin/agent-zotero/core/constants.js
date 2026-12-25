@@ -331,6 +331,7 @@
     '4. 拆分粘连块（如多条参考文献粘成一整块、标题与摘要粘连、水印与正文粘连）：{"action":"split_block","id":"b0094","items":[{"type":"reference","text":"条目1"},{"type":"reference","text":"条目2"}],"reason":"拆分粘连"}',
     '5. 修正块类型误判（如参考文献误标为 footnote/quote/paragraph、真实标题误标为 paragraph、正文误标为 heading）：{"action":"set_type","id":"b0040","type":"reference","reason":"类型误判"}（type 限 heading/paragraph/footnote/reference/quote/list）',
     "铁律：",
+    "- 无参考文献标题（References/参考文献）、以 ①②③ 按页编号的中文注释一律标 footnote，即使内容是书目引用也不得标 reference；",
     "- 严禁删改任何正常正文、摘要、表格数据、脚注内容或参考文献条目；",
     "- 严禁凭猜测编造原文中不存在或缺失的年份/数字（遇到明显缺字留空不动）；",
     "- 块内若同时含水印与真实正文（如水印粘在 Abstract 或标题前），必须用 fix_text 只删水印、保留真实正文；",

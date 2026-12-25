@@ -257,7 +257,7 @@ if (cacheRoot) {
       const compat = PdfParser.isCacheCompatible(doc, "mineru", true);
 
       if (expectedCorrupted.has(key)) {
-        if (doc.isOcr === true || (doc.cleanStats && doc.cleanStats.removedWatermarks > 0 && !corrupted)) {
+        if (doc.isOcr === true || (doc.cleanStats && (doc.cleanStats.removedWatermarks > 0 || doc.cleanStats.normalizedText > 0) && !corrupted)) {
           assert.equal(corrupted, false, `healed ${key} should now be clean`);
           assert.equal(compat, true, `healed ${key} should stay cached`);
         } else {
@@ -618,6 +618,284 @@ test("R014-R016 escape/percent cleanup, Springer/running-header ref filters, com
   assert.equal(trCtx.api.lookupReference(trMap, "Bertrand et al.", "2002")?.id, "e2");
   // Chinese clause before English author in parentheses
   assert.equal(trCtx.api.lookupReference(trMap, "跨国模式见 Bertrand et al.", "2002")?.id, "e2");
+});
+
+test("R017-R020 clean dirty sub splits, non-math stars, extra PUA, CJK quotes & broken $i \\ t$ without damaging formulas", () => {
+  // R017: unwrap bogus <sub> splits, keep chemistry/math subscripts intact
+  assert.equal(Rules.applyTextRules("陈云松<sub>．</sub> 2012"), "陈云松． 2012");
+  assert.equal(Rules.applyTextRules("Euro<sub>p</sub>ean union"), "European union");
+  assert.equal(Rules.applyTextRules("Democrac<sub>y</sub> today"), "Democracy today");
+  assert.equal(Rules.applyTextRules("一<sub>、</sub>引言"), "一、引言");
+  assert.equal(Rules.applyTextRules("（<sub>J</sub>SNET）"), "（JSNET）");
+  assert.equal(Rules.applyTextRules("see <sub>pp</sub>. 12-15"), "see pp. 12-15");
+  assert.equal(Rules.applyTextRules("a <sub>＝</sub> b"), "a ＝ b");
+  // Chemistry & math subscripts MUST stay preserved
+  for (const keep of ["H<sub>2</sub>O", "CO<sub>2</sub>", "x<sub>i</sub>", "v<sub>l</sub>", "PM<sub>2.5</sub>"]) {
+    assert.equal(Rules.applyTextRules(keep), keep, `R017 must preserve ${keep}`);
+  }
+
+  // R018: unescape \* outside math without harming math or \\* line breaks
+  assert.equal(Rules.applyTextRules("\\*\\*\\* p<0.001"), "*** p<0.001");
+  assert.equal(Rules.applyTextRules("# Title\\*"), "# Title*");
+  assert.equal(Rules.applyTextRules("$$x * y$$ and $$a \\* b$$"), "$$x * y$$ and $$a \\* b$$");
+  assert.equal(Rules.applyTextRules("inline $a \\* b$ and \\*outside\\*"), "inline $a \\* b$ and *outside*");
+  assert.equal(Rules.applyTextRules("line1 \\\\* line2"), "line1 \\\\* line2");
+
+  // R019: extra PUA normalization
+  assert.equal(Rules.applyTextRules("\uf6d9 2020 Author \uf075 item"), "© 2020 Author • item");
+
+  // R020: CJK open quote spacing & broken $i \ t$ math
+  assert.equal(Rules.applyTextRules("平台的 “灵活用工” 模式"), "平台的“灵活用工” 模式");
+  assert.equal(Rules.applyTextRules("y_{it} = $i \\ t$"), "y_{it} = $it$");
+  assert.equal(Rules.applyTextRules("x_{it} = $i \\ t$ + $a \\ b$"), "x_{it} = $it$ + $a \\ b$");
+
+  // R021: strip trailing CNKI watermark only when >=8 chars of real prose remain
+  assert.equal(Rules.isNoiseFurnitureLine("中国知网 https://www.cnki.net"), true);
+  assert.equal(Rules.applyTextRules("中国知网 https://www.cnki.net"), "中国知网 https://www.cnki.net");
+  assert.equal(Rules.isNoiseFurnitureLine("一时全县城乡沸沸扬中国知网 https://www.cnki.net"), false);
+  assert.equal(Rules.applyTextRules("一时全县城乡沸沸扬中国知网 https://www.cnki.net"), "一时全县城乡沸沸扬");
+});
+
+test("Circled footnotes, Notes section, quote footnotes, endnotes, questionnaire exclusion, Russian refs & watermarks", () => {
+  // Russian reference headings
+  assert.equal(Rules.isReferenceHeading("Список источников"), true);
+  assert.equal(Rules.isReferenceHeading("Список литературы"), true);
+  assert.equal(Rules.isNotesHeading("注释:"), true);
+  assert.equal(Rules.isNotesHeading("Endnotes"), true);
+
+  // Watermark rules (Oxford/Informs/Annual Reviews/CNKI/SpringerOpen/世界经济/JPMorgan/Cambridge/JSTOR)
+  const watermarks = [
+    "Downloaded from https://esr.oxfordjournals.org/ by guest on October 1, 2015",
+    "Downloaded from informs.org by 128.1.2.3 on March 2020",
+    "Downloaded from www.annualreviews.org at Example University",
+    "中国知网 https://www.cnki.net",
+    "Submit your next manuscript at springeropen.com",
+    "世界经济 * 2020年第3期 · 15",
+    "©2021 JPMorgan Chase & Co. All rights reserved",
+    "Link to this article: https://journals.cambridge.org/abstract_S0001",
+    "Stable URL: https://www.jstor.org/stable/123456",
+    "Your use of the JSTOR archive indicates your acceptance of the Terms",
+    "JSTOR is a not-for-profit service that helps scholars",
+    "THE AUSTRALIAN JOURNAL OF CHINESE AFFAIRS, NO.29",
+  ];
+  for (const wm of watermarks) {
+    assert.equal(Rules.isNoiseFurnitureLine(wm), true, `expected watermark: ${wm}`);
+  }
+  assert.equal(Rules.isNoiseFurnitureLine("本文讨论世界经济格局变化及其长期影响。"), false);
+
+  // Questionnaire option exclusion
+  assert.equal(Rules.isCircledFootnoteLine("① 是 ② 否"), false);
+  assert.equal(Rules.isCircledFootnoteLine("① 同意 ② 不同意 ③ 不了解"), false);
+  assert.equal(Rules.isCircledFootnoteLine("① 参见维基百科相关词条。"), true);
+
+  // cleanParsedDoc classification: circled footnote (no ref heading), glued split, Notes section, quote footnotes,
+  // questionnaire tail exclusion, explicit sup footnote in REFERENCES, bio/DOI exit, boilerplate subheading
+  const cleaned = MinerU.cleanParsedDoc({
+    engine: "mineru",
+    pages: 5,
+    totalPages: 5,
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 2, text: "零工经济*", md: "## 零工经济*" },
+      { id: "b0002", page: 1, type: "reference", text: "① 第一条注释。② 第二条注释。", md: "① 第一条注释。② 第二条注释。" },
+      { id: "b0003", page: 1, type: "quote", text: "> ① 引用块注释。", md: "> ① 引用块注释。" },
+      { id: "b0004", page: 1, type: "quote", text: "> 1 Liu Binyan noted this.", md: "> 1 Liu Binyan noted this." },
+      { id: "b0005", page: 2, type: "paragraph", section: "问卷调查", text: "① 小于10人 ② 10-50人 ③ 51-100人 ④ 101-500人", md: "① 小于10人 ② 10-50人 ③ 51-100人 ④ 101-500人" },
+      { id: "b0006", page: 2, type: "paragraph", section: "问卷调查", text: "⑤ 5001人及以上", md: "⑤ 5001人及以上" },
+      { id: "b0007", page: 3, type: "footnote", text: "注释:", md: "注释:" },
+      { id: "b0008", page: 3, type: "reference", text: "[1][31] See archival records.", md: "[1][31] See archival records." },
+      { id: "b0009", page: 3, type: "reference", text: "DOI: 10.1234/abcd.2020", md: "DOI: 10.1234/abcd.2020" },
+      { id: "b0010", page: 4, type: "heading", level: 2, text: "Bibliography", md: "## Bibliography" },
+      { id: "b0011", page: 4, type: "heading", level: 3, text: "All Eurofound publications are available at eurofound.europa.eu", md: "### All Eurofound publications are available at eurofound.europa.eu" },
+      { id: "b0012", page: 4, type: "paragraph", text: "Eurofound (2018) Employment and working conditions. Publications Office.", md: "Eurofound (2018) Employment and working conditions. Publications Office." },
+      { id: "b0013", page: 4, type: "reference", text: "$^{1}$ Footnote accidentally placed inside references.", md: "$^{1}$ Footnote accidentally placed inside references." },
+    ],
+  }, { reindex: false });
+
+  assert.equal(cleaned.titleGuess, "零工经济", "computeTitleGuess should strip trailing footnote marker from non-H1 first heading");
+  const gluedSplit = cleaned.blocks.filter((b) => b.text === "① 第一条注释。" || b.text === "② 第二条注释。");
+  assert.equal(gluedSplit.length, 2, "glued circled footnotes must split into 2 blocks");
+  assert.ok(gluedSplit.every((b) => b.type === "footnote"));
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0003")?.type, "footnote");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0003")?.text, "① 引用块注释。");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0004")?.type, "footnote");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0004")?.text, "1 Liu Binyan noted this.");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0005")?.type, "paragraph", "questionnaire options must stay paragraph");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0006")?.type, "paragraph", "questionnaire option tail must stay paragraph");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0007")?.type, "heading", "mis-typed 注释: heading must be promoted");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0008")?.type, "footnote", "composite endnote in 注释 section must be footnote");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0009")?.type, "paragraph", "DOI line must be paragraph, not reference");
+  assert.equal(cleaned.blocks.find((b) => b.id === "b0013")?.type, "footnote", "explicit sup footnote inside Bibliography must be footnote");
+  // Verify Bibliography boilerplate subheading keeps subsequent bare URL reference mergeable
+  const refUrlMerge = MinerU.cleanParsedDoc({
+    blocks: [
+      { id: "u1", page: 5, type: "heading", level: 2, text: "Bibliography", md: "## Bibliography" },
+      { id: "u2", page: 5, type: "heading", level: 3, text: "All Eurofound publications are available at eurofound.europa.eu", md: "### All Eurofound publications are available at eurofound.europa.eu" },
+      { id: "u3", page: 5, type: "reference", text: "Eurofound (2018) Report.", md: "Eurofound (2018) Report." },
+      { id: "u4", page: 5, type: "reference", text: "https://www.eurofound.europa.eu/report (accessed 1 May 2020).", md: "https://www.eurofound.europa.eu/report (accessed 1 May 2020)." },
+    ],
+  }, { reindex: false });
+  assert.equal(refUrlMerge.blocks.filter((b) => b.type === "reference").length, 1, "bare URL reference must merge back into preceding reference");
+  assert.ok(refUrlMerge.blocks.find((b) => b.type === "reference")?.text.includes("https://www.eurofound.europa.eu/report"));
+});
+
+test("applyCleanOps guardrails reject circled footnotes as reference and sync heading section updates", () => {
+  const noRefDoc = {
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 2, section: "旧标题", text: "旧标题", md: "## 旧标题" },
+      { id: "b0002", page: 1, type: "paragraph", section: "旧标题", text: "正文段落。", md: "正文段落。" },
+      { id: "b0003", page: 1, type: "footnote", section: "旧标题", text: "① 按页编号脚注。", md: "① 按页编号脚注。" },
+      { id: "b0004", page: 2, type: "heading", level: 2, section: "下一节", text: "下一节", md: "## 下一节" },
+      { id: "b0005", page: 2, type: "paragraph", section: "下一节", text: "下一节正文。", md: "下一节正文。" },
+      { id: "b0006", page: 2, type: "paragraph", section: "下一节", text: "① 注释一 ② 注释二", md: "① 注释一 ② 注释二" },
+    ],
+  };
+  const res = MinerU.applyCleanOps(noRefDoc, [
+    { action: "fix_text", id: "b0001", text: "新标题" },
+    { action: "set_type", id: "b0003", type: "reference" },
+    {
+      action: "split_block",
+      id: "b0006",
+      items: [
+        { type: "reference", text: "① 拆分脚注一。" },
+        { type: "reference", text: "② 拆分脚注二。" },
+      ],
+    },
+  ]);
+  const b = (id) => res.doc.blocks.find((x) => x.id === id);
+  assert.equal(b("b0001")?.section, "新标题");
+  assert.equal(b("b0002")?.section, "新标题", "following body block must sync section");
+  assert.equal(b("b0003")?.section, "新标题", "following footnote must sync section");
+  assert.equal(b("b0003")?.type, "footnote", "set_type must refuse converting circled footnote to reference without Ref heading");
+  assert.equal(b("b0004")?.section, "下一节", "section sync must stop at next heading");
+  assert.equal(b("b0005")?.section, "下一节");
+  const splits = res.doc.blocks.filter((x) => x.text.includes("拆分脚注"));
+  assert.equal(splits.length, 2);
+  assert.ok(splits.every((x) => x.type === "footnote"), "split_block must force circled footnotes to footnote without Ref heading");
+});
+
+test("reconcileMissingMarkdownChunks filters watermarks/reordering & reconcileMissingReferences recomputes anchor page", () => {
+  // 1. Watermark garbage must never be backfilled & trailing-half chunk must not jump to index 0
+  const baseBlocks = [
+    { id: "b0001", page: 5, type: "paragraph", text: "Opening paragraph on page five already present in doc blocks." },
+    { id: "b0002", page: 6, type: "paragraph", text: "Middle paragraph on page six discussing institutional logic in detail." },
+    { id: "b0003", page: 7, type: "paragraph", text: "Closing paragraph on page seven summarizing core empirical findings." },
+  ];
+  const mdWithJunk = [
+    "Opening paragraph on page five already present in doc blocks.",
+    "",
+    "Stable URL: https://www.jstor.org/stable/9999999 Your use of the JSTOR archive indicates your acceptance of Terms and Conditions. Link to this article: https://journals.cambridge.org/abstract_S0001 © 2021 JPMorgan Chase & Co. All rights reserved.",
+    "",
+    "Middle paragraph on page six discussing institutional logic in detail.",
+    "",
+    "Closing paragraph on page seven summarizing core empirical findings.",
+  ].join("\n");
+  const noJunkRes = MinerU.reconcileMissingMarkdownChunks(baseBlocks, mdWithJunk, []);
+  assert.equal(noJunkRes.recoveredMissing, 0, "watermark chunks must not be backfilled");
+
+  // Leading omission before b0001 (anchorIdx === -1) must inherit blocks[0].page (5), not hardcoded 1
+  const missingLead = "This leading prologue paragraph was omitted during content list extraction and is well over one hundred and forty normalized characters to ensure the safety net triggers accurately.";
+  const leadRes = MinerU.reconcileMissingMarkdownChunks(
+    baseBlocks,
+    `${missingLead}\n\n${baseBlocks.map((x) => x.text).join("\n\n")}`,
+    [],
+  );
+  assert.equal(leadRes.recoveredMissing, 1);
+  assert.equal(leadRes.blocks[0].page, 5, "anchorIdx < 0 must inherit blocks[0].page");
+
+  // Trailing-half omission with forward match to first half must append at end, not jump to index 0
+  const missingTail = "This appendix note appears in the trailing half of the paper and exceeds one hundred and forty normalized characters so it must be appended after the last block instead of jumping to index zero.";
+  const tailMd = [
+    "Short line 0.",
+    "Short line 1.",
+    "Short line 2.",
+    missingTail,
+    "Opening paragraph on page five already present in doc blocks.",
+  ].join("\n\n");
+  const tailRes = MinerU.reconcileMissingMarkdownChunks(baseBlocks, tailMd, []);
+  assert.ok(tailRes.blocks[tailRes.blocks.length - 1].text.includes("This appendix note appears in the trailing half"), "trailing-half chunk must never jump before first half");
+
+  // 2. reconcileMissingReferences recomputes resolvedStartPage from actual anchor block (not trailing table/bio page)
+  const refAnchorBlocks = [
+    { id: "b0001", page: 1, type: "heading", text: "Intro" },
+    { id: "b0002", page: 46, type: "paragraph", text: "We thank our colleagues for helpful feedback on earlier drafts of this paper." },
+    { id: "b0003", page: 64, type: "heading", text: "Authors’ Biographies" },
+    { id: "b0004", page: 64, type: "paragraph", text: "Author bio on page sixty four." },
+  ];
+  const refMd = [
+    "We thank our colleagues for helpful feedback on earlier drafts of this paper.",
+    "",
+    "REFERENCES",
+    "",
+    "Meyer, J. W., and B. Rowan. 1977. Institutionalized Organizations. AJS.",
+    "",
+    "DiMaggio, P. J., and W. W. Powell. 1983. The Iron Cage Revisited. ASR.",
+    "",
+    "## Authors’ Biographies",
+    "",
+    "Author bio on page sixty four.",
+  ].join("\n");
+  const rec = MinerU.reconcileMissingReferences(refAnchorBlocks, refMd);
+  assert.equal(rec.recoveredRefs, 2);
+  const recRefs = rec.blocks.filter((x) => x.type === "reference");
+  assert.equal(recRefs.length, 2);
+  assert.ok(recRefs.every((x) => x.page === 46), `expected recovered refs on anchor page 46, got ${recRefs.map((x) => x.page)}`);
+});
+
+test("contentListToBlocks preserves table_footnote, image_footnote, and chart blocks", () => {
+  const doc = MinerU.contentListToBlocks(
+    [
+      {
+        type: "table",
+        table_caption: ["Table 1. Summary"],
+        table_body: "<table><tr><td>A</td><td>1</td></tr></table>",
+        table_footnote: ["Note: * p < 0.05."],
+        page_idx: 0,
+      },
+      {
+        type: "image",
+        img_path: "images/fig1.png",
+        image_caption: ["Figure 1. Network"],
+        image_footnote: ["Source: Authors' survey."],
+        page_idx: 1,
+      },
+      {
+        type: "chart",
+        img_path: "images/chart1.png",
+        chart_caption: ["Chart 1. Growth"],
+        chart_footnote: ["Source: World Bank."],
+        page_idx: 2,
+      },
+    ],
+    { "fig1.png": "file:///tmp/fig1.png", "chart1.png": "file:///tmp/chart1.png" },
+    "",
+    3,
+  );
+  const tbl = doc.blocks.find((b) => b.type === "table");
+  assert.ok(tbl && tbl.text.includes("Note: * p < 0.05.") && tbl.md.includes("Note: * p < 0.05."), "table_footnote must be preserved");
+  const figs = doc.blocks.filter((b) => b.type === "figure");
+  assert.equal(figs.length, 2, "both image and chart must be preserved as figure blocks");
+  assert.ok(figs[0].text.includes("Source: Authors' survey.") && figs[0].md.includes("Source: Authors' survey."), "image_footnote must be preserved");
+  assert.ok(figs[1].text.includes("Chart 1. Growth") && figs[1].text.includes("Source: World Bank.") && figs[1].md.includes("file:///tmp/chart1.png"), "chart caption/footnote/uri must be preserved");
+});
+
+test("cleanStats separates normalizedText from removedWatermarks", () => {
+  const normOnly = MinerU.cleanParsedDoc({
+    blocks: [
+      { id: "b0001", page: 1, type: "paragraph", text: "suggests \\~157,000 drivers and Euro<sub>p</sub>ean trends.", md: "suggests \\~157,000 drivers and Euro<sub>p</sub>ean trends." },
+      { id: "b0002", page: 1, type: "paragraph", text: "\uf6d9 2020 \uf075 bullet", md: "\uf6d9 2020 \uf075 bullet" },
+    ],
+  }, { reindex: false });
+  assert.equal(normOnly.cleanStats.normalizedText, 2, "text rule edits must increment normalizedText");
+  assert.equal(normOnly.cleanStats.removedWatermarks, 0, "pure text normalization must NOT increment removedWatermarks");
+
+  const withWm = MinerU.cleanParsedDoc({
+    blocks: [
+      { id: "b0001", page: 1, type: "paragraph", text: "suggests \\~157,000 drivers.", md: "suggests \\~157,000 drivers." },
+      { id: "b0002", page: 1, type: "paragraph", text: "中国知网 https://www.cnki.net", md: "中国知网 https://www.cnki.net" },
+    ],
+  }, { reindex: false });
+  assert.equal(withWm.cleanStats.normalizedText, 1);
+  assert.equal(withWm.cleanStats.removedWatermarks, 1, "real watermark deletion must increment removedWatermarks");
 });
 
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);
