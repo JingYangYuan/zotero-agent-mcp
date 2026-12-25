@@ -802,42 +802,84 @@
 
   function enhanceFootnotesInEl(root, page, fnMap) {
     if (!root || !fnMap) return;
-    // 1. Replace MinerU LaTeX superscript spans like <span class="cc-math-inline"><sup>3</sup></span>
+    const buildFnSupGroup = (raw) => {
+      const cleaned = String(raw || "").replace(/\\/g, "").trim();
+      if (!cleaned) return null;
+      if (/^(?:\d{1,3}|[①-⑳]|[*＊∗\uf02a†‡])$/.test(cleaned)) {
+        const entry = lookupFootnote(fnMap, page, cleaned);
+        if (!entry) return null;
+        return createFnButton(cleaned, entry);
+      }
+      // Multi-footnote superscript group like "5,6" or "5, 6" or "5–7"
+      if (/^\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})+$/.test(cleaned)) {
+        const sup = document.createElement("sup");
+        sup.className = "cc-fn-sup";
+        const parts = cleaned.split(/(\s*[,，、\-–—]\s*)/);
+        let anyHit = false;
+        for (const p of parts) {
+          if (/^\s*[,，、\-–—]\s*$/.test(p)) {
+            sup.appendChild(document.createTextNode(p));
+            continue;
+          }
+          const entry = lookupFootnote(fnMap, page, p);
+          if (entry) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "cc-fn-ref";
+            btn.dataset.fnId = entry.id;
+            btn.textContent = p;
+            const plainTip = String(entry.text || "").replace(/<[^>]+>/g, "");
+            btn.title = plainTip.slice(0, 90) + (plainTip.length > 90 ? "…" : "");
+            btn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              openFootnotePopover(btn, entry);
+            });
+            sup.appendChild(btn);
+            anyHit = true;
+          } else {
+            sup.appendChild(document.createTextNode(p));
+          }
+        }
+        return anyHit ? sup : null;
+      }
+      return null;
+    };
+
+    // 1. Replace MinerU LaTeX superscript spans like <span class="cc-math-inline"><sup>3</sup></span> or <sup>5,6</sup>
     root.querySelectorAll("span.cc-math-inline").forEach((sp) => {
       if (sp.children.length !== 1 || sp.firstElementChild.tagName !== "SUP") return;
       const raw = sp.textContent.replace(/\\/g, "").trim();
-      if (!/^(?:\d{1,3}|[①-⑳]|[*＊†])$/.test(raw)) return;
-      const entry = lookupFootnote(fnMap, page, raw);
-      if (entry) sp.replaceWith(createFnButton(raw, entry));
-      else {
+      const built = buildFnSupGroup(raw);
+      if (built) sp.replaceWith(built);
+      else if (/^(?:\d{1,3}|[①-⑳]|[*＊†])$/.test(raw)) {
         const plainSup = document.createElement("sup");
         plainSup.textContent = raw;
         sp.replaceWith(plainSup);
       }
     });
 
-    // 1b. Replace real HTML <sup>...</sup> footnote markers (now rendered safely by markdown.js)
+    // 1b. Replace real HTML <sup>...</sup> footnote markers (single or comma/range groups)
     root.querySelectorAll("sup").forEach((supEl) => {
       if (supEl.classList.contains("cc-fn-sup") || supEl.classList.contains("cc-num-ref-sup")) return;
       if (supEl.closest("code, pre, a, button, .cc-math-inline, .cc-math-block")) return;
       const raw = supEl.textContent.replace(/\\/g, "").trim();
-      if (!/^(?:\d{1,3}|[①-⑳]|[*＊∗\uf02a†‡])$/.test(raw)) return;
-      const entry = lookupFootnote(fnMap, page, raw);
-      if (entry) supEl.replaceWith(createFnButton(raw, entry));
+      const built = buildFnSupGroup(raw);
+      if (built) supEl.replaceWith(built);
     });
 
-    // 2. Replace circled digits (①..⑳) and escaped <sup>...</sup> in text nodes
+    // 2. Replace circled digits (①..⑳), Unicode superscript digits (¹..⁹⁰), and escaped <sup>...</sup> in text nodes
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest("code, pre, a, button, .cc-fn-sup")) continue;
-      if (/[①-⑳]|<sup>\s*(?:[①-⑳]|\d{1,3}|[*＊†])\s*<\/sup>/i.test(n.nodeValue)) {
+      if (/[①-⑳¹²³⁴⁵⁶⁷⁸⁹⁰]|<sup>\s*(?:[①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>/i.test(n.nodeValue)) {
         textNodes.push(n);
       }
     }
-    const tokenRe = /<sup>\s*([①-⑳]|\d{1,3}|[*＊†])\s*<\/sup>|([①-⑳])/gi;
+    const tokenRe = /<sup>\s*([①-⑳]|\d{1,3}(?:\s*[,，、\-–—]\s*\d{1,3})*|[*＊†])\s*<\/sup>|([①-⑳])|([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})/gi;
     for (const tn of textNodes) {
       const src = tn.nodeValue;
       tokenRe.lastIndex = 0;
@@ -846,21 +888,37 @@
       const frag = document.createDocumentFragment();
       let changed = false;
       while ((m = tokenRe.exec(src)) !== null) {
-        if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
-        const lbl = m[1] || m[2];
-        const entry = lookupFootnote(fnMap, page, lbl);
-        if (entry) {
-          frag.appendChild(createFnButton(lbl, entry));
+        const lbl = m[1] || m[2] || m[3];
+        if (m[3]) {
+          // Guard against math/unit exponents like m², km², R², χ², 10⁶
+          const before = src.slice(Math.max(0, m.index - 8), m.index);
+          if (/(?:^|[\s(（\[])(?:\d+(?:\.\d+)?|m|cm|mm|km|ft|in|R|r|χ|t|F|p)$/i.test(before)) {
+            continue;
+          }
+          const numStr = unicodeSupToNum(m[3]);
+          const numVal = parseInt(numStr, 10);
+          const entry = numVal >= 1 && numVal <= 250 ? lookupFootnote(fnMap, page, numStr) : null;
+          if (!entry) continue;
+          if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+          frag.appendChild(createFnButton(numStr, entry));
           changed = true;
+          lastIdx = tokenRe.lastIndex;
+          continue;
+        }
+        const built = buildFnSupGroup(lbl);
+        if (built) {
+          if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
+          frag.appendChild(built);
+          changed = true;
+          lastIdx = tokenRe.lastIndex;
         } else if (m[1]) {
+          if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
           const sup = document.createElement("sup");
           sup.textContent = lbl;
           frag.appendChild(sup);
           changed = true;
-        } else {
-          frag.appendChild(document.createTextNode(m[0]));
+          lastIdx = tokenRe.lastIndex;
         }
-        lastIdx = tokenRe.lastIndex;
       }
       if (!changed) continue;
       if (lastIdx < src.length) frag.appendChild(document.createTextNode(src.slice(lastIdx)));
@@ -1033,6 +1091,18 @@
     return { nums, rest };
   }
 
+  function foldLatin(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/ø/g, "o")
+      .replace(/ł/g, "l")
+      .replace(/ß/g, "ss")
+      .replace(/æ/g, "ae")
+      .replace(/œ/g, "oe")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
   function buildReferenceMap(blocks) {
     const byYear = new Map();
     const byNum = new Map();
@@ -1072,7 +1142,7 @@
       const ymIdx = dualYm ? dualYm.index : ym.index;
       const authorSliceEnd = Math.min(120, ymIdx > 0 ? ymIdx : 120);
       let authorPart = strippedText.slice(0, authorSliceEnd).replace(/[\s([（]+$/, "").trim();
-      let authorLower = authorPart.toLowerCase();
+      let authorLower = foldLatin(authorPart);
       let firstSurname = "";
       let firstInitial = "";
       if (isDitto && prevEntry) {
@@ -1137,7 +1207,7 @@
     }
 
     // 1. Multi-word organization substring match (e.g. "Ministry of Public Security" -> "Ministry of Public Security of the PRC")
-    const cleanLower = cleanAuthor.toLowerCase();
+    const cleanLower = foldLatin(cleanAuthor);
     if (cleanLower.length >= 4 && cleanLower.includes(" ") && c.authorLower.includes(cleanLower)) {
       return score + 14;
     }
@@ -1154,7 +1224,8 @@
     const first = parsed[0];
     const hasSurnameMatch = (term) => {
       if (!term) return false;
-      const re = new RegExp(`\\b${escRe(term)}\\b`, "i");
+      const ft = foldLatin(term);
+      const re = new RegExp(`(?:^|[^a-z0-9])${escRe(ft)}(?:$|[^a-z0-9])`, "i");
       return re.test(c.authorLower);
     };
     if (c.firstSurname === first.surname || (first.surname.includes(" ") && hasSurnameMatch(first.surname))) {
@@ -1203,23 +1274,23 @@
             .split(/\s+(?:and|&|＆)\s+|,\s*/i)
             .map((s) => s.replace(/(?:'s|’s)$/i, "").trim())
             .filter(Boolean);
-      const particleRe = /\b((?:van|von|vom|de|del|della|la|le|di|du|da)\s+[A-Z][A-Za-z'\u2019-]+)$/i;
+      const particleRe = /\b((?:van|von|vom|de|del|della|la|le|di|du|da)\s+[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/i;
       const prs = pts
         .map((p) => {
-          const pClean = p.replace(/([a-z])-\s*([a-z])/gi, "$1$2").trim();
+          const pClean = p.replace(/([a-z\u00C0-\u024F])-\s*([a-z\u00C0-\u024F])/gi, "$1$2").trim();
           const pm = pClean.match(particleRe);
-          if (pm) return { initial: "", surname: pm[1].toLowerCase(), altSurname: pm[1].split(/\s+/).pop().toLowerCase() };
-          const initFirst = pClean.match(/^([A-Z])\.\s*(?:[A-Z]\.\s*)?([A-Za-z][A-Za-z'\u2019-]+)$/);
-          if (initFirst) return { initial: initFirst[1].toLowerCase(), surname: initFirst[2].toLowerCase() };
-          const plain = pClean.match(/^([A-Za-z][A-Za-z'\u2019-]+)(?:\s+([A-Z])\.?)?$/);
-          if (plain) return { initial: plain[2] ? plain[2].toLowerCase() : "", surname: plain[1].toLowerCase() };
-          const fullName = pClean.match(/([A-Z][A-Za-z'\u2019-]+)(?:\s+[A-Z]\.?)?\s+([A-Z][A-Za-z'\u2019-]+)$/);
+          if (pm) return { initial: "", surname: foldLatin(pm[1]), altSurname: foldLatin(pm[1].split(/\s+/).pop()) };
+          const initFirst = pClean.match(/^([A-Z\u00C0-\u024F])\.\s*(?:[A-Z\u00C0-\u024F]\.\s*)?([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/);
+          if (initFirst) return { initial: foldLatin(initFirst[1]), surname: foldLatin(initFirst[2]) };
+          const plain = pClean.match(/^([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)(?:\s+([A-Z\u00C0-\u024F])\.?)?$/);
+          if (plain) return { initial: plain[2] ? foldLatin(plain[2]) : "", surname: foldLatin(plain[1]) };
+          const fullName = pClean.match(/([A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)(?:\s+[A-Z\u00C0-\u024F]\.?)?\s+([A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/);
           if (fullName) {
             return {
-              initial: fullName[1][0].toLowerCase(),
-              firstName: fullName[1].toLowerCase(),
-              surname: fullName[2].toLowerCase(),
-              altSurname: fullName[1].toLowerCase(),
+              initial: foldLatin(fullName[1])[0],
+              firstName: foldLatin(fullName[1]),
+              surname: foldLatin(fullName[2]),
+              altSurname: foldLatin(fullName[1]),
             };
           }
           return null;
@@ -1641,12 +1712,18 @@
           }
         }
 
-        // Expand missing semicolons between consecutive Chinese author-year items (e.g. "边燕杰 2010 边燕杰等2011")
-        const expandedInner = inner.replace(
-          /((?:18|19|20)\d{2}[a-z]?)\s+(?=[\u4e00-\u9fff]{2,5}(?:等|[\s,，、]|(?:18|19|20)\d{2}))/g,
-          "$1\u0000",
-        );
-        const segs = expandedInner.split(/([;；\u0000])/);
+        // Expand comma-separated multi-work citations (e.g. "Bakos and Bailey 1997, Parker and Van Alstyne 2005",
+        // "Burtch et al. 2013, 2015, Rhue 2015") and missing semicolons between consecutive Chinese author-year items
+        const expandedInner = inner
+          .replace(
+            /((?:18|19|20)\d{2}[a-z]?(?:\s*[:：]\s*(?:pp?\.\s*)?[\d\-–—]+)?)\s*,\s*(?=(?!(?:Ch(?:ap)?|Sec|Fig|Table|Vol|No|Ed|Panel|Appendix|Part|Eq(?:uation)?|Note|Model|And|Or|Cf)\b)[A-Z\u3400-\u9fff])/g,
+            "$1\u0001",
+          )
+          .replace(
+            /((?:18|19|20)\d{2}[a-z]?)\s+(?=[\u4e00-\u9fff]{2,5}(?:等|[\s,，、]|(?:18|19|20)\d{2}))/g,
+            "$1\u0000",
+          );
+        const segs = expandedInner.split(/([;；\u0000\u0001])/);
         let parenChanged = false;
         let lastAuthor = "";
         const segFrag = document.createDocumentFragment();
@@ -1656,6 +1733,10 @@
           const seg = segs[si];
           if (seg === ";" || seg === "；") {
             segFrag.appendChild(document.createTextNode(seg));
+            continue;
+          }
+          if (seg === "\u0001") {
+            segFrag.appendChild(document.createTextNode(", "));
             continue;
           }
           if (seg === "\u0000") {

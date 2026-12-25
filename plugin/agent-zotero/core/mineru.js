@@ -1494,8 +1494,9 @@
         b.type === "reference" &&
         txt.length < 85 &&
         !hasCitationYear(txt) &&
-        !/^(?:\[\d+\]|\d+[.．、])/.test(txt) &&
+        !/^(?:\[\d+\]|\d+[.．、](?!\d))/.test(txt) &&
         (isRefHeading(txt) ||
+          /^\d{1,3}\.\d{1,3}\s+/.test(txt) ||
           (Boolean(titleNorm) && titleNorm.length >= 8 && key === titleNorm) ||
           (Boolean(pubNorm) &&
             pubNorm.length >= 6 &&

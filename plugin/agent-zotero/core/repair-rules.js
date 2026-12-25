@@ -91,6 +91,7 @@
     if (/^(?:Notes?\s+to\s+(?:Table|Figure)|Table\s+Notes?)\b/i.test(t)) {
       return true;
     }
+    if (/^Publisher['’]s\s+note\s+Springer\s+Nature\b/i.test(t)) return true;
     // Journal table-of-contents lines with dot leaders and trailing page number
     if (/(?:…\s*){3,}|\.{6,}/.test(t) && /\(\s*\d{1,4}\s*\)\s*$/.test(t)) return true;
     return false;
@@ -340,6 +341,36 @@
           const rep = EN_FF_REPLACE_MAP[m.toLowerCase()];
           return rep ? matchCase(m, rep) : m;
         });
+      },
+    },
+    {
+      id: "R014_unescape_tilde",
+      addedIn: "0.99.0",
+      category: "escape",
+      title: "还原 MinerU 误转义的波浪号（如 \\~157,000 → ~157,000、20%\\~30% → 20%~30%）",
+      apply(s) {
+        if (!s.includes("\\~") || s.includes("$$")) return s;
+        return s.replace(/\\~/g, "~");
+      },
+    },
+    {
+      id: "R015_unwrap_latex_percent",
+      addedIn: "0.99.0",
+      category: "latex",
+      title: "还原被 LaTeX 数学模式误裹的百分比（如 $14%$ / $10\\%$ → 14% / 10%）",
+      apply(s) {
+        if (!s.includes("$") || !s.includes("%") || s.includes("$$")) return s;
+        return s.replace(/(?<!\$)\$\s*(\d+(?:\.\d+)?)\s*\\?%\s*\$(?!\$)/g, "$1%");
+      },
+    },
+    {
+      id: "R016_unescape_md_hyphen_bullet",
+      addedIn: "0.99.0",
+      category: "escape",
+      title: "还原行首被误转义的列表短横线（如 \\- Item → - Item）",
+      apply(s) {
+        if (!s.includes("\\-")) return s;
+        return s.replace(/(^|\n)([ \t]*)\\-[ \t]+/g, "$1$2- ");
       },
     },
   ];

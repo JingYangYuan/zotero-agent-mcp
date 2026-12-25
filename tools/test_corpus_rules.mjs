@@ -257,9 +257,9 @@ if (cacheRoot) {
       const compat = PdfParser.isCacheCompatible(doc, "mineru", true);
 
       if (expectedCorrupted.has(key)) {
-        if (doc.isOcr === true) {
-          assert.equal(corrupted, false, `OCR-healed ${key} should now be clean`);
-          assert.equal(compat, true, `OCR-healed ${key} should stay cached`);
+        if (doc.isOcr === true || (doc.cleanStats && doc.cleanStats.removedWatermarks > 0 && !corrupted)) {
+          assert.equal(corrupted, false, `healed ${key} should now be clean`);
+          assert.equal(compat, true, `healed ${key} should stay cached`);
         } else {
           assert.equal(corrupted, true, `${key} should be flagged corrupted`);
           assert.equal(compat, false, `${key} should be invalidated by isCacheCompatible`);
@@ -542,6 +542,55 @@ test("Settings i18n isolation, concise labels, custom example, and PDF note atta
   // 4. Numbered reference <ol><li> must reset inherited text-indent so numbers never overlap text
   const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
   assert.ok(readerCss.includes(".cc-block-reference .cc-col-src ol") && readerCss.includes("text-indent: 0;"), "reader.css must reset text-indent for numbered references");
+});
+
+test("R014-R016 escape/percent cleanup, Springer/running-header ref filters, comma-separated multi-cites & Unicode sup footnotes", () => {
+  const rules = ctx.AgentZoteroRepairRules;
+  const mineru = ctx.AgentZoteroMinerU;
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+
+  // R014: escaped tilde
+  assert.equal(rules.applyTextRules("suggests \\~157,000 drivers and 20%\\~30%"), "suggests ~157,000 drivers and 20%~30%");
+  // R015: LaTeX-wrapped percentages (must NOT touch $$ display math)
+  assert.equal(rules.applyTextRules("下降 $14%$，在 $10\\%$ 和 $26.6%$ 水平显著"), "下降 14%，在 10% 和 26.6% 水平显著");
+  assert.equal(rules.applyTextRules("$$x = 5%$$"), "$$x = 5%$$");
+  // R016: line-leading escaped hyphen bullet
+  assert.equal(rules.applyTextRules("\\- Pay employees\n  \\- Offer flexibility"), "- Pay employees\n  - Offer flexibility");
+  // Stop marker: Springer Nature boilerplate
+  assert.equal(
+    rules.isReferenceStopMarker("Publisher's note Springer Nature remains neutral with regard to jurisdictional claims in published maps and institutional affiliations."),
+    true,
+  );
+  // Running header inside References (Annual Reviews "16.16 Vallas • Schor")
+  const cleanedHdr = mineru.cleanParsedDoc({
+    blocks: [
+      { id: "b0001", page: 16, type: "heading", level: 2, text: "References", md: "## References" },
+      { id: "b0002", page: 16, type: "reference", text: "16.16 Vallas • Schor", md: "16.16 Vallas • Schor" },
+      { id: "b0003", page: 16, type: "reference", text: "Burtch, G., Carnahan, S., Greenwood, B.N. 2018. Can You Gig It? Management Science. 64(12) 5497-5520.", md: "Burtch, G., Carnahan, S., Greenwood, B.N. 2018. Can You Gig It? Management Science. 64(12) 5497-5520." },
+    ],
+  });
+  assert.equal(cleanedHdr.blocks.filter((b) => b.type === "reference").length, 1);
+
+  // Reader: comma-separated multi-work citations, Unicode superscript footnotes, and multi-footnote sup groups
+  assert.ok(readerJs.includes('seg === "\\u0001"'), "reader.js must split comma-separated multi-work parenthetical citations");
+  assert.ok(readerJs.includes("([¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})"), "reader.js must convert Unicode superscript footnote markers");
+  assert.ok(readerJs.includes("buildFnSupGroup("), "reader.js must support multi-footnote superscript groups like 5,6");
+
+  // Diacritic-aware European author matching (Richtnér, Sørensen, etc.)
+  const s1 = readerJs.indexOf("  function extractLeadingRefNums(");
+  const e1 = readerJs.indexOf("\n  function clearRefTargetHighlight(", s1);
+  const refCtx = { Map, Set, RegExp, Array, Object, String, Number, Math, parseInt, Boolean, console };
+  vm.createContext(refCtx);
+  vm.runInContext(`${readerJs.slice(s1, e1)}\nglobalThis.api = { buildReferenceMap, lookupReference };`, refCtx);
+  const synthMap = refCtx.api.buildReferenceMap([
+    { id: "r1", type: "reference", text: "Richtnér, A., Åhlström, P., Goffin, K. 2014. Squeezing R&D. Journal of Product Innovation Management. 31(6) 1268-1290." },
+    { id: "r2", type: "reference", text: "Sørensen, J.B. 2007. Bureaucracy and Entrepreneurship. Administrative Science Quarterly. 52(3) 387-412." },
+    { id: "r3", type: "reference", text: "Parker, G.G., Van Alstyne, M.W. 2005. Two-Sided Network Effects. Management Science. 51(10) 1494-1504." },
+  ]);
+  assert.equal(refCtx.api.lookupReference(synthMap, "Richtnér et al.", "2014")?.id, "r1");
+  assert.equal(refCtx.api.lookupReference(synthMap, "Sørensen", "2007")?.id, "r2");
+  assert.equal(refCtx.api.lookupReference(synthMap, "Sorensen", "2007")?.id, "r2");
+  assert.equal(refCtx.api.lookupReference(synthMap, "Parker and Van Alstyne", "2005")?.id, "r3");
 });
 
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

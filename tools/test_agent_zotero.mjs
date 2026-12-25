@@ -1224,7 +1224,7 @@ await test("MinerU markdownToBlocks parses headings, math, tables, and images", 
   };
   const rCtx = vm.createContext({});
   vm.runInContext(
-    ["extractLeadingRefNums", "buildReferenceMap", "getAcronym", "scoreCandidate", "lookupReference"].map(extractFn).join("\n") +
+    ["extractLeadingRefNums", "foldLatin", "buildReferenceMap", "getAcronym", "scoreCandidate", "lookupReference"].map(extractFn).join("\n") +
       "\nglobalThis.R = { buildReferenceMap, lookupReference };",
     rCtx,
   );
