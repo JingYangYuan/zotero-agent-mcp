@@ -463,9 +463,26 @@
     return isDocChinese(doc) && isTargetChineseLang(state.prefs.targetLang);
   }
 
+  function isTranslatableBlock(block) {
+    if (!block || !block.text) return false;
+    if (block.type === "figure" || block.type === "reference" || block.type === "code") return false;
+    const t = String(block.text).trim();
+    if (!t) return false;
+    // Match chunker.js isTranslatableBlock: skip pure page numbers / punctuation lines
+    if (/^[\d\s\-–—./]+$/.test(t)) return false;
+    return true;
+  }
+
+  function countTranslationProgress(doc, translations) {
+    const blocks = (doc && doc.blocks) || [];
+    const tr = translations || {};
+    const translatable = blocks.filter(isTranslatableBlock);
+    const done = translatable.filter((b) => tr[b.id] && String(tr[b.id]).trim()).length;
+    return { done, total: translatable.length, missing: translatable.length - done };
+  }
+
   function updateMetaBar() {
     if (!state.doc) return;
-    const blocks = state.doc.blocks || [];
     const skipDoc = shouldSkipTranslation(state.doc);
     const seg = $("view-mode-seg");
     const btn = $("btn-translate");
@@ -483,8 +500,7 @@
 
     if (btn) btn.hidden = state.translating;
     if (!state.translating && btn) {
-      const trTotal = blocks.filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim()).length;
-      const trDone = blocks.filter((b) => state.translations[b.id] && String(state.translations[b.id]).trim()).length;
+      const { done: trDone, total: trTotal } = countTranslationProgress(state.doc, state.translations);
       btn.textContent = trDone === 0 ? "翻译全文" : trDone < trTotal ? `继续翻译 (${trDone}/${trTotal})` : "全部已译";
       btn.disabled = trDone >= trTotal && trTotal > 0;
     }
@@ -2013,18 +2029,40 @@
     }
   }
 
-  function enhanceAuthorYearRefsInEl(root, blockId, refMap) {
+  function enhanceAuthorYearRefsInEl(root, blockId, refMap, opts = null) {
     if (!root || !refMap || !refMap.byYear || refMap.byYear.size === 0) return;
     const yrPat = "(?:(?:18|19|20)\\d{2}[a-z]?|forthcoming|in\\s+press|n\\.\\s*d\\.)";
     const hasYearLikeRe = new RegExp(`\\b${yrPat}`, "i");
     const preCheckRe = /[（(\[][^（）()]{0,520}(?:(?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)[^（）()]{0,80}[）)\]]/i;
+    const findUnclosedOpenIdx = (s) => {
+      const stack = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "(" || ch === "（") stack.push(i);
+        else if ((ch === ")" || ch === "）") && stack.length > 0) stack.pop();
+      }
+      return stack.length > 0 ? stack[stack.length - 1] : -1;
+    };
+    const findOrphanCloseIdx = (s) => {
+      let depth = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "(" || ch === "（") depth++;
+        else if (ch === ")" || ch === "）") {
+          if (depth === 0) return i;
+          depth--;
+        }
+      }
+      return -1;
+    };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
       if (!p || p.closest("code, pre, a, button, .cc-fn-sup, .cc-author-ref, .cc-math-block")) continue;
-      if (preCheckRe.test(n.nodeValue)) {
+      const val = n.nodeValue || "";
+      if (preCheckRe.test(val) || (hasYearLikeRe.test(val) && /[（()）]/.test(val))) {
         textNodes.push(n);
       }
     }
@@ -2043,6 +2081,7 @@
       );
     };
 
+    let localPrevUnclosed = Boolean(opts && opts.prevUnclosedParen);
     const extractNarrativeAuthor = (beforeText) => {
       const nonAuthorLeadWordRe =
         /^(?:similarly|however|thus|hence|therefore|moreover|furthermore|further|instead|indeed|actually|finally|first|second|third|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|overall|again|alternatively|crucially|particularly|especially|typically|generally|usually|often|sometimes|occasionally|recently|previously|earlier|later|next|then|now|here|there|still|yet|also|even|only|just|although|though|whereas|while|because|since|unless|until|relatedly|strikingly|remarkably|notwithstanding|additionally|accordingly|evidently|apparently|arguably|unsurprisingly|fortuitously|fortunately|unfortunately|ironically|curiously|interestingly|example|instance|addition|contrast|fact|summary|short|conclusion|parallel|particular|general|turn|essence|practice|theory|reality|principle|retrospect|contrast|germany|china|america|france|japan|europe|australia|canada|britain|england|sweden|norway|denmark|finland|netherlands|italy|spain|india|brazil|russia|korea|singapore|taiwan|usa|uk|french|german|british|american|chinese|japanese|european|australian|united\s+states|barnes\s*&\s*noble|deliveroo)$/i;
@@ -2161,14 +2200,228 @@
     const enTrailRe =
       /(?:[,，;:]?\s+(?:for\s+(?:a\s+)?(?:reviews?|details|examples?|overview|summary|further\s+discussion|discussions?\s+of\s+[^;)]{1,40}|a\s+notable\s+exception|an\s+extended\s+discussion|this\s+argument|a\s+more\s+detailed\s+[^;)]{1,40})|reviewed\s+above|italics\s+in\s+original|original\s+emphasis|especially\s+pp?\.\s*[\d\-–—ivxlcIVXLC]+|chapters?\s+\d+(?:\s*(?:and|-|–)\s*\d+)?|ch\.\s*\d+))\s*\.?$/i;
 
+    const linkCitationInner = (inner, openP, closeP) => {
+      const tokens = splitCitationSegments(inner);
+      let parenChanged = false;
+      let lastAuthor = "";
+      let lastYearBase = "";
+      const segFrag = document.createDocumentFragment();
+      if (openP) segFrag.appendChild(document.createTextNode(openP));
+
+      for (let si = 0; si < tokens.length; si++) {
+        const tok = tokens[si];
+        const seg = tok.text;
+        if (tok.isSep) {
+          segFrag.appendChild(document.createTextNode(seg === "\u0001" ? ", " : seg));
+          continue;
+        }
+        const leadWs = (seg.match(/^\s*/) || [""])[0];
+        const trailWs = (seg.match(/\s*$/) || [""])[0];
+        let trimmed = seg.trim();
+
+        // Glued 8-digit years (e.g. "彭泗清 20002003" -> "2000" & "2003")
+        const gluedYrs = trimmed.match(/^(.+?)[,，\s]*((?:18|19|20)\d{2})((?:18|19|20)\d{2})$/);
+        if (gluedYrs) {
+          const aText = gluedYrs[1].trim();
+          const h1 = lookupReference(refMap, aText, gluedYrs[2]);
+          const h2 = lookupReference(refMap, aText, gluedYrs[3]);
+          if (h1 || h2) {
+            if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
+            segFrag.appendChild(document.createTextNode(aText + " "));
+            segFrag.appendChild(h1 ? mkRefBtn(gluedYrs[2], h1) : document.createTextNode(gluedYrs[2]));
+            segFrag.appendChild(h2 ? mkRefBtn(gluedYrs[3], h2) : document.createTextNode(gluedYrs[3]));
+            if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
+            lastAuthor = aText;
+            lastYearBase = gluedYrs[3];
+            parenChanged = true;
+            continue;
+          }
+        }
+
+        // Strip trailing Chinese/English explanatory clauses before matching year (restored outside button as trailPlain)
+        let strippedTrail = "";
+        let ztm;
+        while ((ztm = trimmed.match(zhTrailRe)) !== null && ztm[1]) {
+          strippedTrail = ztm[0] + strippedTrail;
+          trimmed = trimmed.slice(0, ztm.index).trim();
+        }
+        const etm = !strippedTrail ? trimmed.match(enTrailRe) : null;
+        if (etm) {
+          strippedTrail = etm[0];
+          trimmed = trimmed.slice(0, etm.index).trim();
+        }
+
+        // Match "Author, 1993" / "Author 1970, 1971, 1976" / "Kuran，1991、1995、1997" / "Author, 2016a,b" / "边燕杰，2004"
+        const multiCm = trimmed.match(
+          /^([^,，\d]+?)([,，\s]+)((?:18|19|20)\d{2}[a-z]?(?:\s*[,，、]\s*(?:(?:18|19|20)\d{2}[a-z]?|[a-z]))+)$/i,
+        );
+        const locatorRe =
+          "(?:\\s*[:：,，]\\s*(?:(?:pp?\\.?|chaps?\\.?|ch\\.?|secs?\\.?|figs?\\.?|tables?\\.?|esp\\.?|vol\\.?|no\\.?|n\\.?|第)\\s*)?[\\d\\-–—\\s,，a-zA-Z.页章表]+)?\\.?$";
+        const cm = !multiCm
+          ? trimmed.match(
+              new RegExp(
+                `^(.+?)[,，\\s]+(?:[\\[(](?:18|19|20)\\d{2}[\\])]\\s+)?((?:18|19|20)\\d{2}[a-z]?(?:\\s*(?:\\/|\\s*[\\[(])\\s*(?:18|19|20)\\d{2}[a-z]?\\s*[\\])]?)?|forthcoming|in\\s+press|n\\.\\s*d\\.)${locatorRe}`,
+                "i",
+              ),
+            ) || trimmed.match(/^([\u4e00-\u9fff]{2,6}等?)\s*((?:18|19|20)\d{2}[a-z]?)$/)
+          : null;
+        const yrOnly =
+          !multiCm && !cm
+            ? trimmed.match(/^((?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)(?:\s*[:：,，]\s*(?:pp?\.\s*|第\s*)?[\d\-–—\s,，ivxlcIVXLC页章]+)?$/i)
+            : null;
+        const letterOnly = !multiCm && !cm && !yrOnly && lastYearBase ? trimmed.match(/^([a-z])$/i) : null;
+
+        if (multiCm) {
+          const aText = multiCm[1].trim();
+          const aSep = multiCm[2];
+          const yrs = multiCm[3].split(/(\s*[,，、]\s*)/);
+          const mkBtn = (label, refEntry) =>
+            createInlineRefEl(
+              "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : ""),
+              label,
+              refEntry,
+              blockId,
+              `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+            );
+          let anyHit = false;
+          let localYearBase = "";
+          const tempFrag = document.createDocumentFragment();
+          if (leadWs) tempFrag.appendChild(document.createTextNode(leadWs));
+          tempFrag.appendChild(document.createTextNode(aText + aSep));
+          for (const part of yrs) {
+            if (/^\s*[,，、]\s*$/.test(part)) {
+              tempFrag.appendChild(document.createTextNode(part));
+              continue;
+            }
+            const pTrim = part.trim();
+            const yrQuery = /^\d{4}/.test(pTrim) ? pTrim : localYearBase ? localYearBase + pTrim : "";
+            const hit = yrQuery ? lookupReference(refMap, aText, yrQuery) : null;
+            if (hit) {
+              if (/^\d{4}/.test(pTrim)) localYearBase = pTrim.slice(0, 4);
+              tempFrag.appendChild(mkBtn(pTrim, hit));
+              anyHit = true;
+              lastAuthor = aText;
+              lastYearBase = localYearBase;
+            } else {
+              tempFrag.appendChild(document.createTextNode(part));
+            }
+          }
+          if (strippedTrail) tempFrag.appendChild(document.createTextNode(strippedTrail));
+          if (trailWs) tempFrag.appendChild(document.createTextNode(trailWs));
+          if (anyHit) {
+            segFrag.appendChild(tempFrag);
+            parenChanged = true;
+          } else {
+            segFrag.appendChild(document.createTextNode(seg));
+          }
+          continue;
+        }
+
+        let entry = null;
+        if (cm) {
+          const yrTok = cm[2];
+          if (yrTok.includes("/")) {
+            const [y1, y2] = yrTok.split("/").map((x) => x.trim());
+            entry = lookupReference(refMap, cm[1], y2) || lookupReference(refMap, cm[1], y1);
+            if (entry) lastYearBase = y2.slice(0, 4);
+          } else {
+            entry = lookupReference(refMap, cm[1], yrTok);
+            if (entry && /^\d{4}/.test(yrTok)) lastYearBase = yrTok.slice(0, 4);
+          }
+          if (entry) lastAuthor = cm[1];
+        } else if (yrOnly && lastAuthor) {
+          entry = lookupReference(refMap, lastAuthor, yrOnly[1]);
+          if (entry && /^\d{4}/.test(yrOnly[1])) lastYearBase = yrOnly[1].slice(0, 4);
+        } else if (letterOnly && lastAuthor && lastYearBase) {
+          entry = lookupReference(refMap, lastAuthor, lastYearBase + letterOnly[1]);
+        }
+
+        if (entry) {
+          if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
+          const prefix = entry.approximate
+            ? `原文标 ${entry.citedYear}，参考文献为 ${entry.yearBase}（疑为首发/刊期年份差）：`
+            : "";
+          let leadPlain = "";
+          let btnLabel = trimmed;
+          let trailPlain = strippedTrail;
+          if (cm && btnLabel.endsWith(".")) {
+            btnLabel = btnLabel.slice(0, -1);
+            trailPlain = "." + trailPlain;
+          }
+          const sigMatch =
+            cm &&
+            btnLabel.match(
+              /^((?:(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|and|or|further|strikingly|including|as(?:\s+in)?|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|collected\s+in\s+directories\s+of|directories\s+of|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from)[,，:\s]+|(?:参见|另见|引自|详见|例如|比如|例见|即如|收录于|根据|依据|以及)[,，:\s]*|(?:见|如|按|或)[,，:\s]+)+)(.+)$/i,
+            );
+          if (sigMatch && sigMatch[2]) {
+            leadPlain = sigMatch[1];
+            btnLabel = sigMatch[2];
+          } else if (cm && /^[\u3400-\u9fff，,、：:\s]+(?=[A-Z\u00C0-\u024F])/.test(btnLabel)) {
+            const zhLead = btnLabel.match(/^([\u3400-\u9fff，,、：:\s]+)(?=[A-Z\u00C0-\u024F])/);
+            if (zhLead) {
+              leadPlain = zhLead[1];
+              btnLabel = btnLabel.slice(leadPlain.length);
+            }
+          } else if (
+            cm &&
+            !/[\u3400-\u9fff]/.test(btnLabel) &&
+            !/^(?:(?:U\.?\s*S\.?|U\.?\s*K\.?)\s+)?(?:The\s+)?[A-Z][A-Za-z.&'-]*(?:\s+(?:of|for|the|and|on|[A-Z][A-Za-z.&'-]*)){0,6}\s+(?:Department|Ministry|Bureau|Office|Commission|Bank|Association|Institute|University|Organization|Organisation|Federation|Council|Committee|Board|Agency|Authority|Fund|Consortium)\b/.test(btnLabel)
+          ) {
+            const clauseRe = /\b(?:see|in|by|of|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z\u00C0-\u024F])/gi;
+            let lastEnd = -1;
+            let clm;
+            while ((clm = clauseRe.exec(btnLabel)) !== null) {
+              lastEnd = clauseRe.lastIndex;
+            }
+            if (lastEnd > 0 && lastEnd < btnLabel.length) {
+              leadPlain = btnLabel.slice(0, lastEnd);
+              btnLabel = btnLabel.slice(lastEnd);
+            }
+          }
+          if (leadPlain) segFrag.appendChild(document.createTextNode(leadPlain));
+          const btn = createInlineRefEl(
+            "cc-author-ref" + (entry.approximate ? " cc-author-ref-approx" : ""),
+            btnLabel,
+            entry,
+            blockId,
+            `${prefix}${entry.text.slice(0, 140)}${entry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
+          );
+          segFrag.appendChild(btn);
+          if (trailPlain) segFrag.appendChild(document.createTextNode(trailPlain));
+          if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
+          parenChanged = true;
+        } else {
+          segFrag.appendChild(document.createTextNode(seg));
+        }
+      }
+      if (!parenChanged) return null;
+      if (closeP) segFrag.appendChild(document.createTextNode(closeP));
+      return segFrag;
+    };
+
     for (const tn of textNodes) {
       const src = tn.nodeValue;
-      parenRe.lastIndex = 0;
-      let m;
+      const frag = document.createDocumentFragment();
       let lastIdx = 0;
       let nodeChanged = false;
-      const frag = document.createDocumentFragment();
 
+      // 1. Orphan closing citation half at the start of a node when the previous block/paragraph left an unclosed "(" / "（"
+      const orphanCloseIdx = localPrevUnclosed ? findOrphanCloseIdx(src) : -1;
+      if (orphanCloseIdx > 0 && orphanCloseIdx <= 520) {
+        const headInner = src.slice(0, orphanCloseIdx);
+        if (hasYearLikeRe.test(headInner)) {
+          const headFrag = linkCitationInner(headInner, "", src[orphanCloseIdx]);
+          if (headFrag) {
+            frag.appendChild(headFrag);
+            lastIdx = orphanCloseIdx + 1;
+            nodeChanged = true;
+          }
+        }
+      }
+
+      // 2. Normal paired parens (...) / （...） / narrative [YYYY]
+      parenRe.lastIndex = lastIdx;
+      let m;
       while ((m = parenRe.exec(src)) !== null) {
         const openP = m[1] || m[4];
         const inner = m[2] !== undefined ? m[2] : m[5];
@@ -2234,208 +2487,32 @@
         }
         if (openP === "[") continue;
 
-        const tokens = splitCitationSegments(inner);
-        let parenChanged = false;
-        let lastAuthor = "";
-        let lastYearBase = "";
-        const segFrag = document.createDocumentFragment();
-        segFrag.appendChild(document.createTextNode(openP));
-
-        for (let si = 0; si < tokens.length; si++) {
-          const tok = tokens[si];
-          const seg = tok.text;
-          if (tok.isSep) {
-            segFrag.appendChild(document.createTextNode(seg === "\u0001" ? ", " : seg));
-            continue;
-          }
-          const leadWs = (seg.match(/^\s*/) || [""])[0];
-          const trailWs = (seg.match(/\s*$/) || [""])[0];
-          let trimmed = seg.trim();
-
-          // Glued 8-digit years (e.g. "彭泗清 20002003" -> "2000" & "2003")
-          const gluedYrs = trimmed.match(/^(.+?)[,，\s]*((?:18|19|20)\d{2})((?:18|19|20)\d{2})$/);
-          if (gluedYrs) {
-            const aText = gluedYrs[1].trim();
-            const h1 = lookupReference(refMap, aText, gluedYrs[2]);
-            const h2 = lookupReference(refMap, aText, gluedYrs[3]);
-            if (h1 || h2) {
-              if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
-              segFrag.appendChild(document.createTextNode(aText + " "));
-              segFrag.appendChild(h1 ? mkRefBtn(gluedYrs[2], h1) : document.createTextNode(gluedYrs[2]));
-              segFrag.appendChild(h2 ? mkRefBtn(gluedYrs[3], h2) : document.createTextNode(gluedYrs[3]));
-              if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
-              lastAuthor = aText;
-              lastYearBase = gluedYrs[3];
-              parenChanged = true;
-              continue;
-            }
-          }
-
-          // Strip trailing Chinese/English explanatory clauses before matching year (restored outside button as trailPlain)
-          let strippedTrail = "";
-          let ztm;
-          while ((ztm = trimmed.match(zhTrailRe)) !== null && ztm[1]) {
-            strippedTrail = ztm[0] + strippedTrail;
-            trimmed = trimmed.slice(0, ztm.index).trim();
-          }
-          const etm = !strippedTrail ? trimmed.match(enTrailRe) : null;
-          if (etm) {
-            strippedTrail = etm[0];
-            trimmed = trimmed.slice(0, etm.index).trim();
-          }
-
-          // Match "Author, 1993" / "Author 1970, 1971, 1976" / "Kuran，1991、1995、1997" / "Author, 2016a,b" / "边燕杰，2004"
-          const multiCm = trimmed.match(
-            /^([^,，\d]+?)([,，\s]+)((?:18|19|20)\d{2}[a-z]?(?:\s*[,，、]\s*(?:(?:18|19|20)\d{2}[a-z]?|[a-z]))+)$/i,
-          );
-          const locatorRe =
-            "(?:\\s*[:：,，]\\s*(?:(?:pp?\\.?|chaps?\\.?|ch\\.?|secs?\\.?|figs?\\.?|tables?\\.?|esp\\.?|vol\\.?|no\\.?|n\\.?|第)\\s*)?[\\d\\-–—\\s,，a-zA-Z.页章表]+)?\\.?$";
-          const cm = !multiCm
-            ? trimmed.match(
-                new RegExp(
-                  `^(.+?)[,，\\s]+(?:[\\[(](?:18|19|20)\\d{2}[\\])]\\s+)?((?:18|19|20)\\d{2}[a-z]?(?:\\s*(?:\\/|\\s*[\\[(])\\s*(?:18|19|20)\\d{2}[a-z]?\\s*[\\])]?)?|forthcoming|in\\s+press|n\\.\\s*d\\.)${locatorRe}`,
-                  "i",
-                ),
-              ) || trimmed.match(/^([\u4e00-\u9fff]{2,6}等?)\s*((?:18|19|20)\d{2}[a-z]?)$/)
-            : null;
-          const yrOnly =
-            !multiCm && !cm
-              ? trimmed.match(/^((?:18|19|20)\d{2}[a-z]?|forthcoming|in\s+press|n\.\s*d\.)(?:\s*[:：,，]\s*(?:pp?\.\s*|第\s*)?[\d\-–—\s,，ivxlcIVXLC页章]+)?$/i)
-              : null;
-          const letterOnly = !multiCm && !cm && !yrOnly && lastYearBase ? trimmed.match(/^([a-z])$/i) : null;
-
-          if (multiCm) {
-            const aText = multiCm[1].trim();
-            const aSep = multiCm[2];
-            const yrs = multiCm[3].split(/(\s*[,，、]\s*)/);
-            const mkBtn = (label, refEntry) =>
-              createInlineRefEl(
-                "cc-author-ref" + (refEntry.approximate ? " cc-author-ref-approx" : ""),
-                label,
-                refEntry,
-                blockId,
-                `${refEntry.text.slice(0, 140)}${refEntry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
-              );
-            let anyHit = false;
-            let localYearBase = "";
-            const tempFrag = document.createDocumentFragment();
-            if (leadWs) tempFrag.appendChild(document.createTextNode(leadWs));
-            tempFrag.appendChild(document.createTextNode(aText + aSep));
-            for (const part of yrs) {
-              if (/^\s*[,，、]\s*$/.test(part)) {
-                tempFrag.appendChild(document.createTextNode(part));
-                continue;
-              }
-              const pTrim = part.trim();
-              const yrQuery = /^\d{4}/.test(pTrim) ? pTrim : localYearBase ? localYearBase + pTrim : "";
-              const hit = yrQuery ? lookupReference(refMap, aText, yrQuery) : null;
-              if (hit) {
-                if (/^\d{4}/.test(pTrim)) localYearBase = pTrim.slice(0, 4);
-                tempFrag.appendChild(mkBtn(pTrim, hit));
-                anyHit = true;
-                lastAuthor = aText;
-                lastYearBase = localYearBase;
-              } else {
-                tempFrag.appendChild(document.createTextNode(part));
-              }
-            }
-            if (strippedTrail) tempFrag.appendChild(document.createTextNode(strippedTrail));
-            if (trailWs) tempFrag.appendChild(document.createTextNode(trailWs));
-            if (anyHit) {
-              segFrag.appendChild(tempFrag);
-              parenChanged = true;
-            } else {
-              segFrag.appendChild(document.createTextNode(seg));
-            }
-            continue;
-          }
-
-          let entry = null;
-          if (cm) {
-            const yrTok = cm[2];
-            if (yrTok.includes("/")) {
-              const [y1, y2] = yrTok.split("/").map((x) => x.trim());
-              entry = lookupReference(refMap, cm[1], y2) || lookupReference(refMap, cm[1], y1);
-              if (entry) lastYearBase = y2.slice(0, 4);
-            } else {
-              entry = lookupReference(refMap, cm[1], yrTok);
-              if (entry && /^\d{4}/.test(yrTok)) lastYearBase = yrTok.slice(0, 4);
-            }
-            if (entry) lastAuthor = cm[1];
-          } else if (yrOnly && lastAuthor) {
-            entry = lookupReference(refMap, lastAuthor, yrOnly[1]);
-            if (entry && /^\d{4}/.test(yrOnly[1])) lastYearBase = yrOnly[1].slice(0, 4);
-          } else if (letterOnly && lastAuthor && lastYearBase) {
-            entry = lookupReference(refMap, lastAuthor, lastYearBase + letterOnly[1]);
-          }
-
-          if (entry) {
-            if (leadWs) segFrag.appendChild(document.createTextNode(leadWs));
-            const prefix = entry.approximate
-              ? `原文标 ${entry.citedYear}，参考文献为 ${entry.yearBase}（疑为首发/刊期年份差）：`
-              : "";
-            let leadPlain = "";
-            let btnLabel = trimmed;
-            let trailPlain = strippedTrail;
-            if (cm && btnLabel.endsWith(".")) {
-              btnLabel = btnLabel.slice(0, -1);
-              trailPlain = "." + trailPlain;
-            }
-            const sigMatch =
-              cm &&
-              btnLabel.match(
-                /^((?:(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|and|or|further|strikingly|including|as(?:\s+in)?|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|collected\s+in\s+directories\s+of|directories\s+of|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from)[,，:\s]+|(?:参见|另见|引自|详见|例如|比如|例见|即如|收录于|根据|依据|以及)[,，:\s]*|(?:见|如|按|或)[,，:\s]+)+)(.+)$/i,
-              );
-            if (sigMatch && sigMatch[2]) {
-              leadPlain = sigMatch[1];
-              btnLabel = sigMatch[2];
-            } else if (cm && /^[\u3400-\u9fff，,、：:\s]+(?=[A-Z\u00C0-\u024F])/.test(btnLabel)) {
-              const zhLead = btnLabel.match(/^([\u3400-\u9fff，,、：:\s]+)(?=[A-Z\u00C0-\u024F])/);
-              if (zhLead) {
-                leadPlain = zhLead[1];
-                btnLabel = btnLabel.slice(leadPlain.length);
-              }
-            } else if (
-              cm &&
-              !/[\u3400-\u9fff]/.test(btnLabel) &&
-              !/^(?:(?:U\.?\s*S\.?|U\.?\s*K\.?)\s+)?(?:The\s+)?[A-Z][A-Za-z.&'-]*(?:\s+(?:of|for|the|and|on|[A-Z][A-Za-z.&'-]*)){0,6}\s+(?:Department|Ministry|Bureau|Office|Commission|Bank|Association|Institute|University|Organization|Organisation|Federation|Council|Committee|Board|Agency|Authority|Fund|Consortium)\b/.test(btnLabel)
-            ) {
-              const clauseRe = /\b(?:see|in|by|of|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z\u00C0-\u024F])/gi;
-              let lastEnd = -1;
-              let clm;
-              while ((clm = clauseRe.exec(btnLabel)) !== null) {
-                lastEnd = clauseRe.lastIndex;
-              }
-              if (lastEnd > 0 && lastEnd < btnLabel.length) {
-                leadPlain = btnLabel.slice(0, lastEnd);
-                btnLabel = btnLabel.slice(lastEnd);
-              }
-            }
-            if (leadPlain) segFrag.appendChild(document.createTextNode(leadPlain));
-            const btn = createInlineRefEl(
-              "cc-author-ref" + (entry.approximate ? " cc-author-ref-approx" : ""),
-              btnLabel,
-              entry,
-              blockId,
-              `${prefix}${entry.text.slice(0, 140)}${entry.text.length > 140 ? "…" : ""}（点击跳转，再点返回）`,
-            );
-            segFrag.appendChild(btn);
-            if (trailPlain) segFrag.appendChild(document.createTextNode(trailPlain));
-            if (trailWs) segFrag.appendChild(document.createTextNode(trailWs));
-            parenChanged = true;
-          } else {
-            segFrag.appendChild(document.createTextNode(seg));
-          }
-        }
-
-        if (parenChanged) {
+        const segFrag = linkCitationInner(inner, openP, closeP);
+        if (segFrag) {
           if (m.index > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, m.index)));
-          segFrag.appendChild(document.createTextNode(closeP));
           frag.appendChild(segFrag);
           lastIdx = parenRe.lastIndex;
           nodeChanged = true;
         }
       }
+
+      // 3. Unclosed opening citation half at the end of a node (e.g. "(Gandini, 2019; ...; Thelen, 2019;")
+      const unclosedOpenIdx = findUnclosedOpenIdx(src);
+      let endsWithUnclosedCit = false;
+      if (unclosedOpenIdx >= lastIdx && src.length - unclosedOpenIdx <= 520) {
+        const tailInner = src.slice(unclosedOpenIdx + 1);
+        if (hasYearLikeRe.test(tailInner)) {
+          endsWithUnclosedCit = true;
+          const tailFrag = linkCitationInner(tailInner, src[unclosedOpenIdx], "");
+          if (tailFrag) {
+            if (unclosedOpenIdx > lastIdx) frag.appendChild(document.createTextNode(src.slice(lastIdx, unclosedOpenIdx)));
+            frag.appendChild(tailFrag);
+            lastIdx = src.length;
+            nodeChanged = true;
+          }
+        }
+      }
+      localPrevUnclosed = endsWithUnclosedCit;
 
       if (!nodeChanged) continue;
       if (lastIdx < src.length) frag.appendChild(document.createTextNode(src.slice(lastIdx)));
@@ -2450,22 +2527,49 @@
     if (!card) return;
     const dst = card.querySelector(".cc-col-dst");
     if (!dst) return;
+    const blocks = (state.doc && state.doc.blocks) || [];
+    const hasTrailingUnclosedCit = (rawText) => {
+      const s = String(rawText || "");
+      const stack = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "(" || ch === "（") stack.push(i);
+        else if ((ch === ")" || ch === "）") && stack.length > 0) stack.pop();
+      }
+      if (!stack.length) return false;
+      const tail = s.slice(stack[stack.length - 1] + 1);
+      return tail.length <= 520 && /(?:18|19|20)\d{2}/.test(tail);
+    };
+
+    const prevNonHiddenText = (idx, isTr) => {
+      for (let j = idx - 1; j >= 0; j--) {
+        const pb = blocks[j];
+        if (!pb || state.footnoteMap.hiddenIds.has(pb.id) || pb.type === "footnote") continue;
+        return isTr ? state.translations[pb.id] || "" : pb.md || pb.text || "";
+      }
+      return "";
+    };
+
+    const findBlockIdx = (id) => blocks.findIndex((x) => x && x.id === id);
+
+    const bIdx = findBlockIdx(blockId);
+    const prevTrUnclosed = bIdx > 0 && hasTrailingUnclosedCit(prevNonHiddenText(bIdx, true));
     const tr = state.translations[blockId];
     if (tr && String(tr).trim()) {
       dst.classList.remove("is-empty");
       dst.innerHTML = renderMdSafe(tr);
-      const b = (state.doc?.blocks || []).find((x) => x.id === blockId);
+      const b = bIdx >= 0 ? blocks[bIdx] : null;
       enhanceFootnotesInEl(dst, b ? b.page : 1, state.footnoteMap);
       if (b && b.type !== "reference") {
         enhanceNumericRefsInEl(dst, blockId, state.referenceMap);
-        enhanceAuthorYearRefsInEl(dst, blockId, state.referenceMap);
+        enhanceAuthorYearRefsInEl(dst, blockId, state.referenceMap, { prevUnclosedParen: prevTrUnclosed });
       }
       bindPageRefs(dst);
     } else {
       dst.classList.add("is-empty");
       dst.textContent = "尚未翻译 · 点击「翻译全文」或右上角「重译」";
     }
-    const bRef = (state.doc?.blocks || []).find((x) => x.id === blockId);
+    const bRef = bIdx >= 0 ? blocks[bIdx] : null;
     if (bRef) renderBlockAnnotations(card, bRef);
   }
 
@@ -2491,6 +2595,21 @@
       reference: "参考文献",
       code: "代码",
     };
+
+    const hasTrailingUnclosedCit = (rawText) => {
+      const s = String(rawText || "");
+      const stack = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "(" || ch === "（") stack.push(i);
+        else if ((ch === ")" || ch === "）") && stack.length > 0) stack.pop();
+      }
+      if (!stack.length) return false;
+      const tail = s.slice(stack[stack.length - 1] + 1);
+      return tail.length <= 520 && /(?:18|19|20)\d{2}/.test(tail);
+    };
+    let prevSrcUnclosed = false;
+    let prevDstUnclosed = false;
 
     for (const b of blocks) {
       if (state.footnoteMap.hiddenIds.has(b.id)) continue;
@@ -2591,7 +2710,10 @@
       enhanceFootnotesInEl(srcCol, b.page, state.footnoteMap);
       if (b.type !== "reference") {
         enhanceNumericRefsInEl(srcCol, b.id, state.referenceMap);
-        enhanceAuthorYearRefsInEl(srcCol, b.id, state.referenceMap);
+        enhanceAuthorYearRefsInEl(srcCol, b.id, state.referenceMap, { prevUnclosedParen: prevSrcUnclosed });
+        if (b.type !== "footnote") prevSrcUnclosed = hasTrailingUnclosedCit(b.md || b.text);
+      } else {
+        prevSrcUnclosed = false;
       }
       grid.appendChild(srcCol);
 
@@ -2604,9 +2726,13 @@
           enhanceFootnotesInEl(dstCol, b.page, state.footnoteMap);
           if (b.type !== "reference") {
             enhanceNumericRefsInEl(dstCol, b.id, state.referenceMap);
-            enhanceAuthorYearRefsInEl(dstCol, b.id, state.referenceMap);
+            enhanceAuthorYearRefsInEl(dstCol, b.id, state.referenceMap, { prevUnclosedParen: prevDstUnclosed });
+            if (b.type !== "footnote") prevDstUnclosed = hasTrailingUnclosedCit(tr);
+          } else {
+            prevDstUnclosed = false;
           }
         } else {
+          if (b.type !== "footnote") prevDstUnclosed = false;
           dstCol.classList.add("is-empty");
           dstCol.textContent = "尚未翻译 · 点击「翻译全文」或右上角「重译」";
         }
@@ -3473,7 +3599,8 @@
       if (res && res.translations) {
         state.translations = Object.assign({}, res.translations);
         updateMetaBar();
-        showToast(`翻译完成：${res.done}/${res.total} 段`);
+        const { done, total, missing } = countTranslationProgress(state.doc, state.translations);
+        showToast(missing > 0 ? `翻译已更新：${done}/${total} 段（仍有 ${missing} 段待补译）` : `翻译完成：${done}/${total} 段`);
       }
     } catch (e) {
       if (e && e.name === "AbortError") {
@@ -4425,9 +4552,8 @@
           $("progress-text").textContent = "后台正在翻译全文…";
         }
       } else if ((autoTranslate || (state.prefs.autoTranslateOnOpen !== false && !init.translatePaused)) && state.doc) {
-        const translatable = (state.doc.blocks || []).filter((b) => !["figure", "reference", "code"].includes(b.type) && String(b.text || "").trim());
-        const hasMissing = translatable.some((b) => !state.translations[b.id] || !String(state.translations[b.id]).trim());
-        if (hasMissing) {
+        const { missing } = countTranslationProgress(state.doc, state.translations);
+        if (missing > 0) {
           startTranslateAll(false);
         }
       }

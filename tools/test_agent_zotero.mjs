@@ -2644,6 +2644,31 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
     blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Huge PDF" }],
   };
   assert.equal(PdfParser.isCacheCompatible(explicitSkip, "mineru", true), true, "explicit mineruSkipReason must satisfy mineru cache check");
+  assert.equal(
+    PdfParser.isPageLimitMessage("number of pages exceeds limit (200 pages), please split the file and try again"),
+    true,
+  );
+  assert.equal(PdfParser.isPageLimitMessage("PDF 超过 MinerU 200MB 上限"), false);
+  const pdfParserSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/pdf-parser.js"), "utf8");
+  assert.ok(
+    pdfParserSrc.includes("超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）") &&
+      pdfParserSrc.includes("throw createPageLimitError(msg)"),
+    "pdf-parser.js must fail directly on >200 pages instead of silently falling back",
+  );
+  const mcpSrc = fs.readFileSync(path.join(rootDir, "plugin/zotero-agent-mcp.js"), "utf8");
+  assert.ok(
+    mcpSrc.includes('"ocr_page_limit"') &&
+      mcpSrc.includes("超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）"),
+    "zotero-agent-mcp.js must surface ocr_page_limit for >200 page PDFs",
+  );
+  const pkgVer = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
+  const manVer = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin/manifest.json"), "utf8")).version;
+  const bridgeVer = fs.readFileSync(path.join(rootDir, "bridge/zotero-agent-mcp.mjs"), "utf8").match(/const VERSION = "([^"]+)"/)?.[1];
+  const compVer = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8").match(/version:\s*"([^"]+)"/)?.[1];
+  assert.equal(pkgVer, "0.99.0");
+  assert.equal(manVer, "0.99.0");
+  assert.equal(bridgeVer, "0.99.0");
+  assert.equal(compVer, "0.99.0");
 
   const runnerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
   assert.ok(
@@ -3498,6 +3523,253 @@ test("cache.js detects corrupted/truncated translations and prefs exposes one-cl
   assert.ok(prefsJs.includes("scanTranslationHealth") && prefsJs.includes("repairCorruptedTranslations") && prefsJs.includes("trHealthRepair"));
   assert.ok(companionJs.includes("scanTranslationHealth: () => Cache.scanTranslationHealth()"));
   assert.ok(companionJs.includes("async repairCorruptedTranslations(") && companionJs.includes("stopRepairTranslations"));
+});
+
+await test("WRCCTCEI regressions: unified translation progress, unclosed-paren citation fallback & companion clean/translate race", () => {
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+
+  // 1. reader.js unified isTranslatableBlock + countTranslationProgress
+  const pStart = readerJs.indexOf("  function isTranslatableBlock(");
+  const pEnd = readerJs.indexOf("\n  function updateMetaBar(", pStart);
+  assert.ok(pStart > 0 && pEnd > pStart, "could not slice progress helpers from reader.js");
+  const { isTranslatableBlock, countTranslationProgress } = new Function(
+    `${readerJs.slice(pStart, pEnd)}\nreturn { isTranslatableBlock, countTranslationProgress };`,
+  )();
+
+  assert.equal(isTranslatableBlock({ id: "n1", type: "paragraph", text: "12 / 34" }), false, "pure numeric/punct line must be skipped");
+  assert.equal(isTranslatableBlock({ id: "n2", type: "paragraph", text: "2024—2025" }), false);
+  assert.equal(isTranslatableBlock({ id: "r1", type: "reference", text: "Gandini, 2019." }), false);
+  assert.equal(isTranslatableBlock({ id: "p1", type: "paragraph", text: "Valid sentence." }), true);
+
+  const synthBlocks = [
+    ...Array.from({ length: 74 }, (_, i) => ({ id: `ok${i}`, type: "paragraph", text: `Paragraph ${i}.` })),
+    { id: "b0165", type: "paragraph", text: "Author bio." },
+    { id: "b0166", type: "paragraph", text: "Date submitted." },
+    { id: "b0167", type: "paragraph", text: "Date accepted." },
+    { id: "pg_num", type: "paragraph", text: "14 - 15" },
+    { id: "ref_1", type: "reference", text: "Gandini, 2019." },
+  ];
+  const synthTr = {};
+  for (let i = 0; i < 74; i++) synthTr[`ok${i}`] = `译文 ${i}`;
+  // 4 orphan keys + 1 residual reference key must be ignored
+  synthTr.b0003 = "孤儿 1";
+  synthTr.b0019 = "孤儿 2";
+  synthTr.b0030 = "孤儿 3";
+  synthTr.b0042 = "孤儿 4";
+  synthTr.ref_1 = "非可译残留";
+  assert.deepEqual(countTranslationProgress({ blocks: synthBlocks }, synthTr), {
+    done: 74,
+    total: 77,
+    missing: 3,
+  });
+
+  // 2. reader.js unclosed-paren citation fallback (trailing open & leading orphan close with prevUnclosedParen)
+  const s1 = readerJs.indexOf("  function extractLeadingRefNums(");
+  const e1 = readerJs.indexOf("\n  function clearRefTargetHighlight(", s1);
+  const s2 = readerJs.indexOf("  function createInlineRefEl(");
+  const e2 = readerJs.indexOf("\n  function updateBlockTranslation(", s2);
+  assert.ok(s1 > 0 && e1 > s1 && s2 > e1 && e2 > s2);
+
+  const makeNode = (type, value = "") => ({
+    nodeType: type,
+    nodeValue: value,
+    parentElement: null,
+    childNodes: [],
+    replaceWith(frag) {
+      const parent = this.parentElement;
+      if (!parent) return;
+      const idx = parent.childNodes.indexOf(this);
+      if (idx === -1) return;
+      const items = frag.nodeType === 11 ? frag.childNodes : [frag];
+      for (const it of items) it.parentElement = parent;
+      parent.childNodes.splice(idx, 1, ...items);
+    },
+  });
+  const makeEl = (tag, className = "") => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className,
+      dataset: {},
+      textContent: "",
+      title: "",
+      childNodes: [],
+      parentElement: null,
+      classList: { contains: (c) => el.className.split(/\s+/).includes(c) },
+      setAttribute() {},
+      closest: () => null,
+      addEventListener() {},
+      appendChild(child) {
+        if (child.nodeType === 11) {
+          for (const it of child.childNodes) {
+            it.parentElement = el;
+            el.childNodes.push(it);
+          }
+        } else {
+          child.parentElement = el;
+          el.childNodes.push(child);
+        }
+        return child;
+      },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const fakeDoc = {
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (v) => makeNode(3, v),
+    createDocumentFragment: () => {
+      const f = {
+        nodeType: 11,
+        childNodes: [],
+        appendChild(c) {
+          if (c && c.nodeType === 11) f.childNodes.push(...c.childNodes);
+          else f.childNodes.push(c);
+          return c;
+        },
+      };
+      return f;
+    },
+    createTreeWalker: (root) => {
+      const nodes = [];
+      const walk = (node) => {
+        for (const c of node.childNodes || []) {
+          if (c.nodeType === 3) nodes.push(c);
+          else walk(c);
+        }
+      };
+      walk(root);
+      let idx = 0;
+      return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+    },
+  };
+  const uCtx = {
+    document: fakeDoc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    Map,
+    Set,
+    RegExp,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    parseInt,
+    Boolean,
+    jumpToReferenceBlock() {},
+  };
+  vm.runInContext(
+    `${readerJs.slice(s1, e1)}\n${readerJs.slice(s2, e2)}\nglobalThis.U = { buildReferenceMap, enhanceAuthorYearRefsInEl };`,
+    vm.createContext(uCtx),
+  );
+  const wrcRm = uCtx.U.buildReferenceMap([
+    { id: "r_gan", type: "reference", text: "Gandini, A. 2019. Labour process theory and the gig economy." },
+    { id: "r_hal", type: "reference", text: "Hall, J. V., & Krueger, A. B. 2015. An analysis of the labor market." },
+    { id: "r_ros", type: "reference", text: "Rosenblat, A. 2018. Uberland." },
+    { id: "r_sch", type: "reference", text: "Schor, J. 2020. After the Gig." },
+    { id: "r_the", type: "reference", text: "Thelen, K. 2019. The American precariat." },
+    { id: "r_vee", type: "reference", text: "Veen, A., Barratt, T., & Goods, C. 2019. Platform-capital’s app-etite." },
+  ]);
+  const runUnclosed = (text, opts) => {
+    const root = makeEl("div");
+    root.appendChild(makeNode(3, text));
+    uCtx.U.enhanceAuthorYearRefsInEl(root, "b1", wrcRm, opts);
+    const hits = [];
+    const walk = (n) => {
+      for (const c of n.childNodes || []) {
+        if (c.nodeType === 1) {
+          if (c.className.includes("cc-author-ref")) hits.push(c.dataset.refId);
+          walk(c);
+        }
+      }
+    };
+    walk(root);
+    return hits;
+  };
+  assert.deepEqual(
+    runUnclosed("2010年代零工应用(hereafter ‘app’)的兴起（Gandini, 2019; Hall and Krueger, 2015; Rosenblat, 2018; Schor, 2020; Thelen, 2019;"),
+    ["r_gan", "r_hal", "r_ros", "r_sch", "r_the"],
+    "trailing unclosed citation paren must link all entries even after a nested closed paren",
+  );
+  assert.deepEqual(
+    runUnclosed("Veen et al., 2019）。作为标准雇佣关系瓦解的表征。", { prevUnclosedParen: true }),
+    ["r_vee"],
+    "leading orphan close paren must link when prevUnclosedParen is true",
+  );
+  assert.deepEqual(
+    runUnclosed("Veen et al., 2019）。作为标准雇佣关系瓦解的表征。", { prevUnclosedParen: false }),
+    [],
+    "leading orphan close paren must NOT link when prevUnclosedParen is false",
+  );
+
+  // 3. companion.js cleanJobs <-> ensureTranslateJob race protection wiring
+  assert.ok(
+    companionJs.includes("state.cleanJobs.has(itemKey)") &&
+      companionJs.includes("await state.cleanJobs.get(itemKey).catch(") &&
+      companionJs.includes('const latestDocBefore = await Cache.readJSON(itemKey, "doc.json", null);') &&
+      companionJs.includes('const latestDocAfter = await Cache.readJSON(itemKey, "doc.json", null);') &&
+      companionJs.includes('op.action === "merge_next"') &&
+      companionJs.includes("mergedInto"),
+    "companion.js must serialize translate behind cleanJobs, reload doc.json, and handle merge_next",
+  );
+
+  // 4. MCP access mode toggle (readonly / core / full) wiring
+  const constantsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/constants.js"), "utf8");
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(constantsJs.includes('mcpAccessMode: "readonly"'));
+  assert.ok(
+    companionJs.includes("async function ensureMcpConfig(") &&
+      companionJs.includes("`--tools=${mode}`") &&
+      companionJs.includes("setMcpAccessMode(val)") &&
+      companionJs.includes("zotero_add_item"),
+    "companion.js must support switching MCP toolset between readonly/core/full",
+  );
+  assert.ok(
+    agentHtml.includes('id="az-access-mode"') &&
+      agentHtml.includes('value="readonly"') &&
+      agentHtml.includes('value="core"') &&
+      agentHtml.includes('value="full"'),
+    "agent.html must expose 只读/可写/完全 mode selector",
+  );
+  assert.ok(
+    agentJs.includes("az-access-mode") &&
+      agentJs.includes("setMcpAccessMode") &&
+      !agentJs.includes("showToast("),
+    "agent.js must wire az-access-mode using existing toast() helper",
+  );
+  // Verify every CLI backend helper enforces readonly / core / full consistently
+  const runnerMod = Runner;
+  assert.equal(runnerMod.getAllowedZoteroMcpTools("readonly").length, 6);
+  assert.equal(runnerMod.getAllowedZoteroMcpTools("core").length, 8);
+  assert.ok(runnerMod.getAllowedZoteroMcpTools("core").includes("mcp__zotero-agent__zotero_update_item"));
+  assert.ok(!runnerMod.getAllowedZoteroMcpTools("core").includes("mcp__zotero-agent__zotero_delete"));
+  assert.equal(runnerMod.getAllowedZoteroMcpTools("full").length, 11);
+  assert.equal(runnerMod.getDisallowedZoteroMcpTools("readonly").length, 5);
+  assert.equal(runnerMod.getDisallowedZoteroMcpTools("core").length, 3);
+  assert.equal(runnerMod.getDisallowedZoteroMcpTools("full").length, 0);
+  assert.equal(runnerMod.isAllowedZoteroAcpTool("zotero_update_item", "readonly"), false);
+  assert.equal(runnerMod.isAllowedZoteroAcpTool("zotero_update_item", "core"), true);
+  assert.equal(runnerMod.isAllowedZoteroAcpTool("zotero_delete", "core"), false);
+  assert.equal(runnerMod.isAllowedZoteroAcpTool("zotero_delete", "full"), true);
+  assert.ok(!runnerMod.getZcodeDisallowedTools("core").includes("mcp__zotero-agent__zotero_update_item"));
+  assert.ok(runnerMod.getZcodeDisallowedTools("core").includes("mcp__zotero-agent__zotero_delete"));
+  assert.ok(runnerMod.getGrokDisallowedTools("readonly").includes("mcp__zotero-agent__zotero_update_item"));
+  assert.ok(!runnerMod.getGrokDisallowedTools("core").includes("mcp__zotero-agent__zotero_update_item"));
+  assert.ok(!runnerMod.getGrokDisallowedTools("full").includes("mcp__zotero-agent__zotero_delete"));
+  const claudeCore = runnerMod.buildCommandSpec({
+    backend: "claude",
+    commandPath: "/usr/bin/claude",
+    prompt: "hi",
+    enableMcp: true,
+    mcpConfigPath: "/tmp/z.json",
+    mcpAccessMode: "core",
+  });
+  const allowIdx = claudeCore.args.indexOf("--allowedTools");
+  assert.ok(allowIdx >= 0 && claudeCore.args[allowIdx + 1].includes("zotero_update_item"));
+  assert.ok(!claudeCore.args[allowIdx + 1].includes("zotero_delete"));
+  assert.ok(companionJs.includes("mcpAccessMode: accessMode"));
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

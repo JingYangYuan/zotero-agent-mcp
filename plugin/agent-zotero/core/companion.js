@@ -25,7 +25,7 @@
 
   const state = {
     id: "zotero-agent-mcp@yjy.dev",
-    version: "0.99.1",
+    version: "0.99.0",
     rootURI: "",
     chromeReady: false,
     registeredPaneID: null,
@@ -690,6 +690,7 @@
         const activeBackend = prefs.cliBackend || "claude";
         let workingDoc = doc;
         let totalApplied = 0;
+        const mergedInto = new Map(); // mergedId -> targetId (from confirmed merge_next ops)
 
         for (let bi = 0; bi < batches.length; bi++) {
           emitToTab(itemKey, "status", {
@@ -712,8 +713,25 @@
           if (sIdx !== -1 && eIdx > sIdx) {
             try {
               const ops = JSON.parse(raw.slice(sIdx, eIdx + 1));
+              const prevIds = new Set((workingDoc.blocks || []).map((b) => b.id));
               const patched = MinerU.applyCleanOps(workingDoc, ops);
               if (patched.applied > 0) {
+                const nextIds = new Set((patched.doc.blocks || []).map((b) => b.id));
+                const droppedInBatch = new Set();
+                for (const op of Array.isArray(ops) ? ops : []) {
+                  if (!op || !op.action || !op.id) continue;
+                  if (op.action === "drop") {
+                    droppedInBatch.add(op.id);
+                  } else if (
+                    op.action === "merge_next" &&
+                    op.next_id &&
+                    !droppedInBatch.has(op.next_id) &&
+                    prevIds.has(op.next_id) &&
+                    !nextIds.has(op.next_id)
+                  ) {
+                    mergedInto.set(op.next_id, op.id);
+                  }
+                }
                 workingDoc = patched.doc;
                 totalApplied += patched.applied;
                 await appendRepairHistory(itemKey, activeBackend, ops);
@@ -726,13 +744,79 @@
         await Cache.writeJSON(itemKey, "doc.json", nextDoc);
         const citeIndex = cacheDocAndIndex(itemKey, nextDoc);
         if (totalApplied > 0) {
+          let syncedTr = null;
+          // Sync existing translations.json only when no translate job is actively running.
+          // If a translate job IS running, its completion reconciliation owns pruning and exact done/total.
+          if (Array.isArray(nextDoc.blocks) && nextDoc.blocks.length > 0 && !state.translateJobs.has(itemKey)) {
+            try {
+              const { trFile } = getLangCacheFiles();
+              const existingTr = await Cache.readJSON(itemKey, trFile, null);
+              if (existingTr && typeof existingTr === "object" && !Array.isArray(existingTr)) {
+                const validIds = new Set(nextDoc.blocks.map((b) => b.id));
+                const nextTr = Object.assign({}, existingTr);
+                let trChanged = false;
+                const origOrder = new Map(doc.blocks.map((b, i) => [b.id, i]));
+                const sortedMergedIds = Array.from(mergedInto.keys()).sort(
+                  (a, b) => (origOrder.get(a) ?? 999999) - (origOrder.get(b) ?? 999999),
+                );
+                const resolveTarget = (id) => {
+                  const seen = new Set([id]);
+                  let cur = mergedInto.get(id);
+                  while (cur && !seen.has(cur)) {
+                    if (validIds.has(cur)) return cur;
+                    seen.add(cur);
+                    cur = mergedInto.get(cur);
+                  }
+                  return null;
+                };
+                for (const mergedId of sortedMergedIds) {
+                  if (!Object.prototype.hasOwnProperty.call(nextTr, mergedId) || validIds.has(mergedId)) continue;
+                  const mergedVal = String(nextTr[mergedId] || "").trim();
+                  const finalTarget = resolveTarget(mergedId);
+                  if (mergedVal && finalTarget) {
+                    const curTargetVal = String(nextTr[finalTarget] || "").trim();
+                    if (!curTargetVal) {
+                      nextTr[finalTarget] = mergedVal;
+                    } else if (!curTargetVal.includes(mergedVal)) {
+                      const sep =
+                        /[\u3000-\u9fff\uff00-\uffef]$/.test(curTargetVal) ||
+                        /^[\u3000-\u9fff\uff00-\uffef]/.test(mergedVal)
+                          ? ""
+                          : " ";
+                      nextTr[finalTarget] = `${curTargetVal}${sep}${mergedVal}`;
+                    }
+                  }
+                  delete nextTr[mergedId];
+                  trChanged = true;
+                }
+                for (const k of Object.keys(nextTr)) {
+                  if (!validIds.has(k)) {
+                    delete nextTr[k];
+                    trChanged = true;
+                  }
+                }
+                if (trChanged) {
+                  await Cache.writeJSON(itemKey, trFile, nextTr);
+                  syncedTr = nextTr;
+                }
+              }
+            } catch (e) {}
+          }
           emitToTab(itemKey, "doc-ready", nextDoc);
+          if (syncedTr) {
+            const translatableNext = nextDoc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
+            emitToTab(itemKey, "translate-done", {
+              translations: syncedTr,
+              done: translatableNext.filter((b) => syncedTr[b.id] && String(syncedTr[b.id]).trim()).length,
+              total: translatableNext.length,
+            });
+          }
           emitToTab(itemKey, "status", { text: `AI 精校完成（修复 ${totalApplied} 处）` });
           broadcastAnnotationsForItem(parent, resolveRegularAndAttachment(parent).attachment).catch(() => {});
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             pushAgentPanelUpdate(parent, null, { citeIndex });
           }
-          syncFulltextNoteIfEnabled(parent, itemKey, nextDoc).catch(() => {});
+          syncFulltextNoteIfEnabled(parent, itemKey, nextDoc, syncedTr).catch(() => {});
         } else {
           emitToTab(itemKey, "status", { text: "" });
         }
@@ -918,7 +1002,16 @@
         }
         return parsed;
       } catch (e) {
-        pushBgStatusToPanel(parent, `解析失败：${e.message || e}`);
+        const msg = e && e.message ? e.message : String(e);
+        if (e && e.code === "MINERU_PAGE_LIMIT") {
+          emitToTab(itemKey, "status", { text: msg });
+          pushBgStatusToPanel(parent, msg);
+          try {
+            notify("Agent-Zotero", msg);
+          } catch (_) {}
+        } else {
+          pushBgStatusToPanel(parent, `解析失败：${msg}`);
+        }
         throw e;
       } finally {
         if (state.parseJobs.get(itemKey) === job) {
@@ -955,20 +1048,57 @@
 
     const job = (async () => {
       try {
+        let activeDoc = doc;
+        // Wait for any in-flight AI clean job before translating so we operate on the latest cleaned blocks
+        if (state.cleanJobs && state.cleanJobs.has(itemKey)) {
+          await state.cleanJobs.get(itemKey).catch(() => {});
+          if (ctrl.signal.aborted) {
+            const err = new Error("已暂停全文翻译");
+            err.name = "AbortError";
+            throw err;
+          }
+          const latestDocBefore = await Cache.readJSON(itemKey, "doc.json", null);
+          if (latestDocBefore && Array.isArray(latestDocBefore.blocks) && latestDocBefore.blocks.length) {
+            activeDoc = latestDocBefore;
+          }
+        } else if (state.docMemory && state.docMemory.has(itemKey)) {
+          const memDoc = state.docMemory.get(itemKey);
+          if (
+            memDoc &&
+            Array.isArray(memDoc.blocks) &&
+            memDoc.blocks.length &&
+            (memDoc.autoCleanedVersion || 0) > (activeDoc.autoCleanedVersion || 0)
+          ) {
+            activeDoc = memDoc;
+          }
+        }
         const prefs = Prefs.getAll();
         const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
-        if (shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
+        if (shouldSkipTranslationForDoc(activeDoc, prefs.targetLang)) {
           pushBgStatusToPanel(parent, "已就绪");
           return { translations: {}, done: 0, total: 0, skippedChinese: true };
         }
         const existing = (await Cache.readJSON(itemKey, trFile, {})) || {};
-        const translatable = doc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
+        const translatable = activeDoc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
         const missing = force
           ? translatable.length
           : translatable.filter((b) => !existing[b.id] || !String(existing[b.id]).trim()).length;
 
         if (!force && missing === 0) {
-          return { translations: existing, done: translatable.length, total: translatable.length };
+          const validIdsNow = new Set(activeDoc.blocks.map((b) => b.id));
+          let cleanedExisting = existing;
+          let prunedNow = false;
+          for (const k of Object.keys(existing)) {
+            if (!validIdsNow.has(k)) {
+              if (!prunedNow) cleanedExisting = Object.assign({}, existing);
+              delete cleanedExisting[k];
+              prunedNow = true;
+            }
+          }
+          if (prunedNow) {
+            await Cache.writeJSON(itemKey, trFile, cleanedExisting);
+          }
+          return { translations: cleanedExisting, done: translatable.length, total: translatable.length };
         }
 
         let cachedTranslations = Object.assign({}, existing);
@@ -978,7 +1108,7 @@
           pushBgStatusToPanel(parent, "后台提取术语表…");
           try {
             const g = await Chunker.extractGlossary({
-              blocks: doc.blocks,
+              blocks: activeDoc.blocks,
               runner: Runner,
               prefs,
               signal: ctrl.signal,
@@ -994,7 +1124,7 @@
         }
 
         const res = await Chunker.translateAll({
-          blocks: doc.blocks,
+          blocks: activeDoc.blocks,
           existingTranslations: cachedTranslations,
           glossary: cachedGlossary,
           runner: Runner,
@@ -1018,16 +1148,45 @@
             emitToTab(itemKey, "translate-update", chunkDelta);
           },
         });
-        cachedTranslations = res.translations;
-        if (prefs.autoSaveTranslationToItem !== false && res.done > 0) {
+        cachedTranslations = Object.assign({}, res.translations);
+        // Reconcile against latest doc.json before finalizing so concurrent AI clean cannot leave orphan keys or stale done/total
+        let finalDoc = activeDoc;
+        let finalDone = res.done;
+        let finalTotal = res.total;
+        const latestDocAfter = await Cache.readJSON(itemKey, "doc.json", null);
+        if (latestDocAfter && Array.isArray(latestDocAfter.blocks) && latestDocAfter.blocks.length) {
+          finalDoc = latestDocAfter;
+          const validIdsAfter = new Set(finalDoc.blocks.map((b) => b.id));
+          let trPruned = false;
+          for (const k of Object.keys(cachedTranslations)) {
+            if (!validIdsAfter.has(k)) {
+              delete cachedTranslations[k];
+              trPruned = true;
+            }
+          }
+          const latestTranslatable = finalDoc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
+          finalTotal = latestTranslatable.length;
+          finalDone = latestTranslatable.filter(
+            (b) => cachedTranslations[b.id] && String(cachedTranslations[b.id]).trim(),
+          ).length;
+          if (trPruned) {
+            await Cache.writeJSON(itemKey, trFile, cachedTranslations);
+          }
+        }
+        const finalRes = Object.assign({}, res, {
+          translations: cachedTranslations,
+          done: finalDone,
+          total: finalTotal,
+        });
+        if (prefs.autoSaveTranslationToItem !== false && finalRes.done > 0) {
           try {
             const savedAtt = await Exporter.upsertBilingualMarkdown(
               parent,
-              doc,
+              finalDoc,
               cachedTranslations,
               cachedGlossary,
             );
-            await syncFulltextNoteIfEnabled(parent, itemKey, doc, cachedTranslations, cachedGlossary);
+            await syncFulltextNoteIfEnabled(parent, itemKey, finalDoc, cachedTranslations, cachedGlossary);
             if (savedAtt) {
               if (!background) notify("Agent-Zotero", "译文已存至条目下，Zotero-Agent 可直接读取");
             }
@@ -1035,9 +1194,9 @@
             global.Zotero.logError(e);
           }
         }
-        emitToTab(itemKey, "translate-done", res);
+        emitToTab(itemKey, "translate-done", finalRes);
         pushBgStatusToPanel(parent, "已就绪");
-        return res;
+        return finalRes;
       } catch (e) {
         if (e && e.name === "AbortError") {
           if (state.translateJobs.get(itemKey) === job) {
@@ -1784,19 +1943,26 @@
     }
   }
 
-  async function ensureReadonlyMcpConfig() {
+  function normalizeMcpAccessMode(val) {
+    const s = String(val || "").trim().toLowerCase();
+    if (s === "core" || s === "full") return s;
+    return "readonly";
+  }
+
+  async function ensureMcpConfig(accessMode = "readonly") {
+    const mode = normalizeMcpAccessMode(accessMode);
     const info = await resolveZoteroAgentMcpInfo();
     if (!info) return "";
     try {
       const tmpDir = global.PathUtils.join(Cache.getRootDir(), "_tmp");
       await Cache.ensureDir(tmpDir);
-      const cfgPath = global.PathUtils.join(tmpDir, "zotero-agent-readonly.mcp.json");
+      const cfgPath = global.PathUtils.join(tmpDir, `zotero-agent-${mode}.mcp.json`);
       const cfg = {
         mcpServers: {
           "zotero-agent": {
             type: "stdio",
             command: info.nodePath,
-            args: [info.bridgePath, "--tools=readonly"],
+            args: [info.bridgePath, `--tools=${mode}`],
             env: { ZOTERO_AGENT_URL: info.baseUrl },
           },
         },
@@ -1808,7 +1974,14 @@
     }
   }
 
-  function buildMcpLibraryDirective(parentItem, scope = "collection", langOverride) {
+  function ensureReadonlyMcpConfig() {
+    return ensureMcpConfig("readonly");
+  }
+
+  function buildMcpLibraryDirective(parentItem, scope = "collection", langOverride, accessMode = "readonly") {
+    const mode = normalizeMcpAccessMode(accessMode);
+    const isWritable = mode === "core" || mode === "full";
+    const isFull = mode === "full";
     const isVirtual = Boolean(parentItem && parentItem.isVirtualScope);
     const title = getItemTitle(parentItem);
     const libID = parentItem.libraryID ?? 1;
@@ -1857,115 +2030,170 @@
     const ctxLineEn = isVirtual ? `Current context: "${title}" (libraryID: ${libID})` : `Current paper: "${title}" (itemKey: ${itemKey}, libraryID: ${libID})`;
 
     if (langKey === "ja") {
-      const header = scope === "collection"
-        ? "【横断検索範囲：このコレクション（zotero-agent MCP 読み取り専用）】"
-        : "【横断検索範囲：ライブラリ全体（zotero-agent MCP 読み取り専用）】";
+      const modeLabel = isFull ? "完全読み書き" : isWritable ? "書き込み可（削除不可）" : "読み取り専用";
+      const header =
+        scope === "item"
+          ? `【Zotero MCP モード：${modeLabel}】`
+          : scope === "collection"
+          ? `【横断検索範囲：このコレクション（zotero-agent MCP ${modeLabel}）】`
+          : `【横断検索範囲：ライブラリ全体（zotero-agent MCP ${modeLabel}）】`;
+      const writeRule = isFull
+        ? "書き込み権限：全 11 ツール利用可（zotero_add_item / zotero_update_item / zotero_manage_collection / zotero_saved_search / zotero_delete）。削除は既定でゴミ箱（permanent=false）を使い、書き込み後は skippedFields を確認してください。"
+        : isWritable
+        ? "書き込み権限：zotero_add_item / zotero_update_item でアイテム追加・メタデータ/タグ/ノート/コレクション更新が可能です（削除不可）。書き込み後は skippedFields を確認してください。"
+        : "書き込み・変更・削除ツールは呼び出さないでください。";
       return [
         header,
         ctxLineJa,
         scope === "collection"
           ? (colLines.length ? `所属コレクション：\n${colLines.join("\n")}` : "所属コレクション：未分類（zotero_collections で確認可能）。")
           : "",
-        "他の文献の内容は既知と仮定せず、必要に応じて zotero-agent MCP の読み取り専用ツールを呼び出してください：",
+        scope === "item" ? "" : "他の文献の内容は既知と仮定せず、必要に応じて zotero-agent MCP ツールを呼び出してください：",
         scope === "collection"
           ? "1. 検索：zotero_search（scope=\"collection\", collection=\"<key>\", compact=true）"
-          : "1. 検索：zotero_search（scope=\"search\", query=\"<キーワード>\", compact=true；必要に応じて zotero_collections）",
-        "2. 詳細：zotero_get_item（key と include=[\"children\",\"annotations\"]）",
-        "3. 全文：最も関連性の高い 2〜5 本のみ zotero_get_fulltext（max_chars=12000 程度）",
+          : scope === "library"
+          ? "1. 検索：zotero_search（scope=\"search\", query=\"<キーワード>\", compact=true；必要に応じて zotero_collections）"
+          : "",
+        scope === "item" ? "" : "2. 詳細：zotero_get_item（key と include=[\"children\",\"annotations\"]）",
+        scope === "item" ? "" : "3. 全文：最も関連性の高い 2〜5 本のみ zotero_get_fulltext（max_chars=12000 程度）",
         "4. 引用書式：現在の論文は [bXXXX]、他文献は [item:8桁KEY] を文末に付記してください。著者名や文献名を明記してから付記し、[bXXXX] / [item:KEY] を主語・目的語・代名詞に使わないでください。",
-        "5. 呼び出し条件：比較・統合・文献レビュー・横断検索を求められた場合のみ MCP ツールを呼び出してください。選択された一文の解説や翻訳などには他文献の検索や対話セクションを追加しないでください。",
-        "書き込み・変更・削除ツールは呼び出さないでください。",
+        scope === "item"
+          ? ""
+          : "5. 呼び出し条件：比較・統合・文献レビュー・横断検索を求められた場合のみ MCP ツールを呼び出してください。選択された一文の解説や翻訳などには他文献の検索や対話セクションを追加しないでください。",
+        writeRule,
       ].filter(Boolean).join("\n");
     }
 
     if (langKey !== "zh") {
-      const scopeLabel = scope === "collection" ? "Current Collection" : "Entire Library";
+      const modeLabel = isFull
+        ? "full read/write"
+        : isWritable
+        ? "writable (add/update, no delete)"
+        : "read-only";
+      const scopeLabel =
+        scope === "item" ? "Current Paper" : scope === "collection" ? "Current Collection" : "Entire Library";
+      const writeRule = isFull
+        ? "Write access: all 11 zotero-agent MCP tools enabled (including zotero_add_item, zotero_update_item, zotero_manage_collection, zotero_saved_search, zotero_delete). Default deletes to trash (permanent=false) and always inspect skippedFields after writes."
+        : isWritable
+        ? "Write access: zotero_add_item and zotero_update_item are enabled to add items or update metadata/tags/notes/collections (no delete tools). Always inspect skippedFields after writes."
+        : "Never invoke write/modify/delete tools.";
       return [
-        `[Cross-Paper Scope: ${scopeLabel} (read-only zotero-agent MCP)]`,
+        `[Cross-Paper Scope: ${scopeLabel} (${modeLabel} zotero-agent MCP)]`,
         ctxLineEn,
         scope === "collection"
           ? (colLines.length ? `Collections:\n${colLines.join("\n")}` : "Collections: not assigned yet; check with zotero_collections if needed.")
           : "",
-        "Do not assume you have seen other papers; query on demand with read-only zotero-agent MCP tools:",
+        scope === "item" ? "" : "Do not assume you have seen other papers; query on demand with zotero-agent MCP tools:",
         scope === "collection"
           ? "1. Search: zotero_search (scope=\"collection\", collection=\"<key>\", compact=true)"
-          : "1. Search: zotero_search (scope=\"search\", query=\"<keywords>\", compact=true; optionally zotero_collections)",
-        "2. Details: zotero_get_item (key, include=[\"children\",\"annotations\"])",
-        "3. Full text: zotero_get_fulltext for only the 2–5 most relevant papers (e.g. max_chars=12000)",
+          : scope === "library"
+          ? "1. Search: zotero_search (scope=\"search\", query=\"<keywords>\", compact=true; optionally zotero_collections)"
+          : "",
+        scope === "item" ? "" : "2. Details: zotero_get_item (key, include=[\"children\",\"annotations\"])",
+        scope === "item" ? "" : "3. Full text: zotero_get_fulltext for only the 2–5 most relevant papers (e.g. max_chars=12000)",
         "4. Citations: attach [bXXXX] for passages in the current paper and [item:8-char-KEY] for other papers strictly at sentence end. Always write the author/year or paper title first—NEVER use [bXXXX] or [item:KEY] as a subject, object, or pronoun.",
-        "5. Restraint: ONLY query other papers or add a cross-paper dialogue section when the user's question asks for comparison, synthesis, literature review, or library lookup. For explaining, paraphrasing, or translating a selected sentence/passage, answer directly from the current paper.",
-        `Synthesize by shared claims, disagreements, tensions, and complementarity (exclude the current paper). Never invoke write/modify/delete tools.${langKey !== "en" ? ` Respond strictly in ${lang}.` : ""}`,
+        scope === "item"
+          ? ""
+          : "5. Restraint: ONLY query other papers or add a cross-paper dialogue section when the user's question asks for comparison, synthesis, literature review, or library lookup. For explaining, paraphrasing, or translating a selected sentence/passage, answer directly from the current paper.",
+        `${writeRule}${langKey !== "en" ? ` Respond strictly in ${lang}.` : ""}`,
       ].filter(Boolean).join("\n");
     }
 
     if (isTrad) {
+      const modeLabel = isFull ? "完全讀寫" : isWritable ? "可寫（不含刪除）" : "唯讀";
+      const writeRule = isFull
+        ? "寫入權限：已開啟全部 11 個 zotero-agent MCP 工具（含 zotero_add_item、zotero_update_item、zotero_manage_collection、zotero_saved_search、zotero_delete）。刪除預設進回收桶（permanent=false），寫入後請檢查 skippedFields。"
+        : isWritable
+        ? "寫入權限：已開啟可寫模式（zotero_add_item、zotero_update_item，可新增條目並更新欄位/標籤/筆記/分類，不含刪除工具）。寫入後請檢查 skippedFields。"
+        : "禁止呼叫任何寫入、修改或刪除工具。";
+      if (scope === "item") {
+        return [`【當前模式：zotero-agent MCP ${modeLabel}】`, ctxLineTw, writeRule].join("\n");
+      }
       if (scope === "collection") {
         return [
-          "【跨文獻檢索範圍：本分類（透過 zotero-agent MCP 唯讀按需回呼）】",
+          `【跨文獻檢索範圍：本分類（透過 zotero-agent MCP ${modeLabel}按需回呼）】`,
           ctxLineTw,
           colLines.length
             ? `所屬分類：\n${colLines.join("\n")}`
             : "所屬分類：當前條目暫未歸入具體分類，可先用 zotero_collections 確認。",
-          "請直接呼叫 zotero-agent MCP 唯讀工具按需查詢：",
+          "請直接呼叫 zotero-agent MCP 工具按需查詢：",
           "1. 列表/檢索：zotero_search（優先傳 scope=\"collection\", collection=\"<分類key>\", compact=true）",
           "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
           "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
           "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
           "5. 觸發邊界：僅在使用者明確要求跨文獻比較、綜述或檢索庫內其他文獻時才呼叫 MCP；若只是解釋、轉述或翻譯某段選中原話，請直接基於當前論文回答，不要硬塞跨文獻對話。",
-          "禁止呼叫任何寫入、修改或刪除工具。",
+          writeRule,
         ].join("\n");
       }
       return [
-        "【跨文獻檢索範圍：全庫（透過 zotero-agent MCP 唯讀按需回呼）】",
+        `【跨文獻檢索範圍：全庫（透過 zotero-agent MCP ${modeLabel}按需回呼）】`,
         ctxLineTw,
-        "請直接呼叫 zotero-agent MCP 唯讀工具按需查詢：",
+        "請直接呼叫 zotero-agent MCP 工具按需查詢：",
         "1. 檢索：zotero_search（傳 scope=\"search\", query=\"<關鍵詞>\", compact=true；可輔以 zotero_collections）",
         "2. 讀詳情/批註：zotero_get_item（傳 key 與 include=[\"children\",\"annotations\"]）",
         "3. 讀全文：僅對最相關的 2–5 篇呼叫 zotero_get_fulltext（max_chars 如 12000）",
         "4. 引用方式：先完整寫出作者/文獻名或段落指稱，再在句末附 [bXXXX] 或 [item:8位KEY]（例如 [item:ABCD1234]）；嚴禁用 [bXXXX]/[item:KEY] 充當主語、賓語或代詞。",
         "5. 觸發邊界：僅在使用者明確要求跨文獻比較、綜述或檢索庫內其他文獻時才呼叫 MCP；若只是解釋、轉述或翻譯某段選中原話，請直接基於當前論文回答，不要硬塞跨文獻對話。",
-        "禁止呼叫任何寫入、修改或刪除工具。",
+        writeRule,
       ].join("\n");
     }
 
+    const modeLabel = isFull ? "完全读写" : isWritable ? "可写（不含删除）" : "只读";
+    const writeRule = isFull
+      ? "写入权限：已开启完全模式（全部 11 个 zotero-agent MCP 工具，含 zotero_add_item、zotero_update_item、zotero_manage_collection、zotero_saved_search、zotero_delete）。仅在用户明确要求时写入或修改；删除默认进回收站（permanent=false），写入后请检查 skippedFields。"
+      : isWritable
+      ? "写入权限：已开启可写模式（zotero_add_item、zotero_update_item，可新增条目并补全/更新标题、作者、条目类型、期刊、年份、卷期、页码、标签、笔记与分类归属，不含删除工具）。仅在用户要求时执行修改，写入后请检查 skippedFields。"
+      : "禁止调用任何写入、修改或删除工具。";
+    if (scope === "item") {
+      return [`【当前模式：zotero-agent MCP ${modeLabel}】`, ctxLineZh, writeRule].join("\n");
+    }
     if (scope === "collection") {
       return [
-        "【跨文献检索范围：本分类（通过 zotero-agent MCP 只读按需回调）】",
+        `【跨文献检索范围：本分类（通过 zotero-agent MCP ${modeLabel}按需回调）】`,
         ctxLineZh,
         colLines.length
           ? `所属分类：\n${colLines.join("\n")}`
           : "所属分类：当前条目暂未归入具体分类，可先用 zotero_collections 确认。",
-        "不要假设你已看到本分类其他文献的内容；请直接调用 zotero-agent MCP 只读工具按需查询：",
+        "不要假设你已看到本分类其他文献的内容；请直接调用 zotero-agent MCP 工具按需查询：",
         "1. 列表/检索：zotero_search（优先传 scope=\"collection\", collection=\"<分类key>\", compact=true；也可按关键词 query 检索）；",
         "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
         "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
         "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
         "5. 触发边界：仅在用户明确要求跨文献比较、综述或检索库内其他文献时才调用 MCP；若只是解释、转述或翻译某段选中原话，请直接基于当前论文回答，不要检索其他文献或硬塞“与库内文献的对话”小节。",
-        "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
+        `回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；${writeRule}`,
       ].join("\n");
     }
 
     return [
-      "【跨文献检索范围：全库（通过 zotero-agent MCP 只读按需回调）】",
+      `【跨文献检索范围：全库（通过 zotero-agent MCP ${modeLabel}按需回调）】`,
       ctxLineZh,
-      "不要假设你已看到全库其他文献的内容；请直接调用 zotero-agent MCP 只读工具按需查询：",
+      "不要假设你已看到全库其他文献的内容；请直接调用 zotero-agent MCP 工具按需查询：",
       "1. 检索：zotero_search（传 scope=\"search\", query=\"<关键词>\", compact=true；可辅以 zotero_collections 浏览分类树）；",
       "2. 读详情/批注：zotero_get_item（传 key 和 include=[\"children\",\"annotations\"]）；",
       "3. 读全文：仅对最相关的 2–5 篇调用 zotero_get_fulltext（传 key 与合理 max_chars，如 12000）。",
       "4. 引用方式：先完整写出作者/文献名或具体指称，再在句末直接附 [bXXXX]（本文段落）或 [item:8位KEY]（其他文献，例如 [item:ABCD1234]）；严禁用 [bXXXX]/[item:KEY] 充当主语、宾语或代词。",
       "5. 触发边界：仅在用户明确要求跨文献比较、综述或检索库内其他文献时才调用 MCP；若只是解释、转述或翻译某段选中原话，请直接基于当前论文回答，不要检索其他文献或硬塞“与库内文献的对话”小节。",
-      "回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；禁止调用任何写入、修改或删除工具。",
+      `回答时排除当前论文自身，按共同论断/分歧/张力/方法互补综合对话；${writeRule}`,
     ].join("\n");
   }
 
-  async function buildLibraryContext(parentItem, question = "", scope = "item", langOverride) {
-    if (!parentItem || (scope !== "collection" && scope !== "library")) return "";
+  async function buildLibraryContext(parentItem, question = "", scope = "item", langOverride, accessMode = "readonly") {
+    if (!parentItem) return "";
+    const mode = normalizeMcpAccessMode(accessMode);
+    if (scope !== "collection" && scope !== "library") {
+      if (mode === "readonly") return "";
+      const zamStatus = getZoteroAgentStatus();
+      if (zamStatus.installed && zamStatus.enabled) {
+        return buildMcpLibraryDirective(parentItem, "item", langOverride, mode);
+      }
+      return "";
+    }
     if (!global.Zotero?.Items) return "";
 
     // Primary path: lightweight zotero-agent MCP callback directive (never blows up prompt length!)
     const zamStatus = getZoteroAgentStatus();
     if (zamStatus.installed && zamStatus.enabled) {
-      return buildMcpLibraryDirective(parentItem, scope, langOverride);
+      return buildMcpLibraryDirective(parentItem, scope, langOverride, mode);
     }
 
     // Fallback when Zotero-Agent MCP is not installed/enabled: strictly bounded metadata-only index
@@ -2938,6 +3166,7 @@
       const promptLabels = getPromptLabels(promptLang);
       let enableMcp = false;
       let mcpConfigPath = "";
+      const accessMode = normalizeMcpAccessMode(prefs.mcpAccessMode);
       let fullPrompt = "";
       let systemPrompt = getEffectiveExplainSystemPrompt(prefs);
 
@@ -2974,10 +3203,10 @@
             ? "collection"
             : "library"
           : prefs.libraryScope || "item";
-        if (isVirtual || libScope === "collection" || libScope === "library") {
-          mcpConfigPath = await ensureReadonlyMcpConfig();
+        if (isVirtual || libScope === "collection" || libScope === "library" || accessMode !== "readonly") {
+          mcpConfigPath = await ensureMcpConfig(accessMode);
           enableMcp = Boolean(mcpConfigPath);
-          const libCtx = await buildLibraryContext(parent, question, libScope, promptLang);
+          const libCtx = await buildLibraryContext(parent, question, libScope, promptLang, accessMode);
           if (libCtx) context = context ? `${context}\n\n${libCtx}` : libCtx;
         }
         const historyLines = messages
@@ -3049,6 +3278,7 @@
         signal: ctrl.signal,
         enableMcp,
         mcpConfigPath,
+        mcpAccessMode: accessMode,
         onStatus: (status) => {
           asstMsg.statusText = status;
           const curUI = getUI();
@@ -3179,6 +3409,7 @@
         backend: Prefs.get("cliBackend") || "claude",
         customTemplate: Prefs.get("customTemplate") || "",
         libraryScope: Prefs.get("libraryScope") || "item",
+        mcpAccessMode: normalizeMcpAccessMode(Prefs.get("mcpAccessMode")),
         fontSize: Number(Prefs.get("defaultFontSize")) || 24,
         lineHeight: Number(Prefs.get("readerLineHeight")) || 1.8,
         font: Prefs.get("readerFont") || "serif",
@@ -3552,6 +3783,11 @@
       setLibraryScope(val) {
         const valid = ["item", "collection", "library"].includes(val) ? val : "item";
         Prefs.set("libraryScope", valid);
+      },
+      setMcpAccessMode(val) {
+        const mode = normalizeMcpAccessMode(val);
+        Prefs.set("mcpAccessMode", mode);
+        pushAgentPanelUpdate(getWinItem(), null, { mcpAccessMode: mode });
       },
       openMarkdownReader() {
         const item = getWinItem() || getActiveOpenReaderItem(win);
@@ -6815,6 +7051,7 @@
           : !callerWin
           ? state.pendingBatchParsePrompt || null
           : null;
+      const mcpAccessMode = normalizeMcpAccessMode(prefs.mcpAccessMode);
       const snapshot = {
         theme,
         itemKey: item ? item.key : "",
@@ -6829,6 +7066,7 @@
         modelChoices: [],
         customTemplate,
         libraryScope,
+        mcpAccessMode,
         fontSize,
         lineHeight,
         font,
@@ -6856,6 +7094,7 @@
         modelChoices: [],
         customTemplate,
         libraryScope,
+        mcpAccessMode,
         fontSize,
         lineHeight,
         font,

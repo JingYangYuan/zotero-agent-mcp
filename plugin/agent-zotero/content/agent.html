@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent-Zotero</title>
-  <link rel="stylesheet" href="agent.css?v=0.99.1" />
+  <link rel="stylesheet" href="agent.css?v=0.99.0" />
 </head>
 <body>
   <header class="az-hdr">
@@ -77,6 +77,11 @@
             <option value="collection">本分类</option>
             <option value="library">全库</option>
           </select>
+          <select id="az-access-mode" class="az-select az-select-mode" title="切换 Zotero MCP 读写权限模式">
+            <option value="readonly">只读</option>
+            <option value="core">可写</option>
+            <option value="full">完全</option>
+          </select>
         </div>
         <div class="az-cb-right">
           <select id="az-model" class="az-select az-select-model" title="切换模型"></select>
@@ -126,6 +131,6 @@
   </div>
 
   <div id="az-toast" class="az-toast" hidden></div>
-  <script src="agent.js?v=0.99.1"></script>
+  <script src="agent.js?v=0.99.0"></script>
 </body>
 </html>

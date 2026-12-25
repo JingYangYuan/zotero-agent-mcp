@@ -926,7 +926,11 @@ var AgentMCP = new function () {
       return { state, content };
     }
     if (state === "failed") {
-      throw new ABError(502, "ocr_failed", `MinerU could not parse the PDF: ${item.err_msg || "unknown error"}`);
+      const errMsg = item.err_msg || "unknown error";
+      if (/number of pages exceeds limit|exceeds.*200\s*pages|too many pages/i.test(errMsg)) {
+        throw new ABError(422, "ocr_page_limit", "超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）");
+      }
+      throw new ABError(502, "ocr_failed", `MinerU could not parse the PDF: ${errMsg}`);
     }
     let progress = null;
     if (item.extract_progress) {

@@ -128,6 +128,21 @@
     return splitPlainTextIntoBlocks(txt, "zotero-fulltext");
   }
 
+  const PAGE_LIMIT_ERR_MSG = "超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）";
+
+  function isPageLimitMessage(msg) {
+    return /number of pages exceeds limit|exceeds.*200\s*pages|too many pages|超过\s*200\s*页/i.test(
+      String(msg || ""),
+    );
+  }
+
+  function createPageLimitError(rawReason = "") {
+    const err = new Error(PAGE_LIMIT_ERR_MSG);
+    err.code = "MINERU_PAGE_LIMIT";
+    if (rawReason) err.mineruSkipReason = rawReason;
+    return err;
+  }
+
   function isPermanentMineruSkip(cached) {
     if (!cached) return false;
     if (cached.mineruSkipReason) return true;
@@ -179,6 +194,13 @@
       }
     }
 
+    if (force && mode === "mineru" && hasMineruKey) {
+      const cached = await Cache.readJSON(cacheKey, "doc.json", null);
+      if (cached && Number(cached.totalPages || cached.pages || 0) > 200) {
+        throw createPageLimitError(`PDF 共 ${Number(cached.totalPages || cached.pages)} 页，超过 200 页上限`);
+      }
+    }
+
     const pdfPath = attachmentItem ? await attachmentItem.getFilePathAsync() : "";
     const onStatus = options.onStatus || null;
     let doc = null;
@@ -198,11 +220,10 @@
         } catch (e) {
           if (e && e.name === "AbortError") throw e;
           const msg = e.message || String(e);
-          if (
-            /number of pages exceeds limit|exceeds.*200\s*pages|file size exceeds|exceeds.*200\s*mb|too many pages/i.test(
-              msg,
-            )
-          ) {
+          if (isPageLimitMessage(msg)) {
+            throw createPageLimitError(msg);
+          }
+          if (/file size exceeds|exceeds.*200\s*mb/i.test(msg)) {
             mineruSkipReason = msg;
           }
           errors.push(`MinerU 失败已自动回退本地解析：${msg}`);
@@ -254,6 +275,7 @@
 
   const exported = {
     splitPlainTextIntoBlocks,
+    isPageLimitMessage,
     isPermanentMineruSkip,
     isCacheCompatible,
     parseAttachment,

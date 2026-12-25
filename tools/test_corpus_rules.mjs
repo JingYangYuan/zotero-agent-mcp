@@ -898,4 +898,54 @@ test("cleanStats separates normalizedText from removedWatermarks", () => {
   assert.equal(withWm.cleanStats.removedWatermarks, 1, "real watermark deletion must increment removedWatermarks");
 });
 
+test("cleanParsedDoc merges cross-block unclosed citation parens across footnotes without corrupting mismatched brackets", () => {
+  const wrcDoc = {
+    blocks: [
+      {
+        id: "b0010",
+        page: 1,
+        type: "paragraph",
+        text: "The rise of on-demand gig work in the 2010s (Gandini, 2019; Hall and Krueger, 2015; Rosenblat, 2018; Schor, 2020; Thelen, 2019;",
+        md: "The rise of on-demand gig work in the 2010s (Gandini, 2019; Hall and Krueger, 2015; Rosenblat, 2018; Schor, 2020; Thelen, 2019;",
+      },
+      {
+        id: "b0011",
+        page: 1,
+        type: "footnote",
+        text: "Corresponding author: Ashley Baber.",
+        md: "Corresponding author: Ashley Baber.",
+      },
+      {
+        id: "b0012",
+        page: 2,
+        type: "paragraph",
+        text: "Veen et al., 2019). Indicative of the erosion of standard employment.",
+        md: "Veen et al., 2019). Indicative of the erosion of standard employment.",
+      },
+    ],
+  };
+  const merged = MinerU.cleanParsedDoc(wrcDoc, { reindex: false });
+  assert.equal(merged.cleanStats.mergedSplits, 1);
+  assert.equal(merged.blocks.length, 2, "b0012 should merge into b0010 while keeping b0011 footnote");
+  assert.equal(merged.blocks[0].id, "b0010");
+  assert.ok(
+    merged.blocks[0].text.includes("Thelen, 2019; Veen et al., 2019).") &&
+      merged.blocks[0].md.includes("Thelen, 2019; Veen et al., 2019)."),
+    "both text and md must reflect merged citation",
+  );
+  assert.equal(merged.blocks[1].id, "b0011");
+  assert.equal(merged.blocks[1].type, "footnote");
+
+  // Negative guard: mismatched fullwidth/halfwidth bracket ("（参见图10)") must NOT merge with next paragraph
+  const mismatchDoc = {
+    blocks: [
+      { id: "m1", page: 1, type: "paragraph", text: "如图所示（参见图10)", md: "如图所示（参见图10)" },
+      { id: "m2", page: 1, type: "paragraph", text: "Smith, 2020). Subsequent sentence.", md: "Smith, 2020). Subsequent sentence." },
+    ],
+  };
+  const resMismatch = MinerU.cleanParsedDoc(mismatchDoc, { reindex: false });
+  assert.equal(resMismatch.cleanStats.mergedSplits, 0, "mismatched halfwidth/fullwidth brackets must not trigger merge");
+  assert.equal(resMismatch.blocks.length, 2);
+});
+
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

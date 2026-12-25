@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero-Agent-Zotero",
-  "version": "0.99.1",
+  "version": "0.99.0",
   "description": "一个简单的「三明治」插件：用 Zotero-Agent（11 工具 MCP 桥接）与 Agent-Zotero（PDF→Markdown 双语阅读 + 本机 CLI 流式伴读）把 AI Agent 夹进 Zotero。",
   "author": "yjy",
   "homepage_url": "https://github.com/JingYangYuan/zotero-agent-zotero",

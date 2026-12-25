@@ -232,6 +232,7 @@
     uiLang: "",
     autoSaveTranslationToItem: true,
     libraryScope: "item", // item | collection | library
+    mcpAccessMode: "readonly", // readonly | core | full
 
     cliBackend: "claude",
     cliPath: "",

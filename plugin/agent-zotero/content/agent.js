@@ -1217,6 +1217,11 @@
     if (payload.libraryScope && $("az-scope")) {
       $("az-scope").value = payload.libraryScope;
     }
+    if (payload.mcpAccessMode && $("az-access-mode")) {
+      const m = ["core", "full"].includes(payload.mcpAccessMode) ? payload.mcpAccessMode : "readonly";
+      $("az-access-mode").value = m;
+      $("az-access-mode").setAttribute("data-mode", m);
+    }
     let scopeUiChanged = false;
     if (payload.isVirtualScope !== undefined && Boolean(payload.isVirtualScope) !== state.isVirtualScope) {
       state.isVirtualScope = Boolean(payload.isVirtualScope);
@@ -1402,6 +1407,12 @@
     if ($("az-scope")) {
       $("az-scope").value = init.libraryScope || init.snapshot?.libraryScope || "item";
     }
+    if ($("az-access-mode")) {
+      const initMode = init.mcpAccessMode || init.snapshot?.mcpAccessMode || "readonly";
+      const m = ["core", "full"].includes(initMode) ? initMode : "readonly";
+      $("az-access-mode").value = m;
+      $("az-access-mode").setAttribute("data-mode", m);
+    }
     syncScopeSelectForVirtualScope();
     renderChips();
     renderCenterPresets();
@@ -1416,6 +1427,19 @@
     });
     $("az-scope")?.addEventListener("change", (ev) => {
       state.bridge?.setLibraryScope?.(ev.target.value);
+    });
+    $("az-access-mode")?.addEventListener("change", (ev) => {
+      const m = ["core", "full"].includes(ev.target.value) ? ev.target.value : "readonly";
+      ev.target.value = m;
+      ev.target.setAttribute("data-mode", m);
+      state.bridge?.setMcpAccessMode?.(m);
+      const label =
+        m === "full"
+          ? "已切换为完全模式（含集合与删除）"
+          : m === "core"
+          ? "已切换为可写模式（可新增/修改条目）"
+          : "已切换为只读模式（仅查询）";
+      toast(label);
     });
     $("az-model")?.addEventListener("change", (ev) => {
       const val = ev.target.value;

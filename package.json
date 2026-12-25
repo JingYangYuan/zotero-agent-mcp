@@ -1,6 +1,6 @@
 {
   "name": "zotero-agent-mcp",
-  "version": "0.99.1",
+  "version": "0.99.0",
   "description": "Zotero-Agent-Zotero: A simple sandwich plugin — zero-dependency MCP bridge (Zotero-Agent) + bilingual Markdown reader & local CLI companion (Agent-Zotero) for Zotero 7–11.",
   "type": "module",
   "bin": {

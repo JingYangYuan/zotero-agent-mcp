@@ -259,7 +259,52 @@
     "mcp__zotero-agent__zotero_cite",
   ];
 
-  const ZCODE_DISALLOWED_TOOLS = [
+  const CORE_EXTRA_ZOTERO_MCP_TOOLS = [
+    "mcp__zotero-agent__zotero_add_item",
+    "mcp__zotero-agent__zotero_update_item",
+  ];
+
+  const FULL_EXTRA_ZOTERO_MCP_TOOLS = [
+    "mcp__zotero-agent__zotero_manage_collection",
+    "mcp__zotero-agent__zotero_saved_search",
+    "mcp__zotero-agent__zotero_delete",
+  ];
+
+  const ZOTERO_WRITE_MCP_TOOLS = [
+    ...CORE_EXTRA_ZOTERO_MCP_TOOLS,
+    ...FULL_EXTRA_ZOTERO_MCP_TOOLS,
+  ];
+
+  function normalizeMcpAccessMode(val) {
+    const s = String(val || "").trim().toLowerCase();
+    if (s === "core" || s === "full") return s;
+    return "readonly";
+  }
+
+  function getAllowedZoteroMcpTools(mode) {
+    const m = normalizeMcpAccessMode(mode);
+    if (m === "full") return [...READONLY_ZOTERO_MCP_TOOLS, ...ZOTERO_WRITE_MCP_TOOLS];
+    if (m === "core") return [...READONLY_ZOTERO_MCP_TOOLS, ...CORE_EXTRA_ZOTERO_MCP_TOOLS];
+    return [...READONLY_ZOTERO_MCP_TOOLS];
+  }
+
+  function getDisallowedZoteroMcpTools(mode) {
+    const m = normalizeMcpAccessMode(mode);
+    if (m === "full") return [];
+    if (m === "core") return [...FULL_EXTRA_ZOTERO_MCP_TOOLS];
+    return [...ZOTERO_WRITE_MCP_TOOLS];
+  }
+
+  function isAllowedZoteroAcpTool(toolText, mode) {
+    const t = String(toolText || "").toLowerCase();
+    if (!t.includes("zotero")) return false;
+    const m = normalizeMcpAccessMode(mode);
+    if (m === "full") return true;
+    if (m === "core") return !/(delete|manage_collection|saved_search)/.test(t);
+    return !/(delete|update|add|manage|saved_search)/.test(t);
+  }
+
+  const BASE_ZCODE_DISALLOWED_TOOLS = [
     "Bash",
     "Edit",
     "Write",
@@ -274,11 +319,16 @@
     "InterruptSession",
     "RenameSession",
     "TodoWrite",
-    "mcp__zotero-agent__zotero_add_item",
-    "mcp__zotero-agent__zotero_delete",
-    "mcp__zotero-agent__zotero_update_item",
-    "mcp__zotero-agent__zotero_manage_collection",
   ];
+
+  const ZCODE_DISALLOWED_TOOLS = [
+    ...BASE_ZCODE_DISALLOWED_TOOLS,
+    ...ZOTERO_WRITE_MCP_TOOLS,
+  ];
+
+  function getZcodeDisallowedTools(mode) {
+    return [...BASE_ZCODE_DISALLOWED_TOOLS, ...getDisallowedZoteroMcpTools(mode)];
+  }
 
   const GROK_DISALLOWED_TOOLS = [
     "Bash",
@@ -288,6 +338,10 @@
     "ExitPlanMode",
     "AskUserQuestion",
   ];
+
+  function getGrokDisallowedTools(mode) {
+    return [...GROK_DISALLOWED_TOOLS, ...getDisallowedZoteroMcpTools(mode)];
+  }
 
   const THINKING_LEVELS_BY_BACKEND = {
     claude: ["", "low", "medium", "high", "xhigh", "max"],
@@ -889,7 +943,7 @@
     return "";
   }
 
-  function buildCommandSpec({ backend, commandPath, model, thinking = "", systemPrompt, extraArgs, customTemplate, customUseStdin, prompt, tmpOutputFile, enableMcp = false, mcpConfigPath = "" }) {
+  function buildCommandSpec({ backend, commandPath, model, thinking = "", systemPrompt, extraArgs, customTemplate, customUseStdin, prompt, tmpOutputFile, enableMcp = false, mcpConfigPath = "", mcpAccessMode = "readonly" }) {
     const extra = splitShellArgs(extraArgs);
     const eff = mapEffortForBackend(backend, thinking);
     const fullPrompt = systemPrompt
@@ -911,7 +965,7 @@
       }
       args.push("--tools", "");
       if (enableMcp && mcpConfigPath) {
-        args.push("--allowedTools", READONLY_ZOTERO_MCP_TOOLS.join(","));
+        args.push("--allowedTools", getAllowedZoteroMcpTools(mcpAccessMode).join(","));
       }
       if (model) args.push("--model", String(model).trim());
       if (eff) args.push("--effort", eff);
@@ -1013,7 +1067,7 @@
         "--mode",
         "yolo",
         "--disallowed-tools",
-        ZCODE_DISALLOWED_TOOLS.join(","),
+        getZcodeDisallowedTools(mcpAccessMode).join(","),
         "--no-color",
         "--output-format",
         "stream-json",
@@ -1050,7 +1104,7 @@
         "--permission-mode",
         "dontAsk",
         "--disallowed-tools",
-        GROK_DISALLOWED_TOOLS.join(","),
+        getGrokDisallowedTools(mcpAccessMode).join(","),
       ];
       if (model) args.push("-m", String(model).trim());
       if (eff) args.push("--effort", eff);
@@ -1728,6 +1782,7 @@
     setPlanMode = true,
     enableMcp = false,
     mcpConfigPath = "",
+    mcpAccessMode = "readonly",
     workdir = null,
     env = {},
     timeoutMs = 0,
@@ -1853,10 +1908,10 @@
         const params = msg.params || {};
         const tc = params.toolCall || {};
         const toolText = `${tc.title || ""} ${tc.kind || ""}`.toLowerCase();
-        const isReadonlyZotero = enableMcp && toolText.includes("zotero") && !/(delete|update|add|manage)/.test(toolText);
+        const isAllowedZotero = enableMcp && isAllowedZoteroAcpTool(toolText, mcpAccessMode);
         const options = Array.isArray(params.options) ? params.options : [];
         let chosen = null;
-        if (isReadonlyZotero) {
+        if (isAllowedZotero) {
           chosen = options.find((o) => o && (o.kind === "allow_once" || o.kind === "allow_always"));
         } else {
           chosen = options.find((o) => o && (o.kind === "reject_once" || o.kind === "reject_always"));
@@ -2341,6 +2396,7 @@
     timeoutSecondsOverride = undefined,
     enableMcp = false,
     mcpConfigPath = "",
+    mcpAccessMode,
   }) {
     const Subprocess = getSubprocess();
     const backend = backendOverride || prefs.cliBackend || "claude";
@@ -2407,6 +2463,8 @@
 
     const effectiveModel = resolveBackendPref(modelOverride, prefs.backendModelsJson, prefs.cliModel);
     const effectiveThinking = resolveBackendPref(thinkingOverride, prefs.backendThinkingJson, prefs.cliThinking);
+    const rawMcpMode = String((typeof mcpAccessMode !== "undefined" && mcpAccessMode !== undefined) ? mcpAccessMode : (prefs.mcpAccessMode || "")).trim().toLowerCase();
+    const effectiveMcpMode = rawMcpMode === "core" || rawMcpMode === "full" ? rawMcpMode : "readonly";
 
     const spec = tmpPromptFile
       ? backend === "grok"
@@ -2422,7 +2480,7 @@
               "--permission-mode",
               "dontAsk",
               "--disallowed-tools",
-              GROK_DISALLOWED_TOOLS.join(","),
+              getGrokDisallowedTools(effectiveMcpMode).join(","),
             ];
             if (effectiveModel) args.push("-m", effectiveModel);
             if (eff) args.push("--effort", eff);
@@ -2446,7 +2504,7 @@
               "--mode",
               "yolo",
               "--disallowed-tools",
-              ZCODE_DISALLOWED_TOOLS.join(","),
+              getZcodeDisallowedTools(effectiveMcpMode).join(","),
               "--no-color",
               "--output-format",
               "stream-json",
@@ -2469,6 +2527,7 @@
           tmpOutputFile,
           enableMcp,
           mcpConfigPath,
+          mcpAccessMode: effectiveMcpMode,
         });
 
     // Ensure custom command resolves to absolute path too
@@ -2513,6 +2572,7 @@
           thinking: effectiveThinking,
           enableMcp,
           mcpConfigPath,
+          mcpAccessMode: effectiveMcpMode,
           workdir,
           env,
           timeoutMs,
@@ -2560,6 +2620,7 @@
           setPlanMode: false,
           enableMcp,
           mcpConfigPath,
+          mcpAccessMode: effectiveMcpMode,
           workdir,
           env,
           timeoutMs,
@@ -2622,6 +2683,7 @@
             setPlanMode: false,
             enableMcp,
             mcpConfigPath,
+            mcpAccessMode: effectiveMcpMode,
             workdir,
             env,
             timeoutMs,
@@ -2863,6 +2925,11 @@
   const exported = {
     READONLY_ZOTERO_MCP_TOOLS,
     ZCODE_DISALLOWED_TOOLS,
+    getAllowedZoteroMcpTools,
+    getDisallowedZoteroMcpTools,
+    getZcodeDisallowedTools,
+    getGrokDisallowedTools,
+    isAllowedZoteroAcpTool,
     THINKING_LEVELS_BY_BACKEND,
     getThinkingOptions,
     mapEffortForBackend,

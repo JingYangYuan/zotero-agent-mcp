@@ -878,6 +878,14 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   max-width: 60px;
   font-size: var(--ui-size);
 }
+.az-select-mode[data-mode="core"] {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+}
+.az-select-mode[data-mode="full"] {
+  color: #b91c1c;
+  background: rgba(220, 38, 38, 0.12);
+}
 
 .az-modal-bg {
   position: fixed;

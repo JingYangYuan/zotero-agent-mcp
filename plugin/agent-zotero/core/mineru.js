@@ -677,6 +677,62 @@
     return /^(?:page\s*)?\d{1,4}(?:\s*\/\s*\d{1,4})?$/i.test(t) || /^[-–—]\s*\d{1,4}\s*[-–—]$/.test(t);
   }
 
+  const SKIPPABLE_INTERVENING_TYPES = new Set(["footnote", "figure", "table", "quote"]);
+  const CITATION_FULL_END_RE = /[.!?。”’」』】]$/;
+
+  function getUnclosedCitationParen(text) {
+    const s = String(text || "").trim();
+    if (s.length < 15 || CITATION_FULL_END_RE.test(s)) return null;
+    const stack = [];
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "(" || ch === "（") {
+        stack.push({ ch, pos: i });
+      } else if (ch === ")" || ch === "）") {
+        // Pop interchangeably so OCR/typo mixed （...) never leaves phantom unclosed depth
+        if (stack.length) stack.pop();
+      }
+    }
+    if (!stack.length) return null;
+    const top = stack[stack.length - 1];
+    const tail = s.slice(top.pos + 1).trim();
+    if (!tail || tail.length > 420) return null;
+    const hasYear = /(?:18|19|20)\d{2}[a-z]?/.test(tail);
+    const hasContTail = /(?:[,，;；:：]|\b(?:and|or)|&|[和与及、])$/i.test(tail);
+    if (!hasYear && !hasContTail) return null;
+    return { openCh: top.ch, tail };
+  }
+
+  function isCitationContinuationHead(text, openInfo) {
+    const s = String(text || "").trim();
+    if (!s || !openInfo) return false;
+    const limit = Math.min(s.length, 160);
+    let depth = 1;
+    let closePos = -1;
+    for (let i = 0; i < limit; i++) {
+      const ch = s[i];
+      if (ch === "(" || ch === "（") depth++;
+      else if (ch === ")" || ch === "）") {
+        depth--;
+        if (depth === 0) {
+          closePos = i;
+          break;
+        }
+      }
+    }
+    if (closePos < 0) return false;
+    const beforeClose = s.slice(0, closePos).trim();
+    if (!beforeClose) return false;
+    if (!/(?:18|19|20)\d{2}[a-z]?/.test(openInfo.tail + " " + beforeClose)) return false;
+    // Direct year continuation, page number continuation, pp./et al., or Author[, ]YYYY
+    if (/^(?:18|19|20)\d{2}[a-z]?(?:[\s,.;:；，]|$)/.test(beforeClose)) return true;
+    if (/^(?:[ivxlcdm]+|\d{1,4})(?:\s*[-–—]\s*(?:[ivxlcdm]+|\d{1,4}))?$/i.test(beforeClose)) return true;
+    if (/^(?:pp?\.\s*\d+|et\s+al\.?\s*[,，]?\s*(?:18|19|20)\d{2})/i.test(beforeClose)) return true;
+    if (/^[A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’\-]+(?:\s+(?:et\s+al\.?(?=[\s,.;:；，]|$)|(?:and|&|van|von|de|der|la|le|di|du|da)\b)|\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’\-]+){0,8}\s*[,，:：]?\s*(?:18|19|20)\d{2}[a-z]?/i.test(beforeClose)) return true;
+    if (/^[\u3400-\u9fff]{2,5}(?:[、，,和与及等]{1,2}[\u3400-\u9fff]{2,5})*\s*[,，:：]?\s*(?:18|19|20)\d{2}/.test(beforeClose)) return true;
+    return false;
+  }
+
   function joinSplitParagraphs(prevText, nextText) {
     const a = String(prevText || "").trimEnd();
     const b = String(nextText || "").trimStart();
@@ -1859,6 +1915,36 @@
         prev.md = joinSplitParagraphs(prev.md || prev.text, b.md || b.text);
         mergedSplits++;
         continue;
+      }
+      // Merge cross-block unclosed parenthetical citations (allowing <=2 intervening footnote/figure/table/quote blocks to stay right after prev)
+      if (b.type === "paragraph" && curTxt) {
+        let skipped = 0;
+        let candIdx = -1;
+        for (let k = merged.length - 1; k >= 0 && skipped <= 2; k--) {
+          const cand = merged[k];
+          if (!cand) continue;
+          if (cand.type === "paragraph") {
+            candIdx = k;
+            break;
+          }
+          if (SKIPPABLE_INTERVENING_TYPES.has(cand.type)) {
+            skipped++;
+          } else {
+            break;
+          }
+        }
+        if (candIdx >= 0 && skipped <= 2) {
+          const cand = merged[candIdx];
+          if (Math.abs((b.page || 0) - (cand.page || 0)) <= 1) {
+            const openInfo = getUnclosedCitationParen(cand.text);
+            if (openInfo && isCitationContinuationHead(curTxt, openInfo)) {
+              cand.text = joinSplitParagraphs(cand.text, b.text);
+              cand.md = joinSplitParagraphs(cand.md || cand.text, b.md || b.text);
+              mergedSplits++;
+              continue;
+            }
+          }
+        }
       }
       if (
         prev &&
