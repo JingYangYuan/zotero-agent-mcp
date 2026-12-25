@@ -2011,4 +2011,76 @@ await test("Reader search highlights matches with jump list & bottom nav, and Ag
   assert.ok(!/<rect[^>]*stroke="#cc2936"/i.test(readerHtml), "reader.html inline brand SVG must not keep outer red rect border");
 });
 
+await test("Library toolbar companion button mounts LEFT of search box with collection menu & virtual scope support", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(
+    companionJs.includes('const LIB_BTN_ID = "az-library-companion-btn"') &&
+      companionJs.includes('doc.getElementById("zotero-tb-search-spinner")') &&
+      companionJs.includes('doc.getElementById("zotero-tb-search")') &&
+      companionJs.includes("toolbar.insertBefore(btn, anchor)") &&
+      companionJs.includes('doc.getElementById("zotero-collectionmenu")') &&
+      companionJs.includes("function makeVirtualScopeContext(") &&
+      companionJs.includes("function getSelectedCollectionOrLibraryContext(") &&
+      companionJs.includes("attachLibraryToolbarButton(win);") &&
+      companionJs.includes("attachCollectionContextMenu(win);"),
+    "companion.js must mount companion button left of #zotero-tb-search, add collection menu, and support virtual collection/library contexts",
+  );
+  // Extract and unit-test attachLibraryToolbarButton insertion order (LEFT of search box)
+  const start = companionJs.indexOf("  function attachLibraryToolbarButton(");
+  const end = companionJs.indexOf("\n  function attachCollectionContextMenu(", start);
+  assert.ok(start > 0 && end > start, "could not slice attachLibraryToolbarButton");
+  const children = [{ id: "zotero-tb-add" }, { id: "zotero-tb-search-spinner" }, { id: "zotero-tb-search" }];
+  const toolbar = {
+    insertBefore(node, ref) {
+      const i = children.indexOf(ref);
+      children.splice(i >= 0 ? i : children.length, 0, node);
+    },
+    appendChild(node) {
+      children.push(node);
+    },
+  };
+  const fakeDoc = {
+    getElementById(id) {
+      if (id === "zotero-items-toolbar") return toolbar;
+      return children.find((c) => c.id === id) || null;
+    },
+    createXULElement() {
+      return {
+        attrs: {},
+        style: {},
+        setAttribute(k, v) { this.attrs[k] = v; },
+        addEventListener() {},
+      };
+    },
+  };
+  const mountFn = new Function(
+    "global",
+    "state",
+    "isServiceEnabled",
+    "getURI",
+    "removeElementById",
+    "closeAgentPanel",
+    "openAgentPanel",
+    "getActiveReaderOrSelectedItem",
+    "getSelectedCollectionOrLibraryContext",
+    `${companionJs.slice(start, end)}\nreturn attachLibraryToolbarButton;`,
+  );
+  const state = { windowCleanup: new Map() };
+  const attach = mountFn(
+    { setTimeout() {} },
+    state,
+    () => true,
+    (_k, p) => p,
+    () => {},
+    () => {},
+    () => {},
+    () => null,
+    () => null,
+  );
+  attach({ document: fakeDoc });
+  const btnIdx = children.findIndex((c) => c.id === "az-library-companion-btn");
+  const searchIdx = children.findIndex((c) => c.id === "zotero-tb-search");
+  assert.ok(btnIdx >= 0 && btnIdx < searchIdx, `companion button must be inserted LEFT of #zotero-tb-search (got ${btnIdx} vs ${searchIdx})`);
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
