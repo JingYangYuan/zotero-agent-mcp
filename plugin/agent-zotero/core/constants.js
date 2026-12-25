@@ -780,12 +780,6 @@
   function isBuiltinQuickLabel(quickId, label) {
     const s = String(label || "").trim();
     if (!s) return true;
-    const legacyLabels = {
-      plain: ["通俗拆解"],
-      critique: ["批判追问", "批判追問"],
-      method: ["方法拆解"],
-    };
-    if (legacyLabels[quickId] && legacyLabels[quickId].includes(s)) return true;
     const langs = ["简体中文", "繁體中文", "English", "日本語"];
     for (const l of langs) {
       const pack = buildDefaultPromptsForLang(l);
