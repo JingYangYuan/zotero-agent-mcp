@@ -893,6 +893,14 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   background: var(--elev);
   color: var(--ink);
 }
+#az-backend {
+  flex: 0 0 80px;
+  width: 80px;
+  min-width: 80px;
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #az-scope {
   max-width: 56px;
   flex-shrink: 0;
