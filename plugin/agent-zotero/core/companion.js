@@ -4769,7 +4769,7 @@
         ":is(#zotero-collections-pane, .zotero-collections-pane) { min-width: 140px !important; }",
         ":is(#zotero-items-pane-container, .zotero-items-pane-container, #zotero-items-pane, .zotero-items-pane) { min-width: 240px !important; }",
         ":is(#zotero-items-toolbar, .zotero-items-toolbar) { min-width: 0 !important; overflow: hidden !important; }",
-        ":is(#zotero-tb-search, .zotero-tb-search) { min-width: 60px !important; flex: 1 1 80px !important; }",
+        ":is(#zotero-tb-search, .zotero-tb-search) { min-width: 100px !important; flex: 1 1 100px !important; }",
         "#zotero-context-pane { min-width: 0 !important; }",
       ].join("\n");
       const target = doc.head || doc.documentElement;
@@ -4794,14 +4794,14 @@
     splitter.setAttribute("orient", "horizontal");
     splitter.setAttribute("collapse", "none");
     splitter.setAttribute("collapsed", "true");
-    splitter.style.cssText = "width:6px;min-width:6px;flex:0 0 6px;position:relative;z-index:26;background:transparent;cursor:col-resize;border:0;margin:0;padding:0;";
+    splitter.style.cssText = "width:6px;min-width:6px;flex:0 0 6px;position:relative;z-index:26;background:transparent;cursor:col-resize;border:0;border-left:1px solid rgba(127,127,127,0.16);margin:0;padding:0;box-sizing:border-box;";
 
     panel = doc.createXULElement("vbox");
     panel.id = "az-agent-panel";
     panel.setAttribute("collapsed", "true");
     const width = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;border-left:1px solid rgba(127,127,127,0.18);box-sizing:border-box;`;
+    panel.style.cssText = `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -4860,7 +4860,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win5`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win6`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);
@@ -6235,7 +6235,7 @@
       btn.setAttribute("tabindex", "-1");
       btn.setAttribute("image", getURI("icons", "icon-16.svg"));
       btn.style.cssText =
-        "display:inline-flex;align-items:center;gap:4px;height:24px;margin-left:6px;margin-right:2px;padding:0 6px;border-radius:5px;font-size:12px;flex-shrink:0;vertical-align:middle;";
+        "display:inline-flex;align-items:center;justify-content:center;gap:3px;height:24px;min-width:24px;margin-left:4px;margin-right:0;padding:0 4px;border-radius:5px;font-size:12px;flex-shrink:0;vertical-align:middle;";
       btn.addEventListener("command", () => {
         const panel = doc.getElementById("az-agent-panel");
         const isOpen =
