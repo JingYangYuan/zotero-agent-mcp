@@ -188,7 +188,7 @@
     {
       id: "translate",
       label: "精翻",
-      prompt: "请只将用户选中的这段原话精准翻译为克制流畅的学术级简体中文（保留限定语气强度、作者-年份引注与 LaTeX；不要顺带翻译同段未选中的其余句子，也不要展开评论或检索库内文献）；译文后仅针对所选内容中实际出现的 1–4 个核心术语用简表给出英文原词、推荐译法与简明边界说明（若无专门术语可省略表格）。",
+      prompt: "请只对用户选中的这段原话做出版级学术精翻（不要顺带翻译未选中的其余句子，也不要展开文献综述）：先在内部理清长难句主干、指代关系与限定语气强度，再输出去翻译腔的流畅学术简体中文；严格按「### 精译定稿」+「### 译法要点」（2–4 条真正影响学术含义的术语、句法转折或语气取舍）两节输出，不要输出 [bXXXX] 编号或页码。",
     },
     {
       id: "critique",
@@ -416,7 +416,7 @@
             {
               id: "translate",
               label: "精譯",
-              prompt: "請只將使用者選中的這段原話精準翻譯為克制流暢的學術級繁體中文（保留限定語氣強度、作者-年份引註與 LaTeX；不要順帶翻譯同段未選中的其餘句子，也不要展開評論或檢索庫內文獻）；譯文後僅針對所選內容中實際出現的 1–4 個核心術語用簡表給出原文詞、推薦譯法與簡明邊界說明（若無專門術語可省略表格）。",
+              prompt: "請只對使用者選中的這段原話做出版級學術精譯（不要順帶翻譯未選中的其餘句子，也不要展開文獻綜述）：先在內部理清長難句主幹、指代關係與限定語氣強度，再輸出去翻譯腔的流暢學術繁體中文；嚴格按「### 精譯定稿」+「### 譯法要點」（2–4 條關鍵術語、句法轉折或語氣取捨）兩節輸出，不要輸出 [bXXXX] 編號或頁碼。",
             },
             {
               id: "critique",
@@ -488,7 +488,7 @@
           {
             id: "translate",
             label: "精訳",
-            prompt: "ユーザーが選択したテキストのみを自然で厳密な学術的日本語に翻訳してください（限定表現・著者-年引用・LaTeX を保持し、未選択の文の翻訳や評論・他文献検索は行わないでください）。訳文の後に、選択範囲に実際に登場する1〜4個の主要概念のみを表で簡潔に示してください（専門用語がなければ表は省略可）。",
+            prompt: "ユーザーが選択したテキストのみを出版水準の学術的日本語に精訳してください（未選択の文の翻訳や他文献レビューは行わない）：構文・指示対象・限定表現を内部で整理したうえで、翻訳調を除いた自然な学術文に仕上げ、「### 精訳定稿」と「### 訳出のポイント」（重要訳語や構文調整2〜4点）の2節で出力してください（[bXXXX] 番号やページ番号は出力しない）。",
           },
           {
             id: "critique",
@@ -550,7 +550,7 @@
           {
             id: "translate",
             label: "Translate",
-            prompt: "Translate ONLY the user's exact selected text faithfully into restrained, publication-grade academic English (preserving hedging strength, author-year citations, and LaTeX; do NOT translate unselected sentences or add commentary/library reviews). Follow with a compact table covering only the 1–4 key terms actually appearing in the selection (source term, recommended English term, brief boundary note; omit the table if there are no specialized terms).",
+            prompt: "Produce a publication-grade fine translation of ONLY the user's exact selected text (do NOT translate unselected sentences or add library reviews). Internally unpack clause structure, referents, and hedging strength, then output fluent academic English without translationese. Strictly format as '### Refined Translation' followed by '### Translation Notes' (2–4 concise bullets on critical term choices, hedging nuance, or restructuring; no [bXXXX] tags or page numbers).",
           },
           {
             id: "critique",

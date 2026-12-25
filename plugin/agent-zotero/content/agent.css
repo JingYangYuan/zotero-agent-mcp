@@ -592,7 +592,8 @@ body {
   opacity: 0;
   transition: opacity 0.12s ease;
 }
-.az-msg-asst:hover .az-msg-meta-acts { opacity: 1; }
+.az-msg-asst:hover .az-msg-meta-acts,
+.az-msg-meta-acts.az-acts-visible { opacity: 1; }
 
 .az-micro-btn {
   border: none;
@@ -604,6 +605,15 @@ body {
   cursor: pointer;
 }
 .az-micro-btn:hover { background: var(--hover); color: var(--ink); }
+.az-micro-btn-replace {
+  color: var(--accent);
+  background: rgba(64, 114, 229, 0.10);
+  font-weight: 500;
+}
+.az-micro-btn-replace:hover {
+  background: rgba(64, 114, 229, 0.18);
+  color: var(--accent);
+}
 
 .az-md h1, .az-md h2, .az-md h3 {
   font-size: 1.08em;

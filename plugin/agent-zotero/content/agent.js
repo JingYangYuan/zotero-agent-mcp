@@ -215,7 +215,7 @@
       b.className = "az-preset-btn";
       b.textContent = qp.label;
       b.addEventListener("click", () =>
-        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true }),
+        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true, quickId: qp.id }),
       );
       box.appendChild(b);
     }
@@ -547,6 +547,36 @@
           const ctxBlockId = m.blockId || (lastUserMsg && lastUserMsg.blockId) || "";
           const ctxPage = m.page || (lastUserMsg && lastUserMsg.page) || 0;
           const ctxIsTr = Boolean(m.isTranslation || (lastUserMsg && lastUserMsg.isTranslation));
+          const isFineTr = Boolean(m.isFineTranslate || (lastUserMsg && lastUserMsg.isFineTranslate));
+
+          if (isFineTr && !state.isVirtualScope && state.bridge && typeof state.bridge.replaceBlockTranslation === "function") {
+            acts.classList.add("az-acts-visible");
+            const replaceBtn = document.createElement("button");
+            replaceBtn.type = "button";
+            replaceBtn.className = "az-micro-btn az-micro-btn-replace";
+            replaceBtn.textContent = "替换译文";
+            replaceBtn.title = "用本次精翻定稿替换左侧双语页对应译文";
+            replaceBtn.addEventListener("click", async () => {
+              replaceBtn.disabled = true;
+              replaceBtn.textContent = "替换中…";
+              try {
+                const res = await state.bridge.replaceBlockTranslation({
+                  text: m.text,
+                  quote: ctxQuote,
+                  blockId: ctxBlockId,
+                  page: ctxPage,
+                });
+                replaceBtn.textContent = "已替换";
+                replaceBtn.disabled = false;
+                toast(res && res.mode === "span" ? "已替换对应句译文" : "已替换该段译文");
+              } catch (e) {
+                replaceBtn.disabled = false;
+                replaceBtn.textContent = "替换译文";
+                toast(`替换失败：${(e && e.message) || "请重试"}`);
+              }
+            });
+            acts.appendChild(replaceBtn);
+          }
 
           const saveBtn = document.createElement("button");
           saveBtn.type = "button";
@@ -1119,7 +1149,7 @@
       b.className = "az-chip";
       b.textContent = qp.label;
       b.addEventListener("click", () =>
-        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true }),
+        sendPrompt(qp.prompt, { titleHint: qp.label, displayLabel: qp.label, isBuiltinPrompt: true, quickId: qp.id }),
       );
       box.appendChild(b);
     }

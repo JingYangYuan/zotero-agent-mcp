@@ -2340,7 +2340,215 @@
     msgList.scrollTop = msgList.scrollHeight;
   }
 
-  async function askInSidebar(item, { question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, isSummary = false, sessionId = "" }) {
+  function findTargetBlockForFineTranslate(doc, blockId = "", quote = "", page = null) {
+    const blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
+    if (!blocks.length) return { block: null, index: -1 };
+    if (blockId) {
+      const idx = blocks.findIndex((b) => b && b.id === blockId);
+      if (idx !== -1) return { block: blocks[idx], index: idx };
+    }
+    const rawQuote = String(quote || "").trim();
+    if (!rawQuote) return { block: null, index: -1 };
+    const needle = normalizeAnnMatch(rawQuote);
+    if (needle.length < 4) return { block: null, index: -1 };
+    const pageNum = Number(page) || 0;
+    const samePage = pageNum ? blocks.filter((b) => b && b.page === pageNum && b.type !== "figure" && b.type !== "reference") : [];
+    const proseBlocks = blocks.filter((b) => b && b.type !== "figure" && b.type !== "reference");
+    const pool = samePage.length ? samePage : proseBlocks.length ? proseBlocks : blocks;
+    const gramN = isChineseHeavy(rawQuote) ? 4 : 6;
+    const needleGrams = makeNgrams(needle.slice(0, 260), gramN);
+    const shortProbe = needle.slice(0, Math.min(28, needle.length));
+    let bestBlock = null;
+    let bestScore = 0;
+    for (const b of pool) {
+      if (!b || !b.text) continue;
+      const bn = normalizeAnnMatch(b.text);
+      if (!bn) continue;
+      let score = 0;
+      if (bn.includes(shortProbe)) score += 100;
+      if (needle.length >= 12 && bn.includes(needle.slice(-Math.min(24, needle.length)))) score += 40;
+      let hits = 0;
+      for (const g of needleGrams) {
+        if (bn.includes(g)) hits++;
+      }
+      score += (hits / Math.max(1, needleGrams.size)) * 80;
+      if (pageNum && b.page === pageNum) score += 8;
+      if (score > bestScore) {
+        bestScore = score;
+        bestBlock = b;
+      }
+    }
+    if (bestBlock && bestScore >= 18) {
+      return { block: bestBlock, index: blocks.indexOf(bestBlock) };
+    }
+    return { block: null, index: -1 };
+  }
+
+  function buildFineTranslateSystemPrompt(targetLang) {
+    const lang = getEffectivePromptLang(targetLang);
+    const langKey =
+      typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(lang) : "zh";
+    const isTrad =
+      langKey === "zh" &&
+      typeof Constants.isTargetTraditionalChinese === "function" &&
+      Constants.isTargetTraditionalChinese(lang);
+
+    if (langKey === "zh") {
+      if (isTrad) {
+        return (
+          `你是資深社科與跨學科學術翻譯審校專家。請將待精翻原文打磨為出版水準的${lang}定稿。\n` +
+          "翻譯原則：\n" +
+          "1. 內部兩步精譯：先徹底拆解長難句主幹、邏輯連接詞、指代對象與限定語氣強度（hedging），再重組為符合學術漢語習慣的克制、準確表達，去除歐化語序與翻譯腔。\n" +
+          "2. 忠實與術語統一：嚴格遵守所附術語表，不得增刪論斷或誇大語氣強度；保留作者-年份引註與 LaTeX 公式。\n" +
+          "3. 若附有初譯草稿，請審查其誤譯、漏譯與生硬之處並顯著提升。\n" +
+          "4. 嚴禁輸出 [bXXXX] 段落編號、頁碼或庫內文獻檢索內容。\n" +
+          "輸出格式（嚴格遵守標題）：\n" +
+          "### 精譯定稿\n（此處只放打磨後的純定稿譯文，不夾雜說明）\n\n" +
+          "### 譯法要點\n（用 2–4 條極簡要點說明關鍵術語取捨、限定語氣或句法重組；若語句簡單可省略本節）"
+        );
+      }
+      return (
+        `你是资深社科与跨学科学术翻译审校专家。请将待精翻原文打磨为出版水准的${lang}定稿。\n` +
+        "翻译原则：\n" +
+        "1. 内部两步精译：先彻底拆解长难句主干、逻辑连接词、指代对象与限定语气强度（hedging），再重组为符合学术汉语习惯的克制、准确表达，去除欧化语序与翻译腔。\n" +
+        "2. 忠实与术语统一：严格遵守所附术语表，不得增删论断或夸大语气强度；保留作者-年份引注与 LaTeX 公式。\n" +
+        "3. 若附有初译草稿，请审查其误译、漏译与生硬之处并显著提升。\n" +
+        "4. 严禁输出 [bXXXX] 段落编号、页码或库内文献检索内容。\n" +
+        "输出格式（严格遵守标题）：\n" +
+        "### 精译定稿\n（此处只放打磨后的纯定稿译文，不夹杂说明）\n\n" +
+        "### 译法要点\n（用 2–4 条极简要点说明关键术语取舍、限定语气或句法重组；若语句简单可省略本节）"
+      );
+    }
+    if (langKey === "ja") {
+      return (
+        `あなたは社会科学・学際研究の学術翻訳校閲の専門家です。対象の原文を出版水準の${lang}に仕上げてください。\n` +
+        "1. 内部で構文・論理関係・指示対象・限定表現（hedging）を精査し、翻訳調を除いた自然な学術文に再構成する。\n" +
+        "2. 用語集に厳密に従い、著者-年引用と LaTeX を保持し、[bXXXX] やページ番号は絶対に出力しない。\n" +
+        "3. 初訳ドラフトがある場合は誤訳・不自然さを正して品質を高める。\n" +
+        "出力形式：\n### 精訳定稿\n（定稿訳文のみ）\n\n### 訳出のポイント\n（2〜4点の簡潔な訳注。不要なら省略）"
+      );
+    }
+    return (
+      `You are a senior academic translation editor. Elevate the target passage into publication-grade ${lang}.\n` +
+      "1. Internally unpack clause structure, logical connectors, referents, and epistemic hedging, then rewrite into idiomatic, restrained scholarly prose without translationese.\n" +
+      "2. Follow the attached glossary verbatim. Preserve author-year citations and LaTeX. NEVER output [bXXXX] paragraph IDs or page numbers.\n" +
+      "3. If a draft translation is provided, audit it for mistranslations, omissions, or stiffness and elevate it.\n" +
+      "Output format (keep headings exact):\n### Refined Translation\n(Only the final polished translation)\n\n### Translation Notes\n(2–4 concise bullets on critical term choices, hedging, or syntax restructuring; omit if trivial)"
+    );
+  }
+
+  function buildFineTranslatePrompt({ parent, doc, block, blockIdx, quote, draftTranslation, glossary, userInstruction, targetLang }) {
+    const lang = getEffectivePromptLang(targetLang);
+    const langKey =
+      typeof Constants.normalizeTargetLangKey === "function" ? Constants.normalizeTargetLangKey(lang) : "zh";
+    const isTrad =
+      langKey === "zh" &&
+      typeof Constants.isTargetTraditionalChinese === "function" &&
+      Constants.isTargetTraditionalChinese(lang);
+    const blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
+    const targetText =
+      String(quote || "").trim() ||
+      (block && String(block.text || "").trim()) ||
+      "";
+    const fallbackText =
+      !targetText && doc
+        ? (() => {
+            const first = blocks.find((b) => b && b.type === "paragraph" && String(b.text || "").trim());
+            return first ? String(first.text).trim() : "";
+          })()
+        : "";
+    const effectiveTarget = targetText || fallbackText || getItemTitle(parent);
+
+    const parts = [];
+    const title = getItemTitle(parent);
+    const metaLines = [`${langKey === "zh" ? (isTrad ? "標題" : "标题") : "Title"}: ${title}`];
+    try {
+      const pub = getPublicationTitle(parent);
+      if (pub) metaLines.push(`${langKey === "zh" ? "来源" : "Source"}: ${pub}`);
+    } catch (e) {}
+    parts.push((langKey === "zh" ? (isTrad ? "【論文元資訊】\n" : "【论文元信息】\n") : "[Paper Metadata]\n") + metaLines.join("\n"));
+
+    if (Array.isArray(glossary) && glossary.length) {
+      const haystack = `${effectiveTarget}\n${(block && block.text) || ""}`.toLowerCase();
+      const hit = [];
+      const rest = [];
+      for (const g of glossary) {
+        if (!g || !g.term || !g.translation) continue;
+        if (haystack.includes(String(g.term).toLowerCase())) hit.push(g);
+        else rest.push(g);
+      }
+      const picked = hit.concat(rest).slice(0, 35);
+      if (picked.length) {
+        const gLines = picked.map((g) => `- ${g.term} → ${g.translation}${g.note ? `（${g.note}）` : ""}`);
+        parts.push((langKey === "zh" ? (isTrad ? "【本文術語表（請嚴格統一）】\n" : "【本文术语表（请严格统一）】\n") : "[Paper Glossary (follow strictly)]\n") + gLines.join("\n"));
+      }
+    }
+
+    if (block && blockIdx >= 0 && blocks.length) {
+      const ctxLines = [];
+      const prevB = blockIdx > 0 ? blocks[blockIdx - 1] : null;
+      const nextB = blockIdx + 1 < blocks.length ? blocks[blockIdx + 1] : null;
+      if (prevB && prevB.text && prevB.type !== "figure") {
+        ctxLines.push(`[前文] ${String(prevB.text).trim().slice(0, 600)}`);
+      }
+      ctxLines.push(`[所在完整段落] ${String(block.text || "").trim().slice(0, 2200)}`);
+      if (nextB && nextB.text && nextB.type !== "figure") {
+        ctxLines.push(`[后文] ${String(nextB.text).trim().slice(0, 600)}`);
+      }
+      parts.push((langKey === "zh" ? (isTrad ? "【局部上下文（僅供理解指代與銜接，勿翻譯）】\n" : "【局部上下文（仅供理解指代与衔接，勿翻译）】\n") : "[Local Context (reference only, do NOT translate)]\n") + ctxLines.join("\n\n"));
+    }
+
+    if (draftTranslation && String(draftTranslation).trim()) {
+      parts.push(
+        (langKey === "zh" ? (isTrad ? "【現有初譯草稿（請審校提升，去除翻譯腔）】\n" : "【现有初译草稿（请审校提升，去除翻译腔）】\n") : "[Existing Draft Translation (audit and elevate)]\n") +
+          String(draftTranslation).trim().slice(0, 2400),
+      );
+    }
+
+    parts.push(
+      (langKey === "zh" ? (isTrad ? "【待精翻原文（只精譯此處）】\n" : "【待精翻原文（只精译此处）】\n") : "[Target Passage to Refine (translate ONLY this)]\n") +
+        effectiveTarget,
+    );
+    if (userInstruction && String(userInstruction).trim()) {
+      parts.push(
+        (langKey === "zh" ? (isTrad ? "【精譯要求】\n" : "【精译要求】\n") : "[Refinement Request]\n") +
+          String(userInstruction).trim(),
+      );
+    }
+    return parts.join("\n\n");
+  }
+
+  function extractRefinedTranslation(rawText) {
+    let s = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!s) return "";
+    // 1. Prefer explicit heading section (### 精译定稿 / ### Refined Translation / etc.)
+    const mHeading = s.match(
+      /(?:^|\n)#{2,4}\s*(?:\*{0,2})(?:精译定稿|精譯定稿|精訳定稿|Refined Translation|Final Translation|定稿译文|定稿譯文)(?:\*{0,2})[^\n]*\n+([\s\S]*?)(?=\n+(?:#{2,4}\s+|---+|\*{3,}|(?:\*\*)?(?:译法要点|譯法要點|訳出のポイント|Translation Notes|关键术语|關鍵術語|核心术语|核心術語))|$)/i,
+    );
+    if (mHeading && mHeading[1] && mHeading[1].trim()) {
+      s = mHeading[1].trim();
+    } else {
+      // 2. Fallback: strip trailing notes heading / separator / markdown table
+      const cutMarkers = [
+        /\n+#{2,4}\s*(?:译法要点|譯法要點|訳出のポイント|Translation Notes|术语|術語|译注|譯注|说明|說明)/i,
+        /\n+---+\s*\n/,
+        /\n+\|[^\n]+\|\s*\n+\|\s*:?-{2,}/,
+      ];
+      for (const re of cutMarkers) {
+        const idx = s.search(re);
+        if (idx > 0) s = s.slice(0, idx).trim();
+      }
+    }
+    // Strip wrapping markdown blockquote if every non-empty line starts with '> '
+    const lines = s.split("\n");
+    const nonEmpty = lines.filter((l) => l.trim().length > 0);
+    if (nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*>\s?/.test(l))) {
+      s = lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n").trim();
+    }
+    return s.trim();
+  }
+
+  async function askInSidebar(item, { question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, isSummary = false, quickId = "", isFineTranslate = false, sessionId = "" }) {
     if (!isServiceEnabled()) {
       notify("Agent-Zotero", "服务已停用，请在设置中启用。", true);
       return;
@@ -2392,11 +2600,13 @@
     const activeBackend = prefs.cliBackend || "claude";
     const activeModel = getEffectiveModel(prefs, activeBackend);
     const activeThinking = getEffectiveThinking(prefs, activeBackend);
+    const fineTranslateMode = !parent.isVirtualScope && (Boolean(isFineTranslate) || quickId === "translate");
     const userMsg = {
       role: "user",
       text: question,
-      displayLabel: displayLabel || (isSummary ? "导读" : ""),
-      isBuiltinPrompt: Boolean(isBuiltinPrompt || isSummary),
+      displayLabel: displayLabel || (isSummary ? "导读" : fineTranslateMode ? "精翻" : ""),
+      isBuiltinPrompt: Boolean(isBuiltinPrompt || isSummary || fineTranslateMode),
+      isFineTranslate: fineTranslateMode,
       quote,
       page,
       blockId: blockId || "",
@@ -2408,11 +2618,12 @@
       quote,
       page,
       blockId: blockId || "",
-      titleHint: titleHint || (isSummary ? "导读" : ""),
+      titleHint: titleHint || (isSummary ? "导读" : fineTranslateMode ? "精翻" : ""),
+      isFineTranslate: fineTranslateMode,
       backend: activeBackend,
       model: activeModel,
       streaming: true,
-      statusText: `正在连接 ${activeBackend}…`,
+      statusText: fineTranslateMode ? "正在精翻…" : `正在连接 ${activeBackend}…`,
       error: "",
       ts: Date.now(),
     };
@@ -2462,36 +2673,65 @@
 
       const promptLang = getEffectivePromptLang(prefs && prefs.targetLang);
       const promptLabels = getPromptLabels(promptLang);
-      let context = isVirtual ? "" : buildPaperContext(parent, parsedDoc, prefs, quote, page, blockId);
-      const libScope = isVirtual
-        ? prefs.libraryScope === "library"
-          ? "library"
-          : parent.scopeKind === "collection"
-          ? "collection"
-          : "library"
-        : prefs.libraryScope || "item";
       let enableMcp = false;
       let mcpConfigPath = "";
-      if (isVirtual || libScope === "collection" || libScope === "library") {
-        mcpConfigPath = await ensureReadonlyMcpConfig();
-        enableMcp = Boolean(mcpConfigPath);
-        const libCtx = await buildLibraryContext(parent, question, libScope, promptLang);
-        if (libCtx) context = context ? `${context}\n\n${libCtx}` : libCtx;
+      let fullPrompt = "";
+      let systemPrompt = getEffectiveExplainSystemPrompt(prefs);
+
+      if (fineTranslateMode) {
+        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+        const targetHit = findTargetBlockForFineTranslate(parsedDoc, blockId, quote, page);
+        if (targetHit.block && !asstMsg.blockId) {
+          asstMsg.blockId = targetHit.block.id;
+          userMsg.blockId = targetHit.block.id;
+          if (!asstMsg.page && targetHit.block.page) asstMsg.page = targetHit.block.page;
+        }
+        const glossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
+        const cachedTrs = (await Cache.readJSON(itemKey, trFile, {})) || {};
+        const draftTranslation =
+          targetHit.block && cachedTrs[targetHit.block.id] ? String(cachedTrs[targetHit.block.id]) : "";
+        fullPrompt = buildFineTranslatePrompt({
+          parent,
+          doc: parsedDoc,
+          block: targetHit.block,
+          blockIdx: targetHit.index,
+          quote,
+          draftTranslation,
+          glossary,
+          userInstruction: question,
+          targetLang: promptLang,
+        });
+        systemPrompt = buildFineTranslateSystemPrompt(promptLang);
+      } else {
+        let context = isVirtual ? "" : buildPaperContext(parent, parsedDoc, prefs, quote, page, blockId);
+        const libScope = isVirtual
+          ? prefs.libraryScope === "library"
+            ? "library"
+            : parent.scopeKind === "collection"
+            ? "collection"
+            : "library"
+          : prefs.libraryScope || "item";
+        if (isVirtual || libScope === "collection" || libScope === "library") {
+          mcpConfigPath = await ensureReadonlyMcpConfig();
+          enableMcp = Boolean(mcpConfigPath);
+          const libCtx = await buildLibraryContext(parent, question, libScope, promptLang);
+          if (libCtx) context = context ? `${context}\n\n${libCtx}` : libCtx;
+        }
+        const historyLines = messages
+          .slice(0, -2)
+          .slice(-6)
+          .filter((m) => m.text && !m.error)
+          .map((m) => `${m.role === "user" ? promptLabels.userRole : promptLabels.assistantRole}: ${m.text.slice(0, 800)}`);
+        const historyText = historyLines.length ? `${promptLabels.historyHeader}\n${historyLines.join("\n")}\n\n` : "";
+        let focusAnchorBlock = "";
+        if (quote && String(quote).trim()) {
+          const closeBracket = promptLabels.selectedAnchorHeader.startsWith("[") ? "]" : "】";
+          const loc = blockId ? ` [${blockId}]` : "";
+          focusAnchorBlock = `${promptLabels.selectedAnchorHeader}${loc}${closeBracket}\n${promptLabels.selectedAnchorRule}\n> ${String(quote).trim().replace(/\n+/g, "\n> ")}\n\n`;
+        }
+        const ctxPrefix = context ? `${context}\n\n` : "";
+        fullPrompt = `${ctxPrefix}${historyText}${getCitationContract(promptLang)}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
       }
-      const historyLines = messages
-        .slice(0, -2)
-        .slice(-6)
-        .filter((m) => m.text && !m.error)
-        .map((m) => `${m.role === "user" ? promptLabels.userRole : promptLabels.assistantRole}: ${m.text.slice(0, 800)}`);
-      const historyText = historyLines.length ? `${promptLabels.historyHeader}\n${historyLines.join("\n")}\n\n` : "";
-      let focusAnchorBlock = "";
-      if (quote && String(quote).trim()) {
-        const closeBracket = promptLabels.selectedAnchorHeader.startsWith("[") ? "]" : "】";
-        const loc = blockId ? ` [${blockId}]` : "";
-        focusAnchorBlock = `${promptLabels.selectedAnchorHeader}${loc}${closeBracket}\n${promptLabels.selectedAnchorRule}\n> ${String(quote).trim().replace(/\n+/g, "\n> ")}\n\n`;
-      }
-      const ctxPrefix = context ? `${context}\n\n` : "";
-      const fullPrompt = `${ctxPrefix}${historyText}${getCitationContract(promptLang)}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
 
       let lastPushTs = 0;
       let pushTimer = null;
@@ -2533,7 +2773,7 @@
 
       const res = await Runner.run({
         prompt: fullPrompt,
-        systemPrompt: getEffectiveExplainSystemPrompt(prefs),
+        systemPrompt,
         prefs,
         modelOverride: activeModel,
         thinkingOverride: activeThinking,
@@ -2746,6 +2986,8 @@
           titleHint: opts.titleHint || "",
           displayLabel: opts.displayLabel || "",
           isBuiltinPrompt: Boolean(opts.isBuiltinPrompt),
+          quickId: opts.quickId || "",
+          isFineTranslate: Boolean(opts.isFineTranslate),
         });
       },
       async summarize() {
@@ -3010,6 +3252,64 @@
       async resolveItemTitles(keys) {
         const libID = state.activeAgentItem && state.activeAgentItem.libraryID;
         return await resolveItemTitles(Array.isArray(keys) ? keys : [], libID);
+      },
+      async replaceBlockTranslation(msg) {
+        const item = state.activeAgentItem;
+        if (!item || item.isVirtualScope || !msg || !msg.text) {
+          throw new Error("当前不是单篇文献对话，无法替换译文");
+        }
+        const { parent } = resolveRegularAndAttachment(item);
+        if (!parent || parent.isVirtualScope) {
+          throw new Error("未找到对应文献");
+        }
+        const refined = extractRefinedTranslation(msg.text);
+        if (!refined) {
+          throw new Error("未提取到可用译文定稿");
+        }
+        const doc = state.docMemory.get(parent.key) || (await Cache.readJSON(parent.key, "doc.json", null));
+        const targetHit = findTargetBlockForFineTranslate(doc, msg.blockId || "", msg.quote || "", msg.page || null);
+        if (!targetHit.block) {
+          throw new Error("未定位到对应的正文段落，请先打开或解析该文献");
+        }
+        const block = targetHit.block;
+        const prefs = Prefs.getAll();
+        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+        const translations = (await Cache.readJSON(parent.key, trFile, {})) || {};
+        const existingTr = String(translations[block.id] || "").trim();
+        const quoteStr = String(msg.quote || "").trim();
+        const quoteNorm = normalizeAnnMatch(quoteStr);
+        const srcNorm = normalizeAnnMatch(block.text || "");
+        let nextTr = refined;
+        let mode = "block";
+        if (quoteStr && existingTr && quoteNorm.length > 0 && srcNorm.length > 0 && quoteNorm.length < srcNorm.length * 0.82) {
+          const aligned = alignParallelSelection(block.text || "", existingTr, quoteStr);
+          const range = locateSelectionRange(existingTr, aligned);
+          if (range && range.end > range.start) {
+            nextTr = existingTr.slice(0, range.start) + refined + existingTr.slice(range.end);
+            mode = "span";
+          }
+        }
+        translations[block.id] = nextTr;
+        await Cache.writeJSON(parent.key, trFile, translations);
+        const tabEntry = state.openTabs.get(parent.key);
+        if (tabEntry && typeof tabEntry.setCachedTranslation === "function") {
+          tabEntry.setCachedTranslation(block.id, nextTr);
+        }
+        if (state.openTabs.has(parent.key)) {
+          emitToTab(parent.key, "translate-update", { [block.id]: nextTr });
+          emitToTab(parent.key, "focus-block", { blockId: block.id, page: block.page || null });
+        }
+        if (prefs.autoSaveTranslationToItem !== false && doc) {
+          (async () => {
+            try {
+              const glossary = (await Cache.readJSON(parent.key, glFile, [])) || [];
+              await Exporter.upsertBilingualMarkdown(parent, doc, translations, glossary);
+              await syncFulltextNoteIfEnabled(parent, parent.key, doc, translations, glossary);
+            } catch (e) {}
+          })();
+        }
+        notify("Agent-Zotero", mode === "span" ? "已替换对应句译文" : "已替换该段译文");
+        return { ok: true, blockId: block.id, page: block.page || 1, mode };
       },
       async saveNote(msg) {
         const item = state.activeAgentItem;
@@ -4418,7 +4718,7 @@
       wrap.className = "cc-popup-row";
       syncDarkAttr(doc, wrap);
 
-      const makeBtn = (label, promptFn) => {
+      const makeBtn = (label, promptFn, quickId = "") => {
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.className = "cc-popup-btn";
@@ -4435,16 +4735,17 @@
             titleHint: label,
             displayLabel: label,
             isBuiltinPrompt: true,
+            quickId,
           });
         });
         return btn;
       };
 
       wrap.appendChild(
-        makeBtn("AZ 解释", () => getEffectiveQuickPromptById("explain", "解释").prompt),
+        makeBtn("AZ 解释", () => getEffectiveQuickPromptById("explain", "解释").prompt, "explain"),
       );
       wrap.appendChild(
-        makeBtn("AZ 翻译", () => getEffectiveQuickPromptById("translate", "精翻").prompt),
+        makeBtn("AZ 翻译", () => getEffectiveQuickPromptById("translate", "精翻").prompt, "translate"),
       );
       const quoteBtn = doc.createElement("button");
       quoteBtn.type = "button";
@@ -4744,6 +5045,9 @@
         cachedGlossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
         const tabEntry = state.openTabs.get(itemKey);
         if (tabEntry) {
+          tabEntry.setCachedTranslation = (bid, val) => {
+            if (bid) cachedTranslations[bid] = val;
+          };
           tabEntry.reloadForTargetLang = async (nextLang) => {
             const files = getLangCacheFiles(nextLang);
             const docForCheck = cachedDoc || state.docMemory.get(itemKey);
@@ -5139,11 +5443,11 @@
         return true;
       },
 
-      async askInAgent({ question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false } = {}) {
+      async askInAgent({ question, quote = "", page = null, blockId = "", titleHint = "", displayLabel = "", isBuiltinPrompt = false, quickId = "", isFineTranslate = false } = {}) {
         const win = global.Zotero.getMainWindow();
         await openAgentPanel(parent, win);
         if (question) {
-          await askInSidebar(parent, { question, quote, page, blockId, titleHint, displayLabel, isBuiltinPrompt });
+          await askInSidebar(parent, { question, quote, page, blockId, titleHint, displayLabel, isBuiltinPrompt, quickId, isFineTranslate });
         }
       },
 

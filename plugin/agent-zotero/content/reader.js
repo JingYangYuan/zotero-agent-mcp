@@ -3443,6 +3443,7 @@
         titleHint: qp.label,
         displayLabel: qp.label,
         isBuiltinPrompt: true,
+        quickId: "translate",
       });
     });
     $("btn-sel-translate").addEventListener("click", () => {
@@ -3460,6 +3461,7 @@
         titleHint: qp.label,
         displayLabel: qp.label,
         isBuiltinPrompt: true,
+        quickId: "translate",
       });
     });
     $("btn-sel-quote")?.addEventListener("click", () => {

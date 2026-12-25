@@ -2319,4 +2319,45 @@ await test("Quick-action and empty-state Chinese buttons use concise 2-char labe
   );
 });
 
+await test("Dedicated fine-translation pipeline (glossary, local context, no MCP) & replaceBlockTranslation", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+
+  assert.ok(
+    companionJs.includes("function buildFineTranslateSystemPrompt(") &&
+      companionJs.includes("function buildFineTranslatePrompt(") &&
+      companionJs.includes("function extractRefinedTranslation(") &&
+      companionJs.includes("const fineTranslateMode = !parent.isVirtualScope && (Boolean(isFineTranslate) || quickId === \"translate\");") &&
+      companionJs.includes("async replaceBlockTranslation(msg)"),
+    "companion.js must implement dedicated fine-translation pipeline and replaceBlockTranslation bridge",
+  );
+
+  // Extract and unit-test extractRefinedTranslation
+  const start = companionJs.indexOf("  function extractRefinedTranslation(");
+  const end = companionJs.indexOf("\n  async function askInSidebar(", start);
+  assert.ok(start > 0 && end > start, "could not slice extractRefinedTranslation");
+  const extract = new Function(`${companionJs.slice(start, end)}\nreturn extractRefinedTranslation;`)();
+  assert.equal(
+    extract("### 精译定稿\n集体行动的困境并不必然导向合作失败。\n\n### 译法要点\n- not necessarily → 并不必然"),
+    "集体行动的困境并不必然导向合作失败。",
+  );
+  assert.equal(
+    extract("### Refined Translation\nCollective action dilemmas do not necessarily fail.\n\n### Translation Notes\n- Keep hedging."),
+    "Collective action dilemmas do not necessarily fail.",
+  );
+  assert.equal(
+    extract("这是直接输出的精译定稿。\n\n| 原词 | 译法 |\n|---|---|\n| norm | 规范 |"),
+    "这是直接输出的精译定稿。",
+  );
+
+  assert.ok(
+    agentJs.includes('replaceBtn.textContent = "替换译文";') &&
+      agentJs.includes("state.bridge.replaceBlockTranslation(") &&
+      agentJs.includes("quickId: qp.id") &&
+      readerJs.includes('quickId: "translate"'),
+    "agent.js and reader.js must pass quickId and expose the 替换译文 button for fine-translation replies",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);
