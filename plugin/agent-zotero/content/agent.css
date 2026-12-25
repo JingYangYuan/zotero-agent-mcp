@@ -925,7 +925,7 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
     content: "";
     flex-basis: 100%;
     height: 0;
-    order: 4;
+    order: 2;
   }
   .az-cb-left {
     order: 1;
@@ -935,19 +935,8 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   .az-cb-right {
     display: contents;
   }
-  #btn-stop {
-    order: 2;
-    margin-left: auto;
-  }
-  #btn-send {
-    order: 3;
-    margin-left: 3px;
-  }
-  #btn-stop[hidden] + #btn-send {
-    margin-left: auto;
-  }
   #az-model {
-    order: 5;
+    order: 3;
     flex: 0 0 108px;
     width: 108px;
     min-width: 108px;
@@ -955,9 +944,20 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
     text-align: left;
   }
   #az-thinking {
-    order: 6;
+    order: 4;
     flex: 0 0 auto;
     max-width: 56px;
+  }
+  #btn-stop {
+    order: 5;
+    margin-left: auto;
+  }
+  #btn-send {
+    order: 6;
+    margin-left: 3px;
+  }
+  #btn-stop[hidden] + #btn-send {
+    margin-left: auto;
   }
 }
 .az-sr-only {
