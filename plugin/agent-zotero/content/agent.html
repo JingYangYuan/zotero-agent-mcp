@@ -77,11 +77,34 @@
             <option value="collection">本分类</option>
             <option value="library">全库</option>
           </select>
-          <select id="az-access-mode" class="az-select az-select-mode" title="切换 Zotero MCP 读写权限模式">
-            <option value="readonly">只读</option>
-            <option value="core">可写</option>
-            <option value="full">完全</option>
-          </select>
+          <div class="az-mode-wrap">
+            <button id="az-access-mode-btn" type="button" class="az-select az-select-mode az-mode-btn" data-mode="readonly" aria-haspopup="menu" aria-expanded="false" title="切换 Zotero MCP 读写权限模式">
+              <span id="az-access-mode-label">只读</span>
+              <span class="az-mode-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="az-access-mode-menu" class="az-mode-menu" role="menu" hidden>
+              <button type="button" class="az-mode-opt" role="menuitemradio" data-mode="readonly">
+                <span class="az-mode-opt-dot" data-mode="readonly"></span>
+                <span class="az-mode-opt-text">只读</span>
+                <span class="az-mode-opt-check" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="az-mode-opt" role="menuitemradio" data-mode="core">
+                <span class="az-mode-opt-dot" data-mode="core"></span>
+                <span class="az-mode-opt-text">可写</span>
+                <span class="az-mode-opt-check" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="az-mode-opt" role="menuitemradio" data-mode="full">
+                <span class="az-mode-opt-dot" data-mode="full"></span>
+                <span class="az-mode-opt-text">完全</span>
+                <span class="az-mode-opt-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+            <select id="az-access-mode" class="az-sr-only" tabindex="-1" aria-hidden="true">
+              <option value="readonly">只读</option>
+              <option value="core">可写</option>
+              <option value="full">完全</option>
+            </select>
+          </div>
         </div>
         <div class="az-cb-right">
           <select id="az-model" class="az-select az-select-model" title="切换模型"></select>

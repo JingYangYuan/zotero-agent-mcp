@@ -35,12 +35,64 @@
     }
   }
 
-  function getHomeDir() {
+  function isWindows() {
+    try {
+      if (global.Zotero && typeof global.Zotero.isWin === "boolean") return global.Zotero.isWin;
+    } catch (e) {}
+    try {
+      if (typeof process !== "undefined" && process && process.platform) {
+        return process.platform === "win32";
+      }
+    } catch (e) {}
     try {
       const env = getEnvService();
-      const home = env ? env.get("HOME") || env.get("USERPROFILE") : "";
-      if (home) return home;
+      if (env && /^win/i.test(env.get("OS") || "")) return true;
+      if (env && env.get("USERPROFILE") && /^[A-Za-z]:[\\/]/.test(env.get("USERPROFILE"))) return true;
     } catch (e) {}
+    return false;
+  }
+
+  function pathDelimiter() {
+    return isWindows() ? ";" : ":";
+  }
+
+  function normalizeWinPath(p) {
+    const s = String(p || "").trim();
+    if (!s) return "";
+    const out = s.replace(/\//g, "\\");
+    if (/^[A-Za-z]:\\+$/.test(out)) return out.slice(0, 2) + "\\";
+    return out.replace(/\\+$/, "");
+  }
+
+  function joinFsPath(base, seg) {
+    const win = isWindows();
+    const b = win ? normalizeWinPath(base) : String(base || "").replace(/\/+$/, "");
+    const s = win ? String(seg || "").replace(/\//g, "\\").replace(/^\\+/, "") : String(seg || "").replace(/^\/+/, "");
+    if (!b) return s;
+    if (!s) return b;
+    const sep = win ? "\\" : "/";
+    return (b.endsWith(sep) ? b : b + sep) + s;
+  }
+
+  function getEnvVar(name) {
+    try {
+      const env = getEnvService();
+      if (env) {
+        const v = env.get(name);
+        if (v) return v;
+      }
+    } catch (e) {}
+    try {
+      if (typeof process !== "undefined" && process && process.env && process.env[name]) {
+        return process.env[name];
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function getHomeDir() {
+    const home = getEnvVar("HOME") || getEnvVar("USERPROFILE");
+    if (home) return isWindows() ? normalizeWinPath(home) : home;
     try {
       return global.PathUtils.profileDir
         ? global.PathUtils.parent(global.PathUtils.parent(global.PathUtils.parent(global.PathUtils.profileDir)))
@@ -50,46 +102,89 @@
   }
 
   function getSearchPaths() {
+    const win = isWindows();
+    const delim = pathDelimiter();
     const dirs = [];
     const seen = new Set();
     const add = (d) => {
       if (!d) return;
-      const clean = d.trim();
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
+      const clean = win ? normalizeWinPath(d) : String(d).trim().replace(/\/+$/, "");
+      if (!clean) return;
+      const key = win ? clean.toLowerCase() : clean;
+      if (!seen.has(key)) {
+        seen.add(key);
         dirs.push(clean);
       }
     };
 
-    const env = getEnvService();
-    const curPath = env ? env.get("PATH") : "";
+    const curPath = getEnvVar("PATH") || getEnvVar("Path");
     if (curPath) {
-      for (const p of curPath.split(":")) add(p);
+      for (const p of curPath.split(delim)) add(p);
     }
 
     const home = getHomeDir();
-    if (home) {
-      add(`${home}/.npm-global/bin`);
-      add(`${home}/.local/bin`);
-      add(`${home}/.cargo/bin`);
-      add(`${home}/.volta/bin`);
-      add(`${home}/Library/pnpm`);
-      add(`${home}/Library/pnpm/bin`);
-      add(`${home}/.opencode/bin`);
-      add(`${home}/.kimi/bin`);
-      add(`${home}/.amp/bin`);
-      add(`${home}/.bun/bin`);
-      add(`${home}/.deno/bin`);
-      add(`${home}/.nvm/current/bin`);
-      add(`${home}/bin`);
+    if (win) {
+      const appData = getEnvVar("APPDATA") || (home ? `${home}\\AppData\\Roaming` : "");
+      const localAppData = getEnvVar("LOCALAPPDATA") || (home ? `${home}\\AppData\\Local` : "");
+      const progFiles = getEnvVar("ProgramFiles") || getEnvVar("PROGRAMFILES") || "C:\\Program Files";
+      const progFilesX86 = getEnvVar("ProgramFiles(x86)") || getEnvVar("PROGRAMFILES(X86)") || "";
+      if (appData) {
+        add(`${appData}\\npm`);
+        add(`${appData}\\Antigravity\\bin`);
+      }
+      if (localAppData) {
+        add(`${localAppData}\\agy\\bin`);
+        add(`${localAppData}\\pnpm\\bin`);
+        add(`${localAppData}\\pnpm`);
+        add(`${localAppData}\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin`);
+        add(`${localAppData}\\Programs\\Microsoft VS Code\\bin`);
+        add(`${localAppData}\\Programs\\cursor\\resources\\app\\bin`);
+        add(`${localAppData}\\Programs\\magpie`);
+        add(`${localAppData}\\Programs\\orca\\resources\\bin`);
+        add(`${localAppData}\\Microsoft\\WindowsApps`);
+        add(`${localAppData}\\Volta\\bin`);
+      }
+      if (home) {
+        add(`${home}\\.gemini\\antigravity\\bin`);
+        add(`${home}\\.local\\bin`);
+        add(`${home}\\.opencode\\bin`);
+        add(`${home}\\.grok\\bin`);
+        add(`${home}\\.pi\\agent\\bin`);
+        add(`${home}\\.kimi\\bin`);
+        add(`${home}\\.amp\\bin`);
+        add(`${home}\\.bun\\bin`);
+        add(`${home}\\.deno\\bin`);
+        add(`${home}\\.cargo\\bin`);
+        add(`${home}\\.volta\\bin`);
+        add(`${home}\\.npm-global\\bin`);
+        add(`${home}\\bin`);
+      }
+      if (progFiles) add(`${progFiles}\\nodejs`);
+      if (progFilesX86) add(`${progFilesX86}\\nodejs`);
+    } else {
+      if (home) {
+        add(`${home}/.npm-global/bin`);
+        add(`${home}/.local/bin`);
+        add(`${home}/.cargo/bin`);
+        add(`${home}/.volta/bin`);
+        add(`${home}/Library/pnpm`);
+        add(`${home}/Library/pnpm/bin`);
+        add(`${home}/.opencode/bin`);
+        add(`${home}/.kimi/bin`);
+        add(`${home}/.amp/bin`);
+        add(`${home}/.bun/bin`);
+        add(`${home}/.deno/bin`);
+        add(`${home}/.nvm/current/bin`);
+        add(`${home}/bin`);
+      }
+      for (const p of EXTRA_PATHS) add(p);
     }
-
-    for (const p of EXTRA_PATHS) add(p);
     return dirs;
   }
 
   function buildEnvironment(prefs = {}) {
     const envSvc = getEnvService();
+    const win = isWindows();
     const env = {};
     const keepKeys = [
       "HOME",
@@ -112,6 +207,30 @@
       "NODE_EXTRA_CA_CERTS",
       "SSL_CERT_FILE",
       "NO_COLOR",
+      // Windows essentials
+      "USERPROFILE",
+      "USERNAME",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "PROGRAMDATA",
+      "ProgramFiles",
+      "ProgramFiles(x86)",
+      "PROGRAMFILES",
+      "PROGRAMFILES(X86)",
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "SystemRoot",
+      "SYSTEMROOT",
+      "SystemDrive",
+      "WINDIR",
+      "ComSpec",
+      "COMSPEC",
+      "PATHEXT",
+      "TEMP",
+      "TMP",
+      "OS",
+      "NUMBER_OF_PROCESSORS",
+      "PROCESSOR_ARCHITECTURE",
     ];
     if (envSvc) {
       for (const k of keepKeys) {
@@ -119,7 +238,15 @@
         if (v) env[k] = v;
       }
     }
-    env.PATH = getSearchPaths().join(":");
+    if (win) {
+      const home = getHomeDir();
+      if (!env.USERPROFILE && home) env.USERPROFILE = home;
+      if (!env.HOME && home) env.HOME = home;
+      if (!env.SystemRoot && !env.SYSTEMROOT) env.SystemRoot = "C:\\Windows";
+      if (!env.ComSpec && !env.COMSPEC) env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
+      if (!env.PATHEXT) env.PATHEXT = ".COM;.EXE;.BAT;.CMD";
+    }
+    env.PATH = getSearchPaths().join(pathDelimiter());
     env.NO_COLOR = "1";
     env.TERM = "dumb";
 
@@ -148,26 +275,39 @@
     return env;
   }
 
-    const nativeTargets = [
-      ["@openai/codex-darwin-arm64", "aarch64-apple-darwin", "codex"],
-      ["@openai/codex-darwin-x64", "x86_64-apple-darwin", "codex"],
-      ["@openai/codex-linux-arm64", "aarch64-unknown-linux-musl", "codex"],
-      ["@openai/codex-linux-x64", "x86_64-unknown-linux-musl", "codex"],
-    ];
+  const nativeTargets = [
+    ["@openai/codex-darwin-arm64", "aarch64-apple-darwin", "codex"],
+    ["@openai/codex-darwin-x64", "x86_64-apple-darwin", "codex"],
+    ["@openai/codex-linux-arm64", "aarch64-unknown-linux-musl", "codex"],
+    ["@openai/codex-linux-x64", "x86_64-unknown-linux-musl", "codex"],
+    ["@openai/codex-win32-x64", "x86_64-pc-windows-msvc", "codex.exe"],
+    ["@openai/codex-win32-arm64", "aarch64-pc-windows-msvc", "codex.exe"],
+  ];
 
   async function resolveNativeCodexBinary(commandPath) {
     const raw = String(commandPath || "").trim();
     if (!raw || !global.IOUtils?.exists) return raw;
+    const win = isWindows();
+    const norm = win ? normalizeWinPath(raw) : raw;
     // Already pointing directly to a vendor native binary
-    if (/\/vendor\/[^/]+\/bin\/codex(?:\.exe)?$/i.test(raw)) return raw;
-    const prefix = raw.replace(/\/bin\/codex(?:\.js)?$/i, "");
+    if (/[\\/]vendor[\\/][^\\/]+[\\/]bin[\\/]codex(?:\.exe)?$/i.test(norm)) return norm;
+    const prefix = norm
+      .replace(/[\\/]bin[\\/]codex(?:\.js)?$/i, "")
+      .replace(/[\\/]codex(?:\.cmd|\.ps1|\.bat)?$/i, "");
     const bases = [
-      `${prefix}/lib/node_modules/@openai/codex/node_modules`,
-      `${prefix}/node_modules`,
+      joinFsPath(prefix, win ? "lib\\node_modules\\@openai\\codex\\node_modules" : "lib/node_modules/@openai/codex/node_modules"),
+      joinFsPath(prefix, win ? "node_modules\\@openai\\codex\\node_modules" : "node_modules/@openai/codex/node_modules"),
+      joinFsPath(prefix, "node_modules"),
     ];
+    const order = win
+      ? nativeTargets.filter((t) => t[0].includes("win32"))
+      : nativeTargets.filter((t) => !t[0].includes("win32"));
     for (const base of bases) {
-      for (const [pkg, triple, exe] of nativeTargets) {
-        const candidate = `${base}/${pkg}/vendor/${triple}/bin/${exe}`;
+      for (const [pkg, triple, exe] of order) {
+        const candidate = joinFsPath(
+          base,
+          win ? `${pkg.replace(/\//g, "\\")}\\vendor\\${triple}\\bin\\${exe}` : `${pkg}/vendor/${triple}/bin/${exe}`,
+        );
         try {
           if (await global.IOUtils.exists(candidate)) return candidate;
         } catch (e) {}
@@ -176,35 +316,107 @@
     return raw;
   }
 
+  function isAbsolutePath(raw) {
+    return raw.includes("/") || raw.includes("\\") || /^[A-Za-z]:/.test(raw);
+  }
+
   async function resolveExecutable(nameOrPath) {
     const raw = String(nameOrPath || "").trim();
     if (!raw) return null;
+    const win = isWindows();
 
-    if (raw.includes("/")) {
+    if (isAbsolutePath(raw)) {
+      const normalized = win ? normalizeWinPath(raw) : raw;
       try {
-        if (await global.IOUtils.exists(raw)) return raw;
+        if (await global.IOUtils.exists(normalized)) return normalized;
       } catch (e) {}
+      if (win && !/\.(exe|cmd|bat)$/i.test(normalized)) {
+        for (const ext of [".exe", ".cmd", ".bat"]) {
+          try {
+            if (await global.IOUtils.exists(normalized + ext)) return normalized + ext;
+          } catch (e) {}
+        }
+      }
       return null;
     }
 
     const dirs = getSearchPaths();
+    const candidates = win && !/\.(exe|cmd|bat)$/i.test(raw)
+      ? [`${raw}.exe`, `${raw}.cmd`, `${raw}.bat`]
+      : [raw];
+
     for (const dir of dirs) {
-      const candidate = `${dir.replace(/\/+$/, "")}/${raw}`;
+      for (const name of candidates) {
+        const candidate = joinFsPath(dir, name);
+        try {
+          if (await global.IOUtils.exists(candidate)) {
+            return candidate;
+          }
+        } catch (e) {}
+      }
+    }
+
+    // Only allow extensionless fallback on Windows when no .exe/.cmd/.bat was found anywhere
+    if (!win) {
+      // Fallback to Subprocess.pathSearch
       try {
-        if (await global.IOUtils.exists(candidate)) {
-          return candidate;
+        const Subprocess = getSubprocess();
+        if (typeof Subprocess.pathSearch === "function") {
+          return await Subprocess.pathSearch(raw, { PATH: dirs.join(":") });
+        }
+      } catch (e) {}
+    } else {
+      try {
+        const Subprocess = getSubprocess();
+        if (typeof Subprocess.pathSearch === "function") {
+          const found = await Subprocess.pathSearch(raw, { PATH: dirs.join(";") });
+          if (found && /\.(exe|cmd|bat)$/i.test(found)) return normalizeWinPath(found);
         }
       } catch (e) {}
     }
+    return null;
+  }
 
-    // Fallback to Subprocess.pathSearch
+  async function prepareLaunchSpec(commandPath, args = []) {
+    const rawCmd = String(commandPath || "").trim();
+    const rawArgs = Array.isArray(args) ? args.map(String) : [];
+    if (!isWindows() || !rawCmd) {
+      return { command: rawCmd, args: rawArgs };
+    }
+    const cmd = normalizeWinPath(rawCmd);
+    if (!/\.(cmd|bat)$/i.test(cmd)) {
+      return { command: cmd, args: rawArgs };
+    }
+    // Parse standard npm .cmd shims to launch native .exe or `node.exe script.js` directly,
+    // bypassing cmd.exe quoting/length limits and preventing flash console windows.
     try {
-      const Subprocess = getSubprocess();
-      if (typeof Subprocess.pathSearch === "function") {
-        return await Subprocess.pathSearch(raw, { PATH: dirs.join(":") });
+      if (global.IOUtils?.readUTF8 && global.IOUtils?.exists) {
+        const dir = cmd.replace(/\\[^\\]+$/, "");
+        const text = await global.IOUtils.readUTF8(cmd);
+        // Pattern 1: "%dp0%\node_modules\...\bin\tool.exe" %*
+        const exeMatch = text.match(/"%dp0%[\\/]([^"]+?\.exe)"\s+%\*/i);
+        if (exeMatch) {
+          const targetExe = joinFsPath(dir, exeMatch[1]);
+          if (await global.IOUtils.exists(targetExe)) {
+            return { command: targetExe, args: rawArgs };
+          }
+        }
+        // Pattern 2: "%_prog%" "%dp0%\node_modules\...\script.js" %*
+        const jsMatch = text.match(/"%_prog%"\s+"%dp0%[\\/]([^"]+?\.(?:c?m?js))"\s+%\*/i);
+        if (jsMatch) {
+          const targetJs = joinFsPath(dir, jsMatch[1]);
+          if (await global.IOUtils.exists(targetJs)) {
+            const localNode = joinFsPath(dir, "node.exe");
+            const nodeBin = (await global.IOUtils.exists(localNode))
+              ? localNode
+              : (await resolveExecutable("node")) || "node.exe";
+            return { command: nodeBin, args: [targetJs, ...rawArgs] };
+          }
+        }
       }
     } catch (e) {}
-    return null;
+    const comspec = getEnvVar("ComSpec") || getEnvVar("COMSPEC") || "C:\\Windows\\System32\\cmd.exe";
+    return { command: comspec, args: ["/d", "/s", "/c", cmd, ...rawArgs] };
   }
 
   function splitShellArgs(str) {
@@ -1791,9 +2003,10 @@
     onStatus = null,
   }) {
     const Subprocess = getSubprocess();
+    const launch = await prepareLaunchSpec(commandPath, Array.isArray(acpArgs) ? acpArgs : ["acp"]);
     const proc = await Subprocess.call({
-      command: commandPath,
-      arguments: Array.isArray(acpArgs) ? acpArgs : ["acp"],
+      command: launch.command,
+      arguments: launch.args,
       environment: env,
       environmentAppend: true,
       workdir,
@@ -2107,12 +2320,13 @@
     onStatus = null,
   }) {
     const Subprocess = getSubprocess();
+    const launch = await prepareLaunchSpec(commandPath, ["app-server"]);
     const proc = await Subprocess.call({
-      command: commandPath,
-      arguments: ["app-server"],
+      command: launch.command,
+      arguments: launch.args,
       environment: env,
       environmentAppend: false,
-      disclaim: true,
+      disclaim: !isWindows(),
       workdir,
       stdin: "pipe",
       stdout: "pipe",
@@ -2699,12 +2913,13 @@
       }
     }
 
+    const launch = await prepareLaunchSpec(resolvedCmd, spec.args);
     const proc = await Subprocess.call({
-      command: resolvedCmd,
-      arguments: spec.args,
+      command: launch.command,
+      arguments: launch.args,
       environment: env,
       environmentAppend: backend !== "codex",
-      disclaim: backend === "codex",
+      disclaim: !isWindows() && backend === "codex",
       workdir,
       stdin: "pipe",
       stdout: "pipe",
@@ -2890,9 +3105,10 @@
   async function runRawProcess({ command, args = [], workdir = null, timeoutMs = 120000 }) {
     const Subprocess = getSubprocess();
     const resolved = (await resolveExecutable(command)) || command;
+    const launch = await prepareLaunchSpec(resolved, args);
     const proc = await Subprocess.call({
-      command: resolved,
-      arguments: args,
+      command: launch.command,
+      arguments: launch.args,
       environment: buildEnvironment({}),
       workdir,
       stdout: "pipe",
@@ -2938,6 +3154,7 @@
     buildEnvironment,
     resolveExecutable,
     resolveNativeCodexBinary,
+    prepareLaunchSpec,
     splitShellArgs,
     buildCommandSpec,
     parseClaudeLine,

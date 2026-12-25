@@ -418,6 +418,177 @@
     return note;
   }
 
+  function decodeHtmlEntities(str) {
+    return String(str || "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/&amp;/gi, "&");
+  }
+
+  function stripHtmlToText(html) {
+    return decodeHtmlEntities(
+      String(html || "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, "\n")
+        .replace(/<[^>]+>/g, ""),
+    )
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function parseFulltextNoteHTML(noteHTML, fallbackItemKey = "") {
+    const html = String(noteHTML || "");
+    if (!html || !/\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i.test(html)) {
+      return null;
+    }
+
+    const engineMatch = html.match(/<b>engine:<\/b>\s*([^·<\n]+)/i);
+    const pagesMatch = html.match(/<b>pages:<\/b>\s*(\d+)/i);
+    const engine = engineMatch ? decodeHtmlEntities(engineMatch[1]).trim() : "mineru";
+    const totalPages = pagesMatch ? Math.max(1, parseInt(pagesMatch[1], 10) || 1) : 1;
+
+    const glossary = [];
+    const glSection = html.match(/<h3>核心术语表<\/h3>\s*<table[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/i);
+    if (glSection) {
+      const rowRe = /<tr>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<\/tr>/gi;
+      let rm;
+      while ((rm = rowRe.exec(glSection[1])) !== null) {
+        const term = stripHtmlToText(rm[1]);
+        const translation = stripHtmlToText(rm[2]);
+        const note = stripHtmlToText(rm[3]);
+        if (term) glossary.push({ term, translation, note });
+      }
+    }
+
+    const bodyIdx = html.indexOf("<h3>正文与定位索引</h3>");
+    if (bodyIdx === -1) return null;
+    const body = html.slice(bodyIdx + "<h3>正文与定位索引</h3>".length);
+
+    const blocks = [];
+    const translations = {};
+    const markerRe = /(<h3>\[([a-zA-Z0-9_-]+)\s*·\s*p\.(\d+)\]\s*([\s\S]*?)<\/h3>)|(<p><b>\[([a-zA-Z0-9_-]+)\s*·\s*p\.(\d+)\]<\/b>\s*([\s\S]*?)<\/p>)/gi;
+    const markers = [];
+    let m;
+    while ((m = markerRe.exec(body)) !== null) {
+      if (m[1]) {
+        markers.push({
+          kind: "heading",
+          id: m[2],
+          page: Math.max(1, parseInt(m[3], 10) || 1),
+          inner: m[4],
+          start: m.index,
+          end: m.index + m[0].length,
+        });
+      } else {
+        markers.push({
+          kind: "p",
+          id: m[6],
+          page: Math.max(1, parseInt(m[7], 10) || 1),
+          inner: m[8],
+          start: m.index,
+          end: m.index + m[0].length,
+        });
+      }
+    }
+    if (!markers.length) return null;
+
+    for (let i = 0; i < markers.length; i++) {
+      const cur = markers[i];
+      const nextStart = i + 1 < markers.length ? markers[i + 1].start : body.length;
+      const tail = body.slice(cur.end, nextStart);
+      const bqMatch = tail.match(/<blockquote>([\s\S]*?)<\/blockquote>/i);
+      const bqText = bqMatch ? stripHtmlToText(bqMatch[1]) : "";
+
+      if (cur.kind === "heading") {
+        const raw = stripHtmlToText(cur.inner);
+        const sepIdx = raw.indexOf(" / ");
+        const text = sepIdx >= 0 ? raw.slice(0, sepIdx).trim() : raw;
+        const tr = sepIdx >= 0 ? raw.slice(sepIdx + 3).trim() : bqText;
+        blocks.push({ id: cur.id, page: cur.page, type: "heading", level: 2, text, md: `## ${text}` });
+        if (tr) translations[cur.id] = tr;
+        continue;
+      }
+
+      const inner = String(cur.inner || "").trim();
+      if (/^\[图\]/.test(inner)) {
+        const cap = stripHtmlToText(inner.replace(/^\[图\]\s*/, ""));
+        blocks.push({ id: cur.id, page: cur.page, type: "figure", text: cap, md: cap });
+      } else if (/^\[表\]/.test(inner)) {
+        const tblMatch = tail.match(/(<table[\s\S]*?<\/table>)/i);
+        const tblText = tblMatch ? stripHtmlToText(tblMatch[1]) : stripHtmlToText(inner.replace(/^\[表\]\s*/, ""));
+        blocks.push({ id: cur.id, page: cur.page, type: "table", text: tblText, md: tblText });
+        if (bqText) translations[cur.id] = bqText;
+      } else if (/^\[参\]/.test(inner)) {
+        const text = stripHtmlToText(inner.replace(/^\[参\]\s*/, ""));
+        blocks.push({ id: cur.id, page: cur.page, type: "reference", text, md: text });
+      } else if (/^\[注\]/.test(inner)) {
+        const text = stripHtmlToText(inner.replace(/^\[注\]\s*/, ""));
+        blocks.push({ id: cur.id, page: cur.page, type: "footnote", text, md: text });
+        if (bqText) translations[cur.id] = bqText;
+      } else if (/^\[代码\]/.test(inner)) {
+        const preMatch = tail.match(/<pre><code>([\s\S]*?)<\/code><\/pre>/i);
+        const codeText = preMatch ? decodeHtmlEntities(preMatch[1]) : "";
+        blocks.push({ id: cur.id, page: cur.page, type: "code", text: codeText, md: "```\n" + codeText + "\n```" });
+      } else {
+        const text = stripHtmlToText(inner);
+        blocks.push({ id: cur.id, page: cur.page, type: "paragraph", text, md: text });
+        if (bqText) translations[cur.id] = bqText;
+      }
+    }
+
+    if (!blocks.length) return null;
+    const maxPage = blocks.reduce((acc, b) => Math.max(acc, b.page || 1), 1);
+    const pages = Math.max(totalPages, maxPage);
+    return {
+      doc: {
+        itemKey: fallbackItemKey || "",
+        engine,
+        pages,
+        totalPages: pages,
+        blocks,
+        restoredFromNote: true,
+        autoCleanedVersion: 1,
+        restoredAt: Date.now(),
+      },
+      translations,
+      glossary,
+    };
+  }
+
+  async function restoreCacheFromFulltextNote(parentItem, itemKey, cache, { trFile = "translations.json", glFile = "glossary.json" } = {}) {
+    if (!parentItem || !itemKey || !cache || typeof cache.writeJSON !== "function") return null;
+    try {
+      const note = findExistingFulltextNote(parentItem);
+      if (!note || typeof note.getNote !== "function") return null;
+      const html = String(note.getNote() || "");
+      const parsed = parseFulltextNoteHTML(html, itemKey);
+      if (!parsed || !parsed.doc || !Array.isArray(parsed.doc.blocks) || !parsed.doc.blocks.length) {
+        return null;
+      }
+      await cache.writeJSON(itemKey, "doc.json", parsed.doc);
+      if (parsed.translations && Object.keys(parsed.translations).length > 0) {
+        const existingTr = (await cache.readJSON(itemKey, trFile, null)) || {};
+        if (!Object.keys(existingTr).length) {
+          await cache.writeJSON(itemKey, trFile, parsed.translations);
+        }
+      }
+      if (parsed.glossary && parsed.glossary.length > 0) {
+        const existingGl = (await cache.readJSON(itemKey, glFile, null)) || [];
+        if (!existingGl.length) {
+          await cache.writeJSON(itemKey, glFile, parsed.glossary);
+        }
+      }
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
   const exported = {
     FULLTEXT_NOTE_TAG,
     safeFilename,
@@ -425,6 +596,9 @@
     buildBilingualHTML,
     buildBilingualNoteHTML,
     hasFulltextNote,
+    findExistingFulltextNote,
+    parseFulltextNoteHTML,
+    restoreCacheFromFulltextNote,
     exportBilingualHTML,
     exportBilingualMarkdown,
     upsertBilingualMarkdown,

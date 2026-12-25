@@ -948,7 +948,17 @@
     const hasMineruKey = Boolean(String(prefs.mineruApiToken || "").trim());
 
     if (!force) {
-      const cached = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+      let cached = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+      if (!cached && Exporter && typeof Exporter.restoreCacheFromFulltextNote === "function") {
+        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
+        const restored = await Exporter.restoreCacheFromFulltextNote(parent, itemKey, Cache, { trFile, glFile });
+        if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
+          cached = restored.doc;
+          cacheDocAndIndex(itemKey, cached);
+          emitToTab(itemKey, "status", { text: "已从同步笔记恢复全文与译文缓存" });
+          pushBgStatusToPanel(parent, "已从同步笔记恢复缓存");
+        }
+      }
       if (cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
         const repaired = await maybeRepairCachedDoc(parent, itemKey, cached);
         cacheDocAndIndex(itemKey, repaired);
@@ -6144,7 +6154,7 @@
       btn.setAttribute("tabindex", "-1");
       btn.setAttribute("image", getURI("icons", "icon-16.svg"));
       btn.style.cssText =
-        "display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:2px 8px;border-radius:5px;font-size:12px;flex-shrink:0;";
+        "display:inline-flex;align-items:center;gap:4px;height:24px;margin-left:6px;margin-right:2px;padding:0 6px;border-radius:5px;font-size:12px;flex-shrink:0;vertical-align:middle;";
       btn.addEventListener("command", () => {
         const panel = doc.getElementById("az-agent-panel");
         const isOpen =
@@ -6161,11 +6171,9 @@
           openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
         }
       });
-      if (anchor && typeof toolbar.insertBefore === "function") {
-        toolbar.insertBefore(btn, anchor);
-      } else {
-        toolbar.appendChild(btn);
-      }
+      // Append to the trailing end of the items toolbar (after the quick-search box)
+      // so the button never gets stranded in the middle gap next to collection icons.
+      toolbar.appendChild(btn);
       const removeBtn = () => {
         try {
           if (typeof btn.remove === "function") btn.remove();
