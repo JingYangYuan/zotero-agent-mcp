@@ -917,6 +917,7 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   .az-composer-bar {
     flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     gap: 5px 4px;
   }
   .az-composer-bar::after {
