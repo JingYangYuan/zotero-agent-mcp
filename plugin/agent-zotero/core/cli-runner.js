@@ -340,6 +340,18 @@
       return null;
     }
 
+    // On Windows, prefer the standalone user-installed agy binary under %LOCALAPPDATA%\agy\bin
+    // over older copies that may appear earlier on PATH (e.g. ~/.gemini/antigravity/bin).
+    if (win && /^agy(?:\.exe)?$/i.test(raw)) {
+      const localAppData = getEnvVar("LOCALAPPDATA") || (getHomeDir() ? `${getHomeDir()}\\AppData\\Local` : "");
+      if (localAppData) {
+        const preferred = joinFsPath(localAppData, "agy\\bin\\agy.exe");
+        try {
+          if (await global.IOUtils.exists(preferred)) return preferred;
+        } catch (e) {}
+      }
+    }
+
     const dirs = getSearchPaths();
     const candidates = win && !/\.(exe|cmd|bat)$/i.test(raw)
       ? [`${raw}.exe`, `${raw}.cmd`, `${raw}.bat`]
