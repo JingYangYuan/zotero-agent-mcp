@@ -2207,4 +2207,22 @@ await test("Batch parse prompt (no auto-translate), open-reader-only scope, 4-ch
   );
 });
 
+await test("Companion chat preserves per-tab scroll position across tab switches instead of jumping to bottom", () => {
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(
+    !agentJs.includes("stream.scrollTop = stream.scrollHeight;"),
+    "renderMessages must not unconditionally force scrollTop to scrollHeight",
+  );
+  assert.ok(
+    agentJs.includes("scrollPositions: Object.create(null)") &&
+      agentJs.includes("function getScrollKey(") &&
+      agentJs.includes("function saveCurrentScrollPosition(") &&
+      agentJs.includes("function applyScrollTop(") &&
+      agentJs.includes("forceScrollBottomOnce") &&
+      agentJs.includes('streamEl.addEventListener("scroll", () => saveCurrentScrollPosition(), { passive: true })') &&
+      agentJs.includes("renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom })"),
+    "agent.js must track and restore scroll position per item/session across switches and only auto-follow when appropriate",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

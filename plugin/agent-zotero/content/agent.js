@@ -33,6 +33,11 @@
     customTemplate: "",
     renameTargetId: "",
     renamingByAi: false,
+    scrollPositions: Object.create(null),
+    lastRenderedMsgCount: 0,
+    forceScrollBottomOnce: false,
+    restoringScroll: false,
+    scrollRestoreRaf: 0,
   };
 
   const THINKING_LABELS = {
@@ -185,7 +190,10 @@
       revBtn.type = "button";
       revBtn.className = "az-preset-btn";
       revBtn.textContent = state.literatureReviewLabel || "文献综述";
-      revBtn.addEventListener("click", () => state.bridge?.literatureReview?.());
+      revBtn.addEventListener("click", () => {
+        state.forceScrollBottomOnce = true;
+        state.bridge?.literatureReview?.();
+      });
       box.appendChild(revBtn);
       return;
     }
@@ -194,7 +202,10 @@
     sumBtn.type = "button";
     sumBtn.className = "az-preset-btn";
     sumBtn.textContent = "全文导读";
-    sumBtn.addEventListener("click", () => state.bridge?.summarize());
+    sumBtn.addEventListener("click", () => {
+      state.forceScrollBottomOnce = true;
+      state.bridge?.summarize();
+    });
     box.appendChild(sumBtn);
 
     for (const qp of state.quickPrompts || []) {
@@ -393,15 +404,72 @@
     return "";
   }
 
-  function renderMessages() {
+  function getScrollKey(itemKey = state.itemKey, sessionId = state.activeSessionId) {
+    return itemKey ? `${itemKey}::${sessionId || "default"}` : "";
+  }
+
+  function isNearBottom(el, threshold = 48) {
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+  }
+
+  function saveCurrentScrollPosition(keyOverride) {
+    const stream = $("az-stream");
+    const key = keyOverride !== undefined ? keyOverride : getScrollKey();
+    if (!stream || !key || stream.clientHeight <= 0 || state.restoringScroll) return;
+    state.scrollPositions[key] = {
+      top: stream.scrollTop,
+      atBottom: isNearBottom(stream),
+    };
+  }
+
+  function cancelPendingScrollRestore() {
+    if (state.scrollRestoreRaf) {
+      try {
+        cancelAnimationFrame(state.scrollRestoreRaf);
+      } catch (e) {}
+      state.scrollRestoreRaf = 0;
+    }
+    state.restoringScroll = false;
+  }
+
+  function applyScrollTop(stream, targetTop, { toBottom = false } = {}) {
+    if (!stream) return;
+    cancelPendingScrollRestore();
+    state.restoringScroll = true;
+    stream.scrollTop = toBottom ? stream.scrollHeight : Math.max(0, targetTop);
+    const apply = () => {
+      state.scrollRestoreRaf = 0;
+      stream.scrollTop = toBottom ? stream.scrollHeight : Math.max(0, targetTop);
+      state.restoringScroll = false;
+      saveCurrentScrollPosition();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      state.scrollRestoreRaf = requestAnimationFrame(apply);
+    } else {
+      apply();
+    }
+  }
+
+  function renderMessages(scrollOpts = {}) {
     const center = $("az-center-empty");
     const chips = $("az-chips");
     const box = $("az-msgs");
+    const stream = $("az-stream");
+    const prevTop =
+      scrollOpts.prevScrollTop !== undefined ? scrollOpts.prevScrollTop : stream ? stream.scrollTop : 0;
+    const wasNearBottom =
+      scrollOpts.wasNearBottom !== undefined ? Boolean(scrollOpts.wasNearBottom) : isNearBottom(stream);
+    const contextChanged = Boolean(scrollOpts.contextChanged);
+    const prevCount = contextChanged ? 0 : state.lastRenderedMsgCount;
     const hasMsgs = Array.isArray(state.messages) && state.messages.length > 0;
     if (center) center.hidden = hasMsgs;
     if (chips) chips.hidden = !hasMsgs;
     box.textContent = "";
-    if (!hasMsgs) return;
+    if (!hasMsgs) {
+      state.lastRenderedMsgCount = 0;
+      return;
+    }
 
     let lastUserMsg = null;
     for (const m of state.messages) {
@@ -547,8 +615,33 @@
     }
 
     bindCiteRefs(box);
-    const stream = $("az-stream");
-    stream.scrollTop = stream.scrollHeight;
+    state.lastRenderedMsgCount = state.messages.length;
+    const lastMsg = state.messages[state.messages.length - 1];
+    const isStreaming = Boolean(state.streaming || (lastMsg && lastMsg.streaming));
+    const forceBottom = Boolean(state.forceScrollBottomOnce);
+    state.forceScrollBottomOnce = false;
+    const newMsgAdded = !contextChanged && state.messages.length > prevCount;
+
+    if (forceBottom) {
+      applyScrollTop(stream, 0, { toBottom: true });
+    } else if (contextChanged) {
+      const saved = state.scrollPositions[getScrollKey()];
+      if (saved) {
+        applyScrollTop(stream, saved.top, { toBottom: Boolean(saved.atBottom) });
+      } else if (isStreaming) {
+        applyScrollTop(stream, 0, { toBottom: true });
+      } else if (state.messages.length <= 2) {
+        applyScrollTop(stream, 0, { toBottom: false });
+      } else {
+        applyScrollTop(stream, 0, { toBottom: true });
+      }
+    } else if (newMsgAdded && (isStreaming || (lastMsg && lastMsg.role === "user"))) {
+      applyScrollTop(stream, 0, { toBottom: true });
+    } else if (isStreaming && wasNearBottom) {
+      applyScrollTop(stream, 0, { toBottom: true });
+    } else {
+      applyScrollTop(stream, prevTop, { toBottom: false });
+    }
   }
 
   function updateStreamingUI(flag, status) {
@@ -794,6 +887,7 @@
       state.pendingQuote = null;
       renderPendingQuote();
     }
+    state.forceScrollBottomOnce = true;
     state.bridge.ask(q, mergedOpts);
   }
 
@@ -883,7 +977,10 @@
       b.type = "button";
       b.className = "az-chip";
       b.textContent = state.literatureReviewLabel || "文献综述";
-      b.addEventListener("click", () => state.bridge?.literatureReview?.());
+      b.addEventListener("click", () => {
+        state.forceScrollBottomOnce = true;
+        state.bridge?.literatureReview?.();
+      });
       box.appendChild(b);
       return;
     }
@@ -917,6 +1014,11 @@
 
   window.onAgentZoteroPanelUpdate = function (payload) {
     if (!payload) return;
+    const prevScrollKey = getScrollKey();
+    const streamEl = $("az-stream");
+    const prevScrollTop = streamEl ? streamEl.scrollTop : 0;
+    const prevWasNearBottom = isNearBottom(streamEl);
+    saveCurrentScrollPosition(prevScrollKey);
     if (payload.theme) applyTheme(payload.theme);
     if (payload.font) applyFont(payload.font);
     if (payload.fontSize !== undefined || payload.lineHeight !== undefined) {
@@ -1021,11 +1123,15 @@
     if (Array.isArray(payload.sessions) || payload.activeSessionId !== undefined) {
       renderTabs();
     }
+    const contextChanged = prevScrollKey !== getScrollKey();
+    if (payload.streaming !== undefined) {
+      state.streaming = Boolean(payload.streaming);
+    }
     if (payload.citeIndex !== undefined) {
       state.citeIndex = payload.citeIndex || null;
       seedItemTitleCache(state.citeIndex);
       if (!Array.isArray(payload.messages) && state.messages.length > 0) {
-        renderMessages();
+        renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
       }
     }
     if (Array.isArray(payload.quickPrompts)) {
@@ -1035,7 +1141,7 @@
     }
     if (Array.isArray(payload.messages)) {
       state.messages = payload.messages;
-      renderMessages();
+      renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
     }
     if (payload.streaming !== undefined || payload.statusText !== undefined) {
       updateStreamingUI(
@@ -1265,6 +1371,14 @@
         submit();
       }
     });
+
+    const streamEl = $("az-stream");
+    if (streamEl) {
+      streamEl.addEventListener("scroll", () => saveCurrentScrollPosition(), { passive: true });
+      for (const evt of ["wheel", "pointerdown", "touchstart"]) {
+        streamEl.addEventListener(evt, () => cancelPendingScrollRestore(), { passive: true });
+      }
+    }
 
     if (init.snapshot) window.onAgentZoteroPanelUpdate(init.snapshot);
   };
