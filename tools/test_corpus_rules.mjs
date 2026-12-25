@@ -591,6 +591,33 @@ test("R014-R016 escape/percent cleanup, Springer/running-header ref filters, com
   assert.equal(refCtx.api.lookupReference(synthMap, "Sørensen", "2007")?.id, "r2");
   assert.equal(refCtx.api.lookupReference(synthMap, "Sorensen", "2007")?.id, "r2");
   assert.equal(refCtx.api.lookupReference(synthMap, "Parker and Van Alstyne", "2005")?.id, "r3");
+
+  // Chinese-translated connectors between English authors + leading Chinese clause + adverb-comma narrative cites
+  const s2 = readerJs.indexOf("    const extractNarrativeAuthor = ");
+  const e2 = readerJs.indexOf("\n    for (const tn of textNodes) {", s2);
+  const trCtx = { Map, Set, RegExp, Array, Object, String, Number, Math, parseInt, Boolean, console };
+  vm.createContext(trCtx);
+  vm.runInContext(
+    `${readerJs.slice(s1, e1)}\n${readerJs.slice(s2, e2)}\nglobalThis.api = { buildReferenceMap, lookupReference, extractNarrativeAuthor };`,
+    trCtx,
+  );
+  const trMap = trCtx.api.buildReferenceMap([
+    { id: "e1", type: "reference", text: "Edelman, B., Luca, M. 2014. Digital Discrimination: The Case of Airbnb.Com. Harvard Business School." },
+    { id: "e2", type: "reference", text: "Bertrand, M., Duflo, E., Mullainathan, S. 2002. How Much Should We Trust Differences-in-Differences Estimates? NBER." },
+    { id: "e3", type: "reference", text: "Voss, G.B., Sirdeshmukh, D., Voss, Z.G. 2008. The Effects of Slack Resources. Academy of Management Journal. 51(1) 147-164." },
+    { id: "e4", type: "reference", text: "Dawes, R.M., McTavish, J., Shaklee, H. 1977. Behavior, communication, and assumptions. JPSP." },
+  ]);
+  const edNa = trCtx.api.extractNarrativeAuthor("只有三个显著的例外。Edelman 和 Luca");
+  assert.equal(edNa, "Edelman 和 Luca");
+  assert.equal(trCtx.api.lookupReference(trMap, edNa, "2014")?.id, "e1");
+  const dwNa = trCtx.api.extractNarrativeAuthor("自从 Dawes、McTavish 和 Shaklee");
+  assert.equal(trCtx.api.lookupReference(trMap, dwNa, "1977")?.id, "e4");
+  const vossNa = trCtx.api.extractNarrativeAuthor("Graham 2012). Similarly, Voss et al.");
+  assert.equal(trCtx.api.lookupReference(trMap, vossNa, "2008")?.id, "e3");
+  // Surnames containing "and" (like Bertrand) must NEVER be split
+  assert.equal(trCtx.api.lookupReference(trMap, "Bertrand et al.", "2002")?.id, "e2");
+  // Chinese clause before English author in parentheses
+  assert.equal(trCtx.api.lookupReference(trMap, "跨国模式见 Bertrand et al.", "2002")?.id, "e2");
 });
 
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

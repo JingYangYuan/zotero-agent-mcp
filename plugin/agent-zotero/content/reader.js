@@ -1256,22 +1256,28 @@
     // Strip trailing original-edition year like "Max Weber [1921]" or "Weber (1921)"
     cleanAuthor = cleanAuthor.replace(/\s*[\[(](?:18|19|20)\d{2}[\])]\s*$/, "").trim();
     const leadSignalRe =
-      /^(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|as\s+in|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from|参见|见|如|另见|引自|详见|例如)(?:[,，:\s]+|$)/i;
+      /^(?:see(?:\s+also)?|cf\.?|e\.g\.?|i\.e\.?|also|for\s+example|for\s+a\s+review(?:\s*,?\s*see)?|for\s+details(?:\s*,?\s*see)?|as\s+in|cited\s+in|reviewed\s+in|discussed\s+in|described(?:\s+more\s+fully)?\s+in|an\s+exception\s+is|compare|contra|following|adapted\s+from|similarly|however|thus|hence|therefore|moreover|furthermore|instead|indeed|actually|finally|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|参见|参照|参考|根据|依据|按照|正如|如同|见|如|另见|引自|详见|例如|比如|类似|而|但|且|以及)(?:[,，:\s]+|$)/i;
     let prevA = "";
     while (cleanAuthor !== prevA) {
       prevA = cleanAuthor;
       cleanAuthor = cleanAuthor.replace(leadSignalRe, "").trim();
     }
+    // If a Chinese clause precedes a Latin author name (e.g. "跨国模式见 Acemoglu and Restrepo",
+    // "遵循 Belloni et al.", "转引自 Curtis", "一个例外是 Aveni"), strip the leading Chinese prefix
+    if (/^[\u3400-\u9fff，,、：:\s]+(?=[A-Z\u00C0-\u024F])/.test(cleanAuthor)) {
+      cleanAuthor = cleanAuthor.replace(/^[\u3400-\u9fff，,、：:\s]+/, "").trim();
+    }
     cleanAuthor = cleanAuthor.replace(/(?:'s|’s|s['’])$/i, (m) => (m.toLowerCase().startsWith("s") ? "s" : "")).trim();
     if (!cleanAuthor || cleanAuthor.length > 100) return null;
 
     const parseAuthorCandidates = (authorStr) => {
-      const isCjk = /[\u3400-\u9fff]/.test(authorStr);
+      const strippedEtAl = authorStr.replace(/\bet\s+al\.?(?:['’]s?)?/gi, "").replace(/\s*(?:等人|等)\s*$/g, "");
+      const hasLatin = /[A-Za-z\u00C0-\u024F]{2,}/.test(strippedEtAl);
+      const isCjk = /[\u3400-\u9fff]/.test(authorStr) && !hasLatin;
       const pts = isCjk
         ? []
-        : authorStr
-            .replace(/\bet\s+al\.?(?:['’]s?)?/gi, "")
-            .split(/\s+(?:and|&|＆)\s+|,\s*/i)
+        : strippedEtAl
+            .split(/\s+and\s+|\s*(?:&|＆|和|与|及|[,，、])\s*/i)
             .map((s) => s.replace(/(?:'s|’s)$/i, "").trim())
             .filter(Boolean);
       const particleRe = /\b((?:van|von|vom|de|del|della|la|le|di|du|da)\s+[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]+)$/i;
@@ -1618,16 +1624,16 @@
         .replace(/s['’]\s*$/i, "s")
         .replace(/\s+$/, "");
 
-      // English: full names ("MIT scholars Erik Brynjolfsson and Andrew McAfee"), "Autor, Levy, and Murnane",
-      // "Bloom, Draca and Van Reenen", "Borusyak et al.", "World Development Report"
-      const capToken = "(?:[A-Z]\\.\\s*|[A-Z][A-Za-z'\\u2019-]+|(?:van|von|vom|de|del|della|la|le|di|du|da)\\s+[A-Z][A-Za-z'\\u2019-]+)";
+      // English (including Chinese-translated connectors like "Edelman 和 Luca", "Dawes、McTavish 和 Shaklee",
+      // "Berger 与 Luckman", "Margaret Stark 等人", and full/particle names)
+      const capToken = "(?:[A-Z\\u00C0-\\u024F]\\.\\s*|[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+|(?:van|von|vom|de|del|della|la|le|di|du|da)\\s+[A-Z\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F'\\u2019-]+)";
       const nameSeq = `${capToken}(?:\\s+${capToken}){0,2}`;
       const orgRe = tail.match(
         /((?:[A-Z][A-Za-z'&-]+\s+){1,6}(?:of|for|in|the|on)?\s*(?:[A-Z][A-Za-z'&-]+\s*){1,3})$/,
       );
       const en = tail.match(
         new RegExp(
-          `(?:^|[^\\w'\\u2019-])(${nameSeq}(?:\\s*(?:and|&|,)\\s*${nameSeq}){0,3}(?:\\s+et\\s+al\\.?)?)\\s*$`,
+          `(?:^|[^\\w\\u00C0-\\u024F'\\u2019-])(${nameSeq}(?:\\s*(?:and|&|＆|和|与|及|,|、)\\s*${nameSeq}){0,4}(?:\\s*(?:et\\s+al\\.?|等人|等))?)\\s*$`,
           "i",
         ),
       );
@@ -1637,24 +1643,37 @@
         let start = 0;
         for (let i = 0; i < tokens.length; i++) {
           const w = tokens[i];
-          const isCap = /^[A-Z]/.test(w);
-          const isPart = /^(?:van|von|vom|de|del|della|la|le|di|du|da|and|&|et|al\.?)$/i.test(w);
-          if (!isCap && !isPart) start = i + 1;
+          const isCap = /^[A-Z\u00C0-\u024F]/.test(w);
+          const isConnOrPart = /^(?:van|von|vom|de|del|della|la|le|di|du|da|and|&|＆|和|与|及|et|al\.?|等人|等)$/i.test(w);
+          if (!isCap && !isConnOrPart && !/^[A-Z\u00C0-\u024F].*[、,]$/.test(w)) start = i + 1;
         }
         cand = tokens.slice(start).join(" ").trim();
+        // Strip leading transition adverbs / prepositional phrases with commas (e.g. "Similarly, Voss et al.")
         cand = cand
+          .replace(
+            /^(?:(?:Similarly|However|Thus|Hence|Therefore|Moreover|Furthermore|Instead|Indeed|Actually|Finally|First|Second|Third|Specifically|Notably|Interestingly|Importantly|Surprisingly|Conversely|Meanwhile|Nevertheless|Nonetheless|Consequently|Accordingly|Otherwise|Fortunately|Unfortunately|Likewise|Overall|Again|Alternatively|Crucially|Particularly|Especially|Typically|Generally|Usually|Often|Sometimes|Occasionally|Recently|Previously|Earlier|Later|Next|Then|Now|Here|There|Still|Yet|Also|Even|Only|Just|For\s+[A-Z][a-z]+),\s*)+/i,
+            "",
+          )
           .replace(/^(?:See|As|In|By|For|From|Like|With|And|But|While|Since|Also|After|Cf\.?|MIT|Harvard|Stanford|Yale|Oxford|Cambridge|Nobel|Professor|Prof\.?|Dr\.?)\s+/i, "")
+          .replace(/^[A-Za-z]+,\s+(?=[A-Z\u00C0-\u024F][a-z\u00C0-\u024F]+\s+(?:et\s+al\.?|and|&|和|与|及))/i, (m, offset, str) => {
+            const w = m.replace(/,\s*$/, "").toLowerCase();
+            return /^(?:similarly|however|thus|hence|therefore|moreover|furthermore|instead|indeed|actually|finally|first|second|third|specifically|notably|interestingly|importantly|surprisingly|conversely|meanwhile|nevertheless|nonetheless|consequently|accordingly|otherwise|likewise|overall|again|alternatively|earlier|later|next|then|now|here|there|still|yet|also|even|only|just|example|instance|addition|contrast|fact|summary|short|conclusion|germany|china|america|france|japan|europe)$/.test(w)
+              ? ""
+              : m;
+          })
           .trim();
-        if (cand && /[A-Z]/.test(cand)) return cand;
+        // Strip leading bare CJK connectors attached to English names (e.g. "以及 Younkin 和 Kuppuswamy")
+        cand = cand.replace(/^(?:以及|参照|参考|根据|依据|按照|正如|如同|例如|比如|参见|类似|而|但|且|如|见|据|按|像|和|与|及)+\s*/, "").trim();
+        if (cand && /[A-Z\u00C0-\u024F]/.test(cand)) return cand;
       }
       if (orgRe && /(?:Federation|Association|Institute|Ministry|Bank|Union|Commission|Report|Organization|Organisation|Bureau|Department|Committee|Council)\b/.test(orgRe[1])) {
         return orgRe[1].trim();
       }
-      // Chinese: "边燕杰", "边燕杰、张文宏", "陈云松等" (strip leading Chinese prepositions like 正如/根据/如)
-      const zh = tail.match(/([\u4e00-\u9fff]{2,4}(?:[、和与及][\u4e00-\u9fff]{2,4}){0,3}等?)\s*$/);
+      // Chinese: "边燕杰", "边燕杰、张文宏", "陈云松等" (capture up to 7 chars before stripping leading verbs/conjunctions)
+      const zh = tail.match(/([\u4e00-\u9fff]{2,7}(?:[、和与及][\u4e00-\u9fff]{2,4}){0,3}(?:等人|等)?)\s*$/);
       if (zh) {
         return zh[1]
-          .replace(/^(?:正如|如同|参考|依据|按照|例如|比如|参见|类似|据|按|根据|如|见|像|在|由|从|对)+/, "")
+          .replace(/^(?:本研究|本文|我们|学者|教授|博士|研究|正如|如同|参考|参照|依据|按照|例如|比如|参见|类似|同时|此外|而且|并且|因此|所以|然而|但是|以及|还有|据|按|根据|如|见|像|在|由|从|对|而|但|且)+/, "")
           .trim();
       }
       return "";
@@ -1851,6 +1870,12 @@
             if (sigMatch && sigMatch[2]) {
               leadPlain = sigMatch[1];
               btnLabel = sigMatch[2];
+            } else if (cm && /^[\u3400-\u9fff，,、：:\s]+(?=[A-Z\u00C0-\u024F])/.test(btnLabel)) {
+              const zhLead = btnLabel.match(/^([\u3400-\u9fff，,、：:\s]+)(?=[A-Z\u00C0-\u024F])/);
+              if (zhLead) {
+                leadPlain = zhLead[1];
+                btnLabel = btnLabel.slice(leadPlain.length);
+              }
             } else if (cm && !/[\u3400-\u9fff]/.test(btnLabel)) {
               const clauseRe = /\b(?:see|in|by|is|are|from|following|cf\.?|e\.g\.?,?)\s+(?=[A-Z])/gi;
               let lastEnd = -1;
