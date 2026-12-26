@@ -29,10 +29,15 @@
     backend: "claude",
     model: "",
     thinking: "",
+    boundModel: "",
+    boundThinking: "",
+    bindingSource: "",
+    modelEfforts: {},
     modelChoices: [],
     modelsLoading: false,
     modelFetchSeq: 0,
     thinkingOptions: [""],
+    baseThinkingOptions: [""],
     customTemplate: "",
     renameTargetId: "",
     renamingByAi: false,
@@ -74,11 +79,6 @@
     codex: {
       vb: "0 0 24 24",
       body: '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/>',
-    },
-    // Google Gemini 4-point spark
-    gemini: {
-      vb: "0 0 24 24",
-      body: '<defs><linearGradient id="az-gem-__ID__" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#4285f4"/><stop offset="55%" stop-color="#9b72cb"/><stop offset="100%" stop-color="#d96570"/></linearGradient></defs><path fill="url(#az-gem-__ID__)" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/>',
     },
     // DeepSeek / DSH whale outline
     dsh: {
@@ -152,6 +152,7 @@
 
   const BRAND_COLORS = {
     workbuddy: "#0d9488",
+    "doubao-work": "#2563eb",
     minimax: "#e73562",
     droid: "#059669",
     amp: "#ea580c",
@@ -942,8 +943,30 @@
   function shortModelLabel(id) {
     const raw = String(id || "").trim();
     if (!raw) return "模型";
-    const parts = raw.split("/");
+    const parts = raw.replace(/^[^:]+::/, "").split("/");
     return parts[parts.length - 1] || raw;
+  }
+
+  function resolveEffectiveThinkingOptions(modelId) {
+    const m = String(modelId || state.model || state.boundModel || "").trim();
+    const map = state.modelEfforts && typeof state.modelEfforts === "object" ? state.modelEfforts : {};
+    if (m) {
+      const base = m.replace(/\[[^\]]+\]$/, "");
+      const bare = base.includes("/") ? base.split("/").slice(1).join("/") : base;
+      const hit = map[m] || map[base] || map[bare] || null;
+      if (Array.isArray(hit) && hit.length) {
+        const out = [""];
+        for (const lv of hit) {
+          if (lv && !out.includes(lv)) out.push(lv);
+        }
+        if (out.length > 1) return out;
+      }
+    }
+    return Array.isArray(state.baseThinkingOptions) && state.baseThinkingOptions.length
+      ? state.baseThinkingOptions
+      : Array.isArray(state.thinkingOptions) && state.thinkingOptions.length
+      ? state.thinkingOptions
+      : [""];
   }
 
   function normalizeModelEntry(entry) {
@@ -962,7 +985,14 @@
     sel.textContent = "";
     const defOpt = document.createElement("option");
     defOpt.value = "";
-    defOpt.textContent = state.modelsLoading ? "加载模型…" : "默认模型";
+    if (state.modelsLoading) {
+      defOpt.textContent = "加载模型…";
+    } else if (state.boundModel) {
+      defOpt.textContent = shortModelLabel(state.boundModel);
+      defOpt.title = `当前绑定（默认）：${state.boundModel}${state.bindingSource ? " · 来源：" + state.bindingSource : ""}`;
+    } else {
+      defOpt.textContent = "默认模型";
+    }
     sel.appendChild(defOpt);
 
     const seen = new Set([""]);
@@ -988,13 +1018,19 @@
     sel.appendChild(customOpt);
 
     sel.value = state.model || "";
-    sel.title = state.model ? `当前模型：${state.model}` : "切换模型（默认）";
+    if (state.model) {
+      sel.title = `当前模型（手动覆盖）：${state.model}`;
+    } else if (state.boundModel) {
+      sel.title = `当前绑定模型：${state.boundModel}${state.bindingSource ? "（来源：" + state.bindingSource + "）" : ""}`;
+    } else {
+      sel.title = "切换模型（默认）";
+    }
   }
 
   function modelHasEmbeddedThinking(backend, modelId) {
     const m = String(modelId || "").trim();
     if (!m) return false;
-    if (backend === "agy") return /(?:^|[-_])(none|low|medium|high|xhigh|max)$/i.test(m);
+    if (backend === "agy") return /(?:^|[-_\s(])(none|low|medium|high|xhigh|max)\)?$/i.test(m);
     if (backend === "pi" || backend === "omp") return /:(off|minimal|low|medium|high|xhigh|max)$/i.test(m);
     return false;
   }
@@ -1003,8 +1039,10 @@
     const sel = $("az-thinking");
     if (!sel) return;
     sel.textContent = "";
-    const opts = Array.isArray(state.thinkingOptions) && state.thinkingOptions.length ? state.thinkingOptions : [""];
-    if (opts.length <= 1 || modelHasEmbeddedThinking(state.backend, state.model)) {
+    const activeModel = state.model || state.boundModel || "";
+    const opts = resolveEffectiveThinkingOptions(activeModel);
+    state.thinkingOptions = opts;
+    if (opts.length <= 1 || modelHasEmbeddedThinking(state.backend, activeModel)) {
       sel.hidden = true;
       return;
     }
@@ -1012,43 +1050,70 @@
     for (const lv of opts) {
       const opt = document.createElement("option");
       opt.value = lv;
-      opt.textContent = THINKING_LABELS[lv] || lv;
+      if (lv === "") {
+        opt.textContent = state.boundThinking
+          ? (THINKING_LABELS[state.boundThinking] || state.boundThinking)
+          : THINKING_LABELS[lv];
+      } else {
+        opt.textContent = THINKING_LABELS[lv] || lv;
+      }
       sel.appendChild(opt);
     }
     sel.value = opts.includes(state.thinking) ? state.thinking : "";
-    sel.title = `思考深度：${THINKING_LABELS[sel.value] || sel.value || "默认"}`;
+    if (sel.value) {
+      sel.title = `思考深度（手动覆盖）：${THINKING_LABELS[sel.value] || sel.value}`;
+    } else if (state.boundThinking) {
+      sel.title = `当前绑定思考深度：${THINKING_LABELS[state.boundThinking] || state.boundThinking}${state.bindingSource ? "（来源：" + state.bindingSource + "）" : ""}`;
+    } else {
+      sel.title = "思考深度：默认";
+    }
   }
 
   function resetModelsForBackendSwitch() {
     state.modelChoices = [];
     state.model = "";
     state.thinking = "";
+    state.boundModel = "";
+    state.boundThinking = "";
+    state.bindingSource = "";
+    state.modelEfforts = {};
     state.thinkingOptions = [""];
+    state.baseThinkingOptions = [""];
     state.modelsLoading = true;
     renderModelSelect();
     renderThinkingSelect();
   }
 
-  async function refreshModelsForBackend(backend) {
+  async function refreshModelsForBackend(backend, opts = {}) {
     if (!state.bridge || typeof state.bridge.listModels !== "function") {
       state.modelsLoading = false;
       renderModelSelect();
       return;
     }
     const seq = ++state.modelFetchSeq;
-    state.modelsLoading = true;
-    renderModelSelect();
+    const silent = Boolean(opts && opts.silent);
+    if (!silent) {
+      state.modelsLoading = true;
+      renderModelSelect();
+    }
     try {
-      const res = await state.bridge.listModels(backend);
+      const res = await state.bridge.listModels(backend, opts && opts.forceRefresh ? { forceRefresh: true } : {});
       if (seq !== state.modelFetchSeq || state.backend !== backend) return;
       state.modelsLoading = false;
       if (res) {
         state.modelChoices = Array.isArray(res.models) ? res.models : [];
-        state.thinkingOptions = Array.isArray(res.thinkingOptions) && res.thinkingOptions.length
+        state.baseThinkingOptions = Array.isArray(res.thinkingOptions) && res.thinkingOptions.length
           ? res.thinkingOptions
           : [""];
-        state.model = res.selectedModel || "";
-        state.thinking = res.selectedThinking || "";
+        state.thinkingOptions = state.baseThinkingOptions;
+        state.modelEfforts = res.modelEfforts && typeof res.modelEfforts === "object" ? res.modelEfforts : {};
+        state.boundModel = res.boundModel || "";
+        state.boundThinking = res.boundThinking || "";
+        state.bindingSource = res.source || "";
+        if (!silent) {
+          state.model = res.selectedModel || "";
+          state.thinking = res.selectedThinking || "";
+        }
       }
       renderModelSelect();
       renderThinkingSelect();
@@ -1466,6 +1531,7 @@
     state.thinking = init.thinking || init.snapshot?.thinking || "";
     state.modelChoices = init.modelChoices || init.snapshot?.modelChoices || [];
     state.thinkingOptions = init.thinkingOptions || init.snapshot?.thinkingOptions || [""];
+    state.baseThinkingOptions = state.thinkingOptions;
     state.isVirtualScope = Boolean(init.isVirtualScope ?? init.snapshot?.isVirtualScope);
     state.scopeKind = init.scopeKind || init.snapshot?.scopeKind || "item";
     state.literatureReviewLabel = init.literatureReviewLabel || init.snapshot?.literatureReviewLabel || "综述";
@@ -1617,8 +1683,24 @@
     $("az-thinking")?.addEventListener("change", (ev) => {
       const val = ev.target.value;
       state.thinking = val;
-      ev.target.title = `思考深度：${THINKING_LABELS[val] || val || "默认"}`;
+      if (val) {
+        ev.target.title = `思考深度（手动覆盖）：${THINKING_LABELS[val] || val}`;
+      } else if (state.boundThinking) {
+        ev.target.title = `当前绑定思考深度：${THINKING_LABELS[state.boundThinking] || state.boundThinking}${state.bindingSource ? "（来源：" + state.bindingSource + "）" : ""}`;
+      } else {
+        ev.target.title = "思考深度：默认";
+      }
       state.bridge?.setThinkingForBackend?.(state.backend, val);
+    });
+    window.addEventListener("focus", () => {
+      if (!state.streaming && state.backend) {
+        refreshModelsForBackend(state.backend, { silent: true });
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !state.streaming && state.backend) {
+        refreshModelsForBackend(state.backend, { silent: true });
+      }
     });
     $("btn-new-tab")?.addEventListener("click", () => state.bridge?.createSession?.());
     $("az-pq-clear")?.addEventListener("click", () => {

@@ -579,22 +579,166 @@
     hermes: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
   };
 
-  function getThinkingOptions(backend) {
+  function getThinkingOptions(backend, modelId = "", modelEfforts = null) {
+    if (modelEfforts && typeof modelEfforts === "object" && modelId) {
+      const clean = String(modelId).trim();
+      const base = clean.replace(/\[[^\]]+\]$/, "");
+      const bare = base.includes("/") ? base.split("/").slice(1).join("/") : base;
+      const found =
+        modelEfforts[clean] ||
+        modelEfforts[base] ||
+        modelEfforts[bare] ||
+        null;
+      if (Array.isArray(found) && found.length) {
+        const out = [""];
+        for (const lv of found) {
+          const norm = normalizeEffortLevel(lv);
+          if (norm && !out.includes(norm)) out.push(norm);
+        }
+        if (out.length > 1) return out;
+      }
+    }
     return THINKING_LEVELS_BY_BACKEND[backend] || [""];
+  }
+
+  function normalizeEffortLevel(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return "";
+    if (s === "none" || s === "off" || s === "disabled") return "off";
+    if (["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(s)) return s;
+    return "";
+  }
+
+  function stripJsoncComments(text) {
+    const s = String(text || "");
+    let out = "";
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      const next = s[i + 1];
+      if (inStr) {
+        out += ch;
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        out += ch;
+        continue;
+      }
+      if (ch === "/" && next === "/") {
+        while (i < s.length && s[i] !== "\n") i++;
+        if (i < s.length) out += "\n";
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        i += 2;
+        while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++;
+        i++;
+        continue;
+      }
+      out += ch;
+    }
+    // Remove trailing commas before } or ] outside strings
+    let cleaned = "";
+    inStr = false;
+    esc = false;
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i];
+      if (inStr) {
+        cleaned += ch;
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        cleaned += ch;
+        continue;
+      }
+      if (ch === ",") {
+        let j = i + 1;
+        while (j < out.length && /\s/.test(out[j])) j++;
+        if (out[j] === "}" || out[j] === "]") continue;
+      }
+      cleaned += ch;
+    }
+    return cleaned;
+  }
+
+  async function readJsonFile(fp, allowJsonc = false) {
+    if (!fp || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return null;
+    try {
+      if (!(await global.IOUtils.exists(fp))) return null;
+      const raw = await global.IOUtils.readUTF8(fp);
+      return JSON.parse(allowJsonc ? stripJsoncComments(raw) : raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function recordModelEfforts(map, key, rawEfforts) {
+    if (!map || !key) return;
+    const list = [];
+    const pushLv = (v) => {
+      const norm = normalizeEffortLevel(v);
+      if (norm && !list.includes(norm)) list.push(norm);
+    };
+    if (Array.isArray(rawEfforts)) {
+      for (const e of rawEfforts) {
+        if (typeof e === "string") pushLv(e);
+        else if (e && typeof e === "object" && (e.effort || e.level || e.id || e.name)) {
+          pushLv(e.effort || e.level || e.id || e.name);
+        }
+      }
+    } else if (rawEfforts && typeof rawEfforts === "object") {
+      for (const k of Object.keys(rawEfforts)) pushLv(k);
+    }
+    if (list.length) {
+      map[key] = list;
+      const base = String(key).replace(/\[[^\]]+\]$/, "");
+      if (base !== key && !map[base]) map[base] = list;
+    }
+  }
+
+  async function readMagpieAppliedBinding(backend) {
+    try {
+      const home = getHomeDir();
+      if (!home) return { model: "", thinking: "", source: "" };
+      const fp = joinFsPath(home, isWindows() ? ".config\\magpie\\applied.json" : ".config/magpie/applied.json");
+      const data = await readJsonFile(fp, false);
+      const entry = data && data[backend];
+      if (!entry || !entry.fields || typeof entry.fields !== "object") {
+        return { model: "", thinking: "", source: "" };
+      }
+      const model = String(entry.fields.model || "").trim();
+      const thinking = normalizeEffortLevel(entry.fields.effort || entry.fields.reasoning_effort || entry.fields.thinking || "");
+      return model || thinking ? { model, thinking, source: "magpie/applied.json" } : { model: "", thinking: "", source: "" };
+    } catch (e) {
+      return { model: "", thinking: "", source: "" };
+    }
   }
 
   const BUILTIN_MODELS_BY_BACKEND = {
     claude: ["sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-6"],
     codex: ["gpt-5", "gpt-5-codex", "o3", "o4-mini"],
-    gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
   };
 
-  const _modelListCache = new Map(); // backend -> { ts, models }
+  const _cliModelCache = new Map(); // backend -> { ts, models }
+  const CLI_MODEL_CACHE_TTL_MS = 30 * 1000;
 
-  async function readClaudeSettingsModels() {
+  async function readClaudeSettingsInfo() {
     const items = [];
     const seen = new Set();
     const seenBase = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const baseOf = (id) => String(id || "").replace(/\[[^\]]+\]$/, "").toLowerCase();
     const push = (id, label = "", skipIfBaseExists = false) => {
       const clean = String(id || "").trim();
@@ -610,18 +754,30 @@
       const envSvc = getEnvService();
       const home = getHomeDir();
       const cfgDir = (envSvc && envSvc.get("CLAUDE_CONFIG_DIR")) || (home ? joinFsPath(home, ".claude") : "");
-      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
+      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
 
+      // Read settings.json first, then settings.local.json so local overrides win for boundModel/boundThinking
       for (const fname of ["settings.json", "settings.local.json"]) {
         const fp = joinFsPath(cfgDir, fname);
-        if (!(await global.IOUtils.exists(fp))) continue;
-        let data = null;
-        try {
-          data = JSON.parse(await global.IOUtils.readUTF8(fp));
-        } catch (e) {
-          continue;
-        }
+        const data = await readJsonFile(fp, false);
         if (!data || typeof data !== "object") continue;
+        if (!source) source = `~/.claude/${fname}`;
+
+        if (data.model && String(data.model).trim()) {
+          boundModel = String(data.model).trim();
+          source = `~/.claude/${fname}`;
+        } else if (data.env && data.env.ANTHROPIC_MODEL && String(data.env.ANTHROPIC_MODEL).trim()) {
+          boundModel = String(data.env.ANTHROPIC_MODEL).trim();
+          source = `~/.claude/${fname}`;
+        } else if (!boundModel && data.env && data.env.ANTHROPIC_DEFAULT_SONNET_MODEL) {
+          boundModel = String(data.env.ANTHROPIC_DEFAULT_SONNET_MODEL).trim();
+        }
+
+        const effRaw = (data.env && data.env.CLAUDE_CODE_EFFORT_LEVEL) || data.effortLevel || data.thinkingLevel || "";
+        const effNorm = normalizeEffortLevel(effRaw);
+        if (effNorm) boundThinking = effNorm;
 
         // 1. Gateway pickers (e.g. Magpie writes modelPicker.options)
         if (data.modelPicker && Array.isArray(data.modelPicker.options)) {
@@ -630,6 +786,9 @@
             const id = opt.model || opt.id || opt.value || "";
             const label = opt.label || opt.name || "";
             push(id, label, false);
+            if (id && (opt.reasoningEfforts || opt.efforts || opt.supportedEfforts)) {
+              recordModelEfforts(modelEfforts, id, opt.reasoningEfforts || opt.efforts || opt.supportedEfforts);
+            }
           }
         }
         // 2. Active default model configured in Claude settings
@@ -650,23 +809,36 @@
           }
         }
         // 5. Env override model vars (including Magpie/gateway routing vars)
-        if (data.env && data.env.ANTHROPIC_MODEL) {
-          push(data.env.ANTHROPIC_MODEL, "", true);
-        }
-        if (data.env && data.env.CLAUDE_CODE_AUTO_MODE_MODEL) {
-          push(data.env.CLAUDE_CODE_AUTO_MODE_MODEL, "", true);
-        }
-        if (data.env && data.env.CLAUDE_CODE_SUBAGENT_MODEL) {
-          push(data.env.CLAUDE_CODE_SUBAGENT_MODEL, "", true);
+        if (data.env && typeof data.env === "object") {
+          for (const ek of [
+            "ANTHROPIC_MODEL",
+            "CLAUDE_CODE_AUTO_MODE_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+            "ANTHROPIC_REASONING_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_SMALL_FAST_MODEL",
+          ]) {
+            if (data.env[ek]) push(data.env[ek], "", true);
+          }
         }
       }
     } catch (e) {}
-    return items;
+    return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
-  async function readCodexSettingsModels() {
+  async function readClaudeSettingsModels() {
+    return (await readClaudeSettingsInfo()).items;
+  }
+
+  async function readCodexSettingsInfo() {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
       if (!clean || seen.has(clean)) return;
@@ -678,19 +850,26 @@
       const envSvc = getEnvService();
       const home = getHomeDir();
       const cfgDir = (envSvc && envSvc.get("CODEX_HOME")) || (home ? joinFsPath(home, ".codex") : "");
-      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
+      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
 
       let configuredModel = "";
       let catalogPath = "";
       const tomlPath = joinFsPath(cfgDir, "config.toml");
       if (await global.IOUtils.exists(tomlPath)) {
+        source = "~/.codex/config.toml";
         const toml = await global.IOUtils.readUTF8(tomlPath);
         for (const rawLine of String(toml || "").split(/\r?\n/)) {
           const line = rawLine.trim();
           if (line.startsWith("[")) break; // top-level keys only
           if (!line || line.startsWith("#")) continue;
-          const mm = line.match(/^model\s*=\s*"([^"]+)"/);
+          const mm = line.match(/^model\s*=\s*"([^"]+)"/) || line.match(/^model\s*=\s*'([^']+)'/);
           if (mm && !configuredModel) configuredModel = mm[1].trim();
+          const em =
+            line.match(/^(?:model_reasoning_effort|reasoning_effort)\s*=\s*"([^"]+)"/) ||
+            line.match(/^(?:model_reasoning_effort|reasoning_effort)\s*=\s*'([^']+)'/);
+          if (em && !boundThinking) boundThinking = normalizeEffortLevel(em[1]);
           const cm = line.match(/^model_catalog_json\s*=\s*"([^"]+)"/);
           if (cm && !catalogPath) catalogPath = cm[1].replace(/\\\\/g, "\\").trim();
           const cms = line.match(/^model_catalog_json\s*=\s*'([^']+)'/);
@@ -698,38 +877,60 @@
         }
       }
 
+      boundModel = configuredModel;
       if (configuredModel) push(configuredModel, configuredModel);
 
       const candidateFiles = [];
       if (catalogPath) candidateFiles.push(isWindows() ? normalizeWinPath(catalogPath) : catalogPath);
+      try {
+        const catalogsDir = joinFsPath(cfgDir, "model-catalogs");
+        if (global.IOUtils.getChildren && (await global.IOUtils.exists(catalogsDir))) {
+          const kids = await global.IOUtils.getChildren(catalogsDir);
+          for (const k of kids || []) {
+            if (/\.json$/i.test(String(k))) candidateFiles.push(String(k));
+          }
+        }
+      } catch (e) {}
       candidateFiles.push(joinFsPath(cfgDir, "models_cache.json"));
 
+      const visited = new Set();
       for (const fp of candidateFiles) {
-        if (!fp || !(await global.IOUtils.exists(fp))) continue;
-        try {
-          const parsed = JSON.parse(await global.IOUtils.readUTF8(fp));
-          const list = Array.isArray(parsed?.models) ? parsed.models : Array.isArray(parsed) ? parsed : [];
-          let added = 0;
-          for (const m of list) {
-            if (!m || typeof m !== "object") continue;
-            const slug = String(m.slug || m.id || m.model || "").trim();
-            if (!slug) continue;
-            if (m.visibility === "hide" && slug !== configuredModel) continue;
-            const label = String(m.display_name || m.displayName || m.name || slug).trim();
-            push(slug, label);
-            added++;
+        if (!fp || visited.has(fp)) continue;
+        visited.add(fp);
+        const parsed = await readJsonFile(fp, false);
+        if (!parsed) continue;
+        const list = Array.isArray(parsed?.models) ? parsed.models : Array.isArray(parsed) ? parsed : [];
+        let added = 0;
+        for (const m of list) {
+          if (!m || typeof m !== "object") continue;
+          const slug = String(m.slug || m.id || m.model || "").trim();
+          if (!slug) continue;
+          if (m.visibility === "hide" && slug !== configuredModel) continue;
+          const label = String(m.display_name || m.displayName || m.name || slug).trim();
+          push(slug, label);
+          if (m.supported_reasoning_levels || m.reasoning_efforts || m.reasoningEfforts) {
+            recordModelEfforts(modelEfforts, slug, m.supported_reasoning_levels || m.reasoning_efforts || m.reasoningEfforts);
           }
-          // Prefer catalog file (e.g. magpie-desktop-models.json) when it yields visible entries
-          if (added > 0 && fp === catalogPath) break;
-        } catch (e) {}
+          added++;
+        }
+        // Prefer explicit catalog file when it yields visible entries
+        if (added > 0 && fp === catalogPath) break;
       }
     } catch (e) {}
-    return items;
+    return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
-  async function readZcodeSettingsModels() {
+  async function readCodexSettingsModels() {
+    return (await readCodexSettingsInfo()).items;
+  }
+
+  async function readZcodeSettingsInfo() {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
       if (!clean || seen.has(clean)) return;
@@ -740,64 +941,73 @@
     try {
       const home = getHomeDir();
       const cfgDir = home ? joinFsPath(home, isWindows() ? ".zcode\\v2" : ".zcode/v2") : "";
-      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
+      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
 
       const joinPath = (name) => joinFsPath(cfgDir, name);
 
       // 1. Read defaultModelSelection from provider_config.json first so active model leads
-      let defaultModelId = "";
-      const pcfgPath = joinPath("provider_config.json");
-      if (await global.IOUtils.exists(pcfgPath)) {
-        try {
-          const pcfg = JSON.parse(await global.IOUtils.readUTF8(pcfgPath));
-          const sel = pcfg?.config?.defaultModelSelection || pcfg?.defaultModelSelection;
-          if (sel && sel.modelId) {
-            defaultModelId = String(sel.modelId).trim();
-            push(defaultModelId, defaultModelId);
-          }
-        } catch (e) {}
+      const pcfg = await readJsonFile(joinPath("provider_config.json"), false);
+      if (pcfg && typeof pcfg === "object") {
+        const sel = pcfg?.config?.defaultModelSelection || pcfg?.defaultModelSelection;
+        if (sel && sel.modelId) {
+          boundModel = String(sel.modelId).trim();
+          source = "~/.zcode/v2/provider_config.json";
+          push(boundModel, boundModel);
+          const eff = normalizeEffortLevel(sel.thinking || sel.reasoningEffort || sel.effort || "");
+          if (eff) boundThinking = eff;
+        }
       }
 
       // 2. Read enabled providers and their models from config.json
-      const cfgPath = joinPath("config.json");
-      if (await global.IOUtils.exists(cfgPath)) {
-        try {
-          const cfg = JSON.parse(await global.IOUtils.readUTF8(cfgPath));
-          const providers = cfg?.provider && typeof cfg.provider === "object" ? cfg.provider : {};
-          for (const [, prov] of Object.entries(providers)) {
-            if (!prov || typeof prov !== "object") continue;
-            if (prov.enabled === false || prov.systemDisabledReason) continue;
-            const deleted = new Set(Array.isArray(prov?.zcode?.deletedModels) ? prov.zcode.deletedModels : []);
-            const models = prov.models && typeof prov.models === "object" ? prov.models : {};
-            for (const [modelId, meta] of Object.entries(models)) {
-              if (!modelId || deleted.has(modelId)) continue;
-              const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
-              push(modelId, label);
-            }
+      const cfg = await readJsonFile(joinPath("config.json"), false);
+      if (cfg && typeof cfg === "object") {
+        if (!source) source = "~/.zcode/v2/config.json";
+        const providers = cfg?.provider && typeof cfg.provider === "object" ? cfg.provider : {};
+        for (const [, prov] of Object.entries(providers)) {
+          if (!prov || typeof prov !== "object") continue;
+          if (prov.enabled === false || prov.systemDisabledReason) continue;
+          const deleted = new Set(Array.isArray(prov?.zcode?.deletedModels) ? prov.zcode.deletedModels : []);
+          const models = prov.models && typeof prov.models === "object" ? prov.models : {};
+          for (const [modelId, meta] of Object.entries(models)) {
+            if (!modelId || deleted.has(modelId)) continue;
+            const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
+            push(modelId, label);
           }
-        } catch (e) {}
+        }
       }
     } catch (e) {}
-    return items;
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function readZcodeSettingsModels() {
+    return (await readZcodeSettingsInfo()).items;
   }
 
   function parseDshYamlModels(yamlText) {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
     let defaultProvider = "";
     let defaultModel = "";
-    const push = (prov, id, label = "") => {
+    let defaultThinking = "";
+    const push = (prov, id, label = "", efforts = null) => {
       const p = String(prov || "").trim();
       const m = String(id || "").trim();
       if (!m) return;
       const key = p ? `${p}::${m}` : m;
+      if (efforts && efforts.length) {
+        recordModelEfforts(modelEfforts, key, efforts);
+        recordModelEfforts(modelEfforts, m, efforts);
+      }
       if (seen.has(key)) return;
       seen.add(key);
       const cleanLabel = String(label || "").trim();
       const display = cleanLabel
         ? (p ? `${cleanLabel} (${p})` : cleanLabel)
         : (p ? `${m} (${p})` : m);
-      items.push({ id: key, label: display });
+      items.push(efforts && efforts.length ? { id: key, label: display, efforts: efforts.slice() } : { id: key, label: display });
     };
 
     const unquote = (s) => {
@@ -810,7 +1020,7 @@
 
     const lines = String(yamlText || "").split(/\r?\n/);
 
-    // Pass 1: find agent-default-model (provider + model)
+    // Pass 1: find agent-default-model (provider + model + optional reasoningEffort)
     let inDefaultBlock = false;
     let defaultIndent = -1;
     let inDefaultConfig = false;
@@ -845,6 +1055,8 @@
           if (pm && !defaultProvider) defaultProvider = unquote(pm[1]);
           const mm = trimmed.match(/^model:\s*(.+)$/);
           if (mm && !defaultModel) defaultModel = unquote(mm[1]);
+          const em = trimmed.match(/^(?:reasoningEffort|reasoning_effort|effort|thinking):\s*(.+)$/);
+          if (em && !defaultThinking) defaultThinking = normalizeEffortLevel(unquote(em[1]));
         }
       }
     }
@@ -853,7 +1065,7 @@
       push(defaultProvider, defaultModel, defaultModel);
     }
 
-    // Pass 2: parse providers -> <prov> -> models -> - id: / name:
+    // Pass 2: parse providers -> <prov> -> models -> - id: / name: / reasoningEfforts:
     let providersIndent = -1;
     let curProvider = "";
     let curProviderIndent = -1;
@@ -861,13 +1073,17 @@
     let curModelId = "";
     let curModelName = "";
     let curModelIndent = -1;
+    let curEfforts = [];
+    let effortsIndent = -1;
 
     const flushModel = () => {
       if (curProvider && curModelId) {
-        push(curProvider, curModelId, curModelName);
+        push(curProvider, curModelId, curModelName, curEfforts);
       }
       curModelId = "";
       curModelName = "";
+      curEfforts = [];
+      effortsIndent = -1;
     };
 
     for (const raw of lines) {
@@ -891,6 +1107,10 @@
         curProvider = "";
         modelsIndent = -1;
         continue;
+      }
+
+      if (effortsIndent !== -1 && indent <= effortsIndent) {
+        effortsIndent = -1;
       }
 
       if (modelsIndent !== -1 && indent <= modelsIndent) {
@@ -928,6 +1148,18 @@
         continue;
       }
       if (curModelId && indent > curModelIndent) {
+        if (effortsIndent !== -1) {
+          const effKeyMatch = trimmed.match(/^["']?([A-Za-z0-9_-]+)["']?\s*:/);
+          if (effKeyMatch) {
+            const norm = normalizeEffortLevel(effKeyMatch[1]);
+            if (norm && !curEfforts.includes(norm)) curEfforts.push(norm);
+          }
+          continue;
+        }
+        if (/^reasoningEfforts:\s*$/.test(trimmed)) {
+          effortsIndent = indent;
+          continue;
+        }
         const nameMatch = trimmed.match(/^name:\s*(.+)$/);
         if (nameMatch && !curModelName) {
           curModelName = unquote(nameMatch[1]);
@@ -936,11 +1168,11 @@
     }
     flushModel();
 
-    return { items, defaultProvider, defaultModel };
+    return { items, defaultProvider, defaultModel, defaultThinking, modelEfforts };
   }
 
   async function readDshDefaultModelAndPatch() {
-    const out = { patchPath: "", defaultProvider: "", defaultModel: "" };
+    const out = { patchPath: "", defaultProvider: "", defaultModel: "", defaultThinking: "" };
     try {
       const home = getHomeDir();
       if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return out;
@@ -955,6 +1187,7 @@
           const parsed = parseDshYamlModels(await global.IOUtils.readUTF8(fp));
           if (!out.defaultProvider && parsed.defaultProvider) out.defaultProvider = parsed.defaultProvider;
           if (!out.defaultModel && parsed.defaultModel) out.defaultModel = parsed.defaultModel;
+          if (!out.defaultThinking && parsed.defaultThinking) out.defaultThinking = parsed.defaultThinking;
         } catch (e) {}
         if (out.patchPath && out.defaultProvider && out.defaultModel) break;
       }
@@ -962,9 +1195,13 @@
     return out;
   }
 
-  async function readDshSettingsModels() {
+  async function readDshSettingsInfo() {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const add = (m) => {
       if (!m || !m.id || seen.has(m.id)) return;
       seen.add(m.id);
@@ -972,26 +1209,47 @@
     };
     try {
       const home = getHomeDir();
-      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
       const files = [
-        joinFsPath(home, isWindows() ? ".dsh\\profiles\\headless\\cordis.patch.yml" : ".dsh/profiles/headless/cordis.patch.yml"),
-        joinFsPath(home, isWindows() ? ".dsh\\profiles\\desktop\\cordis.patch.yml" : ".dsh/profiles/desktop/cordis.patch.yml"),
-        joinFsPath(home, isWindows() ? ".dsh\\settings.yaml" : ".dsh/settings.yaml"),
+        { fp: joinFsPath(home, isWindows() ? ".dsh\\profiles\\headless\\cordis.patch.yml" : ".dsh/profiles/headless/cordis.patch.yml"), label: "~/.dsh/profiles/headless/cordis.patch.yml" },
+        { fp: joinFsPath(home, isWindows() ? ".dsh\\profiles\\desktop\\cordis.patch.yml" : ".dsh/profiles/desktop/cordis.patch.yml"), label: "~/.dsh/profiles/desktop/cordis.patch.yml" },
+        { fp: joinFsPath(home, isWindows() ? ".dsh\\settings.yaml" : ".dsh/settings.yaml"), label: "~/.dsh/settings.yaml" },
       ];
-      for (const fp of files) {
+      for (const { fp, label } of files) {
         if (!(await global.IOUtils.exists(fp))) continue;
         try {
           const parsed = parseDshYamlModels(await global.IOUtils.readUTF8(fp));
+          if (!source) source = label;
+          if (!boundModel && parsed.defaultProvider && parsed.defaultModel) {
+            boundModel = `${parsed.defaultProvider}::${parsed.defaultModel}`;
+            source = label;
+          }
+          if (!boundThinking && parsed.defaultThinking) {
+            boundThinking = parsed.defaultThinking;
+          }
+          for (const [k, v] of Object.entries(parsed.modelEfforts || {})) {
+            if (!modelEfforts[k]) modelEfforts[k] = v;
+          }
           for (const it of parsed.items) add(it);
         } catch (e) {}
       }
     } catch (e) {}
-    return items;
+    return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
-  async function readGrokSettingsModels() {
+  async function readDshSettingsModels() {
+    return (await readDshSettingsInfo()).items;
+  }
+
+  async function readGrokSettingsInfo() {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
       if (!clean || seen.has(clean)) return;
@@ -1000,9 +1258,14 @@
     };
     try {
       const home = getHomeDir();
-      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
       const fp = joinFsPath(home, isWindows() ? ".grok\\config.toml" : ".grok/config.toml");
-      if (!(await global.IOUtils.exists(fp))) return items;
+      if (!(await global.IOUtils.exists(fp))) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      source = "~/.grok/config.toml";
       const toml = await global.IOUtils.readUTF8(fp);
       let section = "";
       let curModelId = "";
@@ -1019,86 +1282,206 @@
           continue;
         }
         if (section === "models") {
-          const dm = line.match(/^default\s*=\s*"([^"]+)"/);
+          const dm = line.match(/^default\s*=\s*"([^"]+)"/) || line.match(/^default\s*=\s*'([^']+)'/);
           if (dm && !defaultModel) defaultModel = dm[1].trim();
+          const em = line.match(/^(?:reasoning_effort|effort|thinking)\s*=\s*"([^"]+)"/) || line.match(/^(?:reasoning_effort|effort|thinking)\s*=\s*'([^']+)'/);
+          if (em && !boundThinking) boundThinking = normalizeEffortLevel(em[1]);
+        } else if (section === "cli" || section === "ui") {
+          const em = line.match(/^(?:reasoning_effort|effort|thinking)\s*=\s*"([^"]+)"/) || line.match(/^(?:reasoning_effort|effort|thinking)\s*=\s*'([^']+)'/);
+          if (em && !boundThinking) boundThinking = normalizeEffortLevel(em[1]);
         } else if (curModelId) {
           const nm = line.match(/^name\s*=\s*"([^"]+)"/);
           if (nm) named.push({ id: curModelId, label: nm[1].trim() });
+          const rm = line.match(/^reasoning_efforts\s*=\s*\[([^\]]*)\]/);
+          if (rm) {
+            const arr = rm[1]
+              .split(",")
+              .map((x) => x.replace(/["'\s]/g, ""))
+              .filter(Boolean);
+            recordModelEfforts(modelEfforts, curModelId, arr);
+          }
         }
       }
+      boundModel = defaultModel;
       if (defaultModel) push(defaultModel, defaultModel);
       for (const n of named) push(n.id, n.label);
     } catch (e) {}
-    return items;
+    return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
-  async function readPiLikeSettingsModels(agentDirName) {
-    const items = [];
-    const seen = new Set();
-    const push = (id, label = "") => {
-      const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
-      seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
-    };
-    try {
-      const home = getHomeDir();
-      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
-      const baseDir = joinFsPath(home, isWindows() ? `.${agentDirName}\\agent` : `.${agentDirName}/agent`);
-      // 1. Read defaultProvider/defaultModel + enabledModels from settings.json
-      const settingsPath = joinFsPath(baseDir, "settings.json");
-      if (await global.IOUtils.exists(settingsPath)) {
-        try {
-          const settings = JSON.parse(await global.IOUtils.readUTF8(settingsPath));
-          if (settings && typeof settings === "object") {
-            const defProv = String(settings.defaultProvider || "").trim();
-            const defModel = String(settings.defaultModel || "").trim();
-            if (defModel) {
-              const defId = defProv && !defModel.startsWith(`${defProv}/`) ? `${defProv}/${defModel}` : defModel;
-              push(defId, defModel);
-            }
-            if (Array.isArray(settings.enabledModels)) {
-              for (const m of settings.enabledModels) {
-                if (typeof m === "string" && m.trim()) {
-                  const id = m.trim();
-                  push(id, id.includes("/") ? id.split("/").slice(1).join("/") : id);
-                }
+  async function readGrokSettingsModels() {
+    return (await readGrokSettingsInfo()).items;
+  }
+
+  function parseOmpConfigYaml(yamlText) {
+    const out = { boundModel: "", boundThinking: "", roles: [] };
+    const lines = String(yamlText || "").split(/\r?\n/);
+    let inRoles = false;
+    let rolesIndent = -1;
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = raw.search(/\S/);
+      if (/^modelRoles:\s*$/.test(trimmed)) {
+        inRoles = true;
+        rolesIndent = indent;
+        continue;
+      }
+      if (inRoles) {
+        if (indent <= rolesIndent) {
+          inRoles = false;
+          continue;
+        }
+        const rm = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
+        if (rm) {
+          const role = rm[1].trim();
+          const val = rm[2].trim().replace(/^["']|["']$/g, "");
+          if (val && !val.startsWith("web/") && !val.startsWith("local/")) {
+            out.roles.push({ role, value: val });
+            if (role === "default" && !out.boundModel) {
+              const sm = val.match(/^(.*):(off|minimal|low|medium|high|xhigh|max)$/i);
+              if (sm) {
+                out.boundModel = sm[1].trim();
+                out.boundThinking = normalizeEffortLevel(sm[2]);
+              } else {
+                out.boundModel = val;
               }
             }
           }
-        } catch (e) {}
+        }
+      } else {
+        const tm = trimmed.match(/^(?:defaultThinkingLevel|thinkingLevel|thinking):\s*(.+)$/);
+        if (tm && !out.boundThinking) {
+          const norm = normalizeEffortLevel(tm[1].replace(/^["']|["']$/g, ""));
+          if (norm) out.boundThinking = norm;
+        }
       }
-      // 2. Read configured providers (e.g. magpie local gateway) from models.json
-      const modelsPath = joinFsPath(baseDir, "models.json");
-      if (await global.IOUtils.exists(modelsPath)) {
-        try {
-          const data = JSON.parse(await global.IOUtils.readUTF8(modelsPath));
-          const providers = data && data.providers && typeof data.providers === "object" ? data.providers : {};
-          // Prioritize local gateways like magpie first
-          const entries = Object.entries(providers).sort(([a], [b]) => {
-            const am = /magpie|local|gateway/i.test(a) ? 0 : 1;
-            const bm = /magpie|local|gateway/i.test(b) ? 0 : 1;
-            return am - bm;
-          });
-          for (const [provName, prov] of entries) {
-            if (!prov || typeof prov !== "object" || !Array.isArray(prov.models)) continue;
-            for (const m of prov.models) {
-              if (!m || !m.id) continue;
-              const mid = String(m.id).trim();
-              const fullId = `${provName}/${mid}`;
-              const label = m.name ? `${String(m.name).trim()} (${provName})` : mid;
-              push(fullId, label);
-            }
-          }
-        } catch (e) {}
-      }
-    } catch (e) {}
-    return items;
+    }
+    return out;
   }
 
-  async function readOpencodeSettingsModels() {
+  function parseOmpModelsYaml(yamlText) {
+    const items = [];
+    const modelEfforts = {};
+    const lines = String(yamlText || "").split(/\r?\n/);
+    let provIndent = -1;
+    let curProv = "";
+    let curProvIndent = -1;
+    let section = "";
+    let secIndent = -1;
+    let curModelId = "";
+    let curEfforts = [];
+    let inEfforts = false;
+    let effortsIndent = -1;
+
+    const flush = () => {
+      if (curProv && curModelId) {
+        const fullId = `${curProv}/${curModelId}`;
+        if (curEfforts.length) {
+          recordModelEfforts(modelEfforts, fullId, curEfforts);
+          recordModelEfforts(modelEfforts, curModelId, curEfforts);
+        }
+        items.push({ id: fullId, label: `${curModelId} (${curProv})` });
+      }
+      curModelId = "";
+      curEfforts = [];
+      inEfforts = false;
+      effortsIndent = -1;
+    };
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = raw.search(/\S/);
+      if (trimmed === "providers:") {
+        flush();
+        provIndent = indent;
+        curProv = "";
+        section = "";
+        continue;
+      }
+      if (provIndent === -1) continue;
+      if (indent <= provIndent) {
+        flush();
+        provIndent = -1;
+        curProv = "";
+        section = "";
+        continue;
+      }
+      if (inEfforts && indent <= effortsIndent) inEfforts = false;
+      if (section && indent <= secIndent) {
+        flush();
+        section = "";
+      }
+      if (curProv && indent <= curProvIndent) {
+        flush();
+        curProv = "";
+        section = "";
+      }
+      if (!curProv) {
+        const pm = trimmed.match(/^([A-Za-z0-9_.:-]+):\s*$/);
+        if (pm) {
+          curProv = pm[1];
+          curProvIndent = indent;
+        }
+        continue;
+      }
+      if (!section) {
+        if (trimmed === "models:" || trimmed === "modelOverrides:") {
+          section = trimmed.slice(0, -1);
+          secIndent = indent;
+        }
+        continue;
+      }
+      if (section === "models") {
+        const im = trimmed.match(/^(?:-\s+)?id:\s*(.+)$/);
+        if (im) {
+          const val = im[1].trim().replace(/^["']|["']$/g, "");
+          if (trimmed.startsWith("-")) {
+            flush();
+            curModelId = val;
+          } else if (!curModelId) {
+            curModelId = val;
+          } else {
+            flush();
+            curModelId = val;
+          }
+          continue;
+        }
+      } else if (section === "modelOverrides") {
+        const om = trimmed.match(/^([A-Za-z0-9_.:/-]+):\s*$/);
+        if (om && indent === secIndent + 2) {
+          flush();
+          curModelId = om[1];
+          continue;
+        }
+      }
+      if (curModelId) {
+        if (/^efforts:\s*$/.test(trimmed)) {
+          inEfforts = true;
+          effortsIndent = indent;
+          continue;
+        }
+        if (inEfforts) {
+          const em = trimmed.match(/^-\s*["']?([A-Za-z0-9_-]+)["']?$/);
+          if (em) {
+            const norm = normalizeEffortLevel(em[1]);
+            if (norm && !curEfforts.includes(norm)) curEfforts.push(norm);
+          }
+        }
+      }
+    }
+    flush();
+    return { items, modelEfforts };
+  }
+
+  async function readPiLikeSettingsInfo(agentDirName) {
     const items = [];
     const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
       if (!clean || seen.has(clean)) return;
@@ -1107,155 +1490,353 @@
     };
     try {
       const home = getHomeDir();
-      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      const baseDir = joinFsPath(home, isWindows() ? `.${agentDirName}\\agent` : `.${agentDirName}/agent`);
+
+      // OMP also uses YAML config.yml + models.yml
+      if (agentDirName === "omp") {
+        const cfgYml = joinFsPath(baseDir, "config.yml");
+        if (await global.IOUtils.exists(cfgYml)) {
+          try {
+            const parsed = parseOmpConfigYaml(await global.IOUtils.readUTF8(cfgYml));
+            source = "~/.omp/agent/config.yml";
+            if (parsed.boundModel) {
+              boundModel = parsed.boundModel;
+              push(parsed.boundModel, parsed.boundModel.split("/").pop() || parsed.boundModel);
+            }
+            if (parsed.boundThinking) boundThinking = parsed.boundThinking;
+            for (const r of parsed.roles) {
+              const id = r.value.replace(/:(off|minimal|low|medium|high|xhigh|max)$/i, "");
+              push(id, id.split("/").pop() || id);
+            }
+          } catch (e) {}
+        }
+        const modelsYml = joinFsPath(baseDir, "models.yml");
+        if (await global.IOUtils.exists(modelsYml)) {
+          try {
+            const parsed = parseOmpModelsYaml(await global.IOUtils.readUTF8(modelsYml));
+            for (const [k, v] of Object.entries(parsed.modelEfforts || {})) {
+              if (!modelEfforts[k]) modelEfforts[k] = v;
+            }
+            for (const it of parsed.items) push(it.id, it.label);
+          } catch (e) {}
+        }
+      }
+
+      // 1. Read defaultProvider/defaultModel + defaultThinkingLevel + enabledModels from settings.json
+      const settings = await readJsonFile(joinFsPath(baseDir, "settings.json"), false);
+      if (settings && typeof settings === "object") {
+        if (!source) source = `~/.${agentDirName}/agent/settings.json`;
+        const defProv = String(settings.defaultProvider || "").trim();
+        const defModel = String(settings.defaultModel || "").trim();
+        if (defModel && !boundModel) {
+          const defId = defProv && !defModel.startsWith(`${defProv}/`) ? `${defProv}/${defModel}` : defModel;
+          boundModel = defId;
+          push(defId, defModel);
+        }
+        const thRaw = settings.defaultThinkingLevel || settings.thinkingLevel || settings.thinking || "";
+        const thNorm = normalizeEffortLevel(thRaw);
+        if (thNorm && !boundThinking) boundThinking = thNorm;
+        if (Array.isArray(settings.enabledModels)) {
+          for (const m of settings.enabledModels) {
+            if (typeof m === "string" && m.trim()) {
+              const id = m.trim();
+              push(id, id.includes("/") ? id.split("/").slice(1).join("/") : id);
+            }
+          }
+        }
+      }
+
+      // 2. Read configured providers (e.g. magpie local gateway) from models.json
+      const data = await readJsonFile(joinFsPath(baseDir, "models.json"), false);
+      if (data && data.providers && typeof data.providers === "object") {
+        const entries = Object.entries(data.providers).sort(([a], [b]) => {
+          const am = /magpie|local|gateway/i.test(a) ? 0 : 1;
+          const bm = /magpie|local|gateway/i.test(b) ? 0 : 1;
+          return am - bm;
+        });
+        for (const [provName, prov] of entries) {
+          if (!prov || typeof prov !== "object" || !Array.isArray(prov.models)) continue;
+          for (const m of prov.models) {
+            if (!m || !m.id) continue;
+            const mid = String(m.id).trim();
+            const fullId = `${provName}/${mid}`;
+            const label = m.name ? `${String(m.name).trim()} (${provName})` : mid;
+            push(fullId, label);
+            if (m.reasoningEfforts || m.thinking?.efforts) {
+              recordModelEfforts(modelEfforts, fullId, m.reasoningEfforts || m.thinking.efforts);
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function readOpencodeSettingsInfo() {
+    const items = [];
+    const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ id: clean, label: String(label || clean).trim() });
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
       const appData = getEnvVar("APPDATA") || (isWindows() ? joinFsPath(home, "AppData\\Roaming") : "");
       const candidates = [
-        joinFsPath(home, isWindows() ? ".config\\opencode\\opencode.json" : ".config/opencode/opencode.json"),
+        { fp: joinFsPath(home, isWindows() ? ".config\\opencode\\opencode.jsonc" : ".config/opencode/opencode.jsonc"), label: "~/.config/opencode/opencode.jsonc" },
+        { fp: joinFsPath(home, isWindows() ? ".config\\opencode\\opencode.json" : ".config/opencode/opencode.json"), label: "~/.config/opencode/opencode.json" },
       ];
-      if (appData) candidates.push(joinFsPath(appData, isWindows() ? "opencode\\opencode.json" : "opencode/opencode.json"));
-      for (const fp of candidates) {
-        if (!(await global.IOUtils.exists(fp))) continue;
+      if (appData) {
+        candidates.push({ fp: joinFsPath(appData, isWindows() ? "opencode\\opencode.jsonc" : "opencode/opencode.jsonc"), label: "%APPDATA%/opencode/opencode.jsonc" });
+        candidates.push({ fp: joinFsPath(appData, isWindows() ? "opencode\\opencode.json" : "opencode/opencode.json"), label: "%APPDATA%/opencode/opencode.json" });
+      }
+      for (const { fp, label } of candidates) {
+        const data = await readJsonFile(fp, fp.endsWith(".jsonc"));
+        if (!data || typeof data !== "object") continue;
+        if (!source) source = label;
+        if (typeof data.model === "string" && data.model.trim()) {
+          if (!boundModel) {
+            boundModel = data.model.trim();
+            source = label;
+          }
+          push(data.model.trim(), data.model.trim());
+        }
+        const thRaw = data.reasoningEffort || data.effort || data.thinkingLevel || data.variant || "";
+        const thNorm = normalizeEffortLevel(thRaw);
+        if (thNorm && !boundThinking) boundThinking = thNorm;
+        // Support both `provider` (v1) and `providers` (v2 / jsonc)
+        const providersObj = Object.assign({}, data.provider || {}, data.providers || {});
+        for (const [provName, prov] of Object.entries(providersObj)) {
+          if (!prov || typeof prov !== "object" || !prov.models || typeof prov.models !== "object") continue;
+          for (const [modelId, meta] of Object.entries(prov.models)) {
+            const fullId = `${provName}/${modelId}`;
+            const disp = meta && meta.name ? `${String(meta.name).trim()} (${provName})` : fullId;
+            push(fullId, disp);
+            if (meta && (meta.reasoningEfforts || meta.variants)) {
+              recordModelEfforts(modelEfforts, fullId, meta.reasoningEfforts || meta.variants);
+            }
+          }
+        }
+      }
+      // Check tui.jsonc for variant/thinking defaults
+      const tui = await readJsonFile(joinFsPath(home, isWindows() ? ".config\\opencode\\tui.jsonc" : ".config/opencode/tui.jsonc"), true);
+      if (tui && typeof tui === "object" && !boundThinking) {
+        const thNorm = normalizeEffortLevel(tui.reasoningEffort || tui.effort || tui.variant || "");
+        if (thNorm) boundThinking = thNorm;
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function readHermesSettingsInfo() {
+    const items = [];
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      const fp = joinFsPath(home, isWindows() ? ".hermes\\config.yaml" : ".hermes/config.yaml");
+      if (!(await global.IOUtils.exists(fp))) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      source = "~/.hermes/config.yaml";
+      const text = await global.IOUtils.readUTF8(fp);
+      for (const raw of String(text || "").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const mm = line.match(/^(?:default_model|model):\s*["']?([^"'#\s]+)["']?/);
+        if (mm && !boundModel) {
+          boundModel = mm[1].trim();
+          items.push({ id: boundModel, label: boundModel });
+        }
+        const rm = line.match(/^(?:reasoning_effort|reasoning|effort):\s*["']?([^"'#\s]+)["']?/);
+        if (rm && !boundThinking) {
+          boundThinking = normalizeEffortLevel(rm[1]);
+        }
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function readWorkbuddySettingsInfo() {
+    const items = [];
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    try {
+      const home = getHomeDir();
+      if (!home) return { items, boundModel, boundThinking, modelEfforts, source };
+      const settings = await readJsonFile(joinFsPath(home, isWindows() ? ".workbuddy\\settings.json" : ".workbuddy/settings.json"), false);
+      if (settings && settings.variantModels && typeof settings.variantModels === "object") {
+        source = "~/.workbuddy/settings.json";
+        for (const [k, v] of Object.entries(settings.variantModels)) {
+          if (typeof v === "string" && v.trim()) {
+            const clean = v.trim();
+            if (!boundModel) boundModel = clean;
+            items.push({ id: clean, label: `${clean} (${k})` });
+          }
+        }
+      }
+      const modelsData = await readJsonFile(joinFsPath(home, isWindows() ? ".workbuddy\\models.json" : ".workbuddy/models.json"), false);
+      const list = Array.isArray(modelsData) ? modelsData : Array.isArray(modelsData?.models) ? modelsData.models : [];
+      for (const m of list) {
+        if (!m || typeof m !== "object") continue;
+        const id = String(m.id || m.model || "").trim();
+        if (id && !items.some((x) => x.id === id)) {
+          items.push({ id, label: String(m.name || id).trim() });
+        }
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function scanBackendBinding(backend, prefs = {}, opts = {}) {
+    const id = backend || prefs.cliBackend || "claude";
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const fallback = BUILTIN_MODELS_BY_BACKEND[id] || [];
+    const emptyInfo = { items: [], boundModel: "", boundThinking: "", modelEfforts: {}, source: "" };
+
+    let info = emptyInfo;
+    if (id === "claude") info = await readClaudeSettingsInfo();
+    else if (id === "codex") info = await readCodexSettingsInfo();
+    else if (id === "zcode") info = await readZcodeSettingsInfo();
+    else if (id === "dsh") info = await readDshSettingsInfo();
+    else if (id === "grok") info = await readGrokSettingsInfo();
+    else if (id === "pi" || id === "omp") info = await readPiLikeSettingsInfo(id);
+    else if (id === "opencode") info = await readOpencodeSettingsInfo();
+    else if (id === "hermes") info = await readHermesSettingsInfo();
+    else if (id === "workbuddy") info = await readWorkbuddySettingsInfo();
+
+    const mergedModels = info.items.slice();
+    const seenMerged = new Set(mergedModels.map((m) => (typeof m === "string" ? m : m.id)));
+    let boundModel = info.boundModel || "";
+    let boundThinking = info.boundThinking || "";
+    let source = info.source || "";
+    const modelEfforts = Object.assign({}, info.modelEfforts || {});
+
+    // For CLI backends that also support live model enumeration via subprocess
+    if (id === "pi" || id === "omp" || id === "agy" || id === "opencode") {
+      const cached = _cliModelCache.get(id);
+      let cliModels = null;
+      if (!forceRefresh && cached && Date.now() - cached.ts < CLI_MODEL_CACHE_TTL_MS && Array.isArray(cached.models)) {
+        cliModels = cached.models;
+      } else {
+        cliModels = [];
         try {
-          const data = JSON.parse(await global.IOUtils.readUTF8(fp));
-          if (!data || typeof data !== "object") continue;
-          if (typeof data.model === "string" && data.model.trim()) push(data.model.trim(), data.model.trim());
-          const providers = data.provider && typeof data.provider === "object" ? data.provider : {};
-          for (const [provName, prov] of Object.entries(providers)) {
-            if (!prov || typeof prov !== "object" || !prov.models || typeof prov.models !== "object") continue;
-            for (const [modelId, meta] of Object.entries(prov.models)) {
-              const fullId = `${provName}/${modelId}`;
-              const label = meta && meta.name ? `${String(meta.name).trim()} (${provName})` : fullId;
-              push(fullId, label);
+          const bin = await resolveExecutable(id);
+          if (bin) {
+            const args = id === "pi" || id === "omp" ? ["--list-models"] : ["models"];
+            const res = await runRawProcess({ command: bin, args, timeoutMs: 12000 });
+            if (res.exitCode === 0 || res.stdout.trim()) {
+              for (const raw of res.stdout.split(/\r?\n/)) {
+                const line = raw.trim();
+                if (!line) continue;
+                if (/^(fetching|provider\s+model|---)/i.test(line)) continue;
+                let modelId = "";
+                let label = "";
+                if (id === "pi" || id === "omp") {
+                  const cols = line.split(/\s+/);
+                  if (cols.length >= 2 && cols[0] !== "provider") {
+                    modelId = `${cols[0]}/${cols[1]}`;
+                    label = cols[1];
+                  }
+                } else if (id === "agy") {
+                  const parts = line.split(/\t+/);
+                  modelId = (parts[0] || line.split(/\s+/)[0] || "").trim();
+                  label = (parts[1] || "").trim();
+                } else if (id === "opencode") {
+                  modelId = line.split(/\s+/)[0] || "";
+                }
+                if (modelId) cliModels.push(label ? { id: modelId, label } : { id: modelId, label: modelId });
+              }
+            }
+            if (cliModels.length) {
+              _cliModelCache.set(id, { ts: Date.now(), models: cliModels });
             }
           }
         } catch (e) {}
       }
-    } catch (e) {}
-    return items;
+      for (const cm of cliModels || []) {
+        const mid = typeof cm === "string" ? cm : cm.id;
+        if (mid && !seenMerged.has(mid)) {
+          seenMerged.add(mid);
+          mergedModels.push(cm);
+        }
+      }
+    }
+
+    // Fallback to Magpie's applied.json only when native config did not specify boundModel or boundThinking
+    if (!boundModel || !boundThinking) {
+      const magpie = await readMagpieAppliedBinding(id);
+      if (!boundModel && magpie.model) {
+        // Map friendly labels (e.g. "Gemini 4 Hydrogen (XHigh)") to real CLI model id if available
+        const hit = mergedModels.find((m) => {
+          const mid = typeof m === "string" ? m : m.id;
+          const ml = typeof m === "string" ? "" : m.label;
+          return mid === magpie.model || (ml && ml.toLowerCase() === magpie.model.toLowerCase());
+        });
+        boundModel = hit ? (typeof hit === "string" ? hit : hit.id) : magpie.model;
+        if (!source) source = magpie.source;
+      }
+      if (!boundThinking && magpie.thinking) {
+        boundThinking = magpie.thinking;
+      }
+    }
+
+    // For agy/pi/omp models with embedded thinking suffix, extract boundThinking if unset
+    if (!boundThinking && boundModel) {
+      if (id === "agy") {
+        const am = boundModel.match(/(?:^|[-_\s(])(none|low|medium|high|xhigh|max)\)?$/i);
+        if (am) boundThinking = normalizeEffortLevel(am[1]);
+      } else if (id === "pi" || id === "omp") {
+        const pm = boundModel.match(/:(off|minimal|low|medium|high|xhigh|max)$/i);
+        if (pm) boundThinking = normalizeEffortLevel(pm[1]);
+      }
+    }
+
+    // Merge builtin fallbacks for claude/codex
+    if (id === "claude" && mergedModels.length) {
+      for (const f of fallback) {
+        if (!seenMerged.has(f)) {
+          seenMerged.add(f);
+          mergedModels.push({ id: f, label: f });
+        }
+      }
+    }
+    const finalModels = mergedModels.length ? mergedModels : fallback.map((f) => ({ id: f, label: f }));
+    const thinkingOptions = getThinkingOptions(id, boundModel, modelEfforts);
+
+    return {
+      backend: id,
+      models: finalModels,
+      boundModel,
+      boundThinking,
+      modelEfforts,
+      thinkingOptions,
+      source,
+    };
   }
 
-  async function listModels(backend, prefs = {}) {
-    const id = backend || prefs.cliBackend || "claude";
-    const cached = _modelListCache.get(id);
-    if (cached && Date.now() - cached.ts < 5 * 60 * 1000 && cached.models.length) {
-      return cached.models;
-    }
-
-    const fallback = BUILTIN_MODELS_BY_BACKEND[id] || [];
-    if (id === "claude") {
-      const gwModels = await readClaudeSettingsModels();
-      if (gwModels.length) {
-        const merged = gwModels.slice();
-        const seen = new Set(gwModels.map((m) => m.id));
-        for (const f of fallback) {
-          if (!seen.has(f)) {
-            seen.add(f);
-            merged.push({ id: f, label: f });
-          }
-        }
-        _modelListCache.set(id, { ts: Date.now(), models: merged });
-        return merged;
-      }
-      return fallback;
-    }
-
-    if (id === "codex") {
-      const cxModels = await readCodexSettingsModels();
-      if (cxModels.length) {
-        _modelListCache.set(id, { ts: Date.now(), models: cxModels });
-        return cxModels;
-      }
-      return fallback;
-    }
-
-    if (id === "zcode") {
-      const zcModels = await readZcodeSettingsModels();
-      if (zcModels.length) {
-        _modelListCache.set(id, { ts: Date.now(), models: zcModels });
-        return zcModels;
-      }
-      return fallback;
-    }
-
-    if (id === "dsh") {
-      const dshModels = await readDshSettingsModels();
-      if (dshModels.length) {
-        _modelListCache.set(id, { ts: Date.now(), models: dshModels });
-        return dshModels;
-      }
-      return fallback;
-    }
-
-    if (id === "grok") {
-      const grokModels = await readGrokSettingsModels();
-      if (grokModels.length) {
-        _modelListCache.set(id, { ts: Date.now(), models: grokModels });
-        return grokModels;
-      }
-      return fallback;
-    }
-
-    if (id !== "pi" && id !== "omp" && id !== "agy" && id !== "opencode") {
-      return fallback;
-    }
-
-    const localModels =
-      id === "pi" || id === "omp"
-        ? await readPiLikeSettingsModels(id)
-        : id === "opencode"
-        ? await readOpencodeSettingsModels()
-        : [];
-    const mergedModels = localModels.slice();
-    const seenMerged = new Set(mergedModels.map((m) => (typeof m === "string" ? m : m.id)));
-
-    try {
-      const bin = await resolveExecutable(id);
-      if (!bin) {
-        if (mergedModels.length) {
-          _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
-          return mergedModels;
-        }
-        return fallback;
-      }
-      const args = id === "pi" || id === "omp" ? ["--list-models"] : ["models"];
-      const res = await runRawProcess({ command: bin, args, timeoutMs: 12000 });
-      if (res.exitCode !== 0 && !res.stdout.trim()) {
-        if (mergedModels.length) {
-          _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
-          return mergedModels;
-        }
-        return fallback;
-      }
-      for (const raw of res.stdout.split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line) continue;
-        if (/^(fetching|provider\s+model|---)/i.test(line)) continue;
-        let modelId = "";
-        let label = "";
-        if (id === "pi" || id === "omp") {
-          const cols = line.split(/\s+/);
-          if (cols.length >= 2 && cols[0] !== "provider") {
-            modelId = `${cols[0]}/${cols[1]}`;
-            label = cols[1];
-          }
-        } else if (id === "agy") {
-          const parts = line.split(/\t+/);
-          modelId = (parts[0] || line.split(/\s+/)[0] || "").trim();
-          label = (parts[1] || "").trim();
-        } else if (id === "opencode") {
-          modelId = line.split(/\s+/)[0] || "";
-        }
-        if (modelId && !seenMerged.has(modelId)) {
-          seenMerged.add(modelId);
-          mergedModels.push(label ? { id: modelId, label } : modelId);
-        }
-      }
-    } catch (e) {}
-    if (mergedModels.length) {
-      _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
-      return mergedModels;
-    }
-    return fallback;
+  async function listModels(backend, prefs = {}, opts = {}) {
+    const info = await scanBackendBinding(backend, prefs, opts);
+    return info.models;
   }
 
   function mapEffortForBackend(backend, rawThinking) {
@@ -1313,7 +1894,11 @@
       if (enableMcp && mcpConfigPath) {
         args.push("--mcp-config", mcpConfigPath);
       }
-      args.push("--tools", "");
+      // Use `--tools=` instead of `["--tools", ""]` because Gecko's Windows
+      // Subprocess quoteString("") omits empty-string arguments, leaving bare
+      // `--tools` to swallow the next flag (`--system-prompt`) and turn the
+      // prompt text into a positional argument error.
+      args.push("--tools=");
       if (enableMcp && mcpConfigPath) {
         args.push("--allowedTools", getAllowedZoteroMcpTools(mcpAccessMode).join(","));
       }
@@ -1358,7 +1943,7 @@
     }
 
     if (backend === "agy") {
-      const hasEmbeddedEffort = /(?:^|[-_])(none|low|medium|high|xhigh|max)$/i.test(String(model || "").trim());
+      const hasEmbeddedEffort = /(?:^|[-_\s(])(none|low|medium|high|xhigh|max)\)?$/i.test(String(model || "").trim());
       const args = [
         "--input-format",
         "stream-json",
@@ -1479,19 +2064,6 @@
         args,
         stdinText: fullPrompt,
         mode: "hermes-stream-json",
-        tmpOutputFile: null,
-      };
-    }
-
-    if (backend === "gemini") {
-      const args = [];
-      if (model) args.push("-m", String(model).trim());
-      args.push(...extra);
-      return {
-        command: commandPath,
-        args,
-        stdinText: fullPrompt,
-        mode: "plain",
         tmpOutputFile: null,
       };
     }
@@ -2067,7 +2639,6 @@
         "claude",
         "codex",
         "agy",
-        "gemini",
         "pi",
         "opencode",
         "omp",
@@ -2075,6 +2646,8 @@
         "dsh",
         "grok",
         "hermes",
+        "workbuddy",
+        "doubao-work",
         "python3",
         "pdftotext",
         "ollama",
@@ -2090,6 +2663,50 @@
       result.customPath = (await resolveExecutable(prefs.cliPath)) || "";
     }
     return result;
+  }
+
+  async function detectDesktopApps() {
+    const out = { workbuddy: "", "doubao-work": "" };
+    if (!global.IOUtils?.exists) return out;
+    const home = getHomeDir();
+    const localAppData = getEnvVar("LOCALAPPDATA") || (home ? joinFsPath(home, isWindows() ? "AppData\\Local" : ".local/share") : "");
+    const candidates = isWindows()
+      ? {
+          workbuddy: [
+            localAppData ? joinFsPath(localAppData, "Programs\\WorkBuddy\\WorkBuddy.exe") : "",
+            localAppData ? joinFsPath(localAppData, "WorkBuddy\\WorkBuddy.exe") : "",
+            home ? joinFsPath(home, ".workbuddy\\mcp.json") : "",
+          ],
+          "doubao-work": [
+            localAppData ? joinFsPath(localAppData, "DoubaoWork\\Application\\DoubaoWork.exe") : "",
+            home ? joinFsPath(home, "DoubaoWork\\skills") : "",
+            home ? joinFsPath(home, "DoubaoWork") : "",
+          ],
+        }
+      : {
+          workbuddy: [
+            "/Applications/WorkBuddy.app",
+            home ? joinFsPath(home, ".workbuddy/mcp.json") : "",
+            home ? joinFsPath(home, ".workbuddy") : "",
+          ],
+          "doubao-work": [
+            "/Applications/DoubaoWork.app",
+            home ? joinFsPath(home, "DoubaoWork/skills") : "",
+            home ? joinFsPath(home, "DoubaoWork") : "",
+          ],
+        };
+    for (const [id, list] of Object.entries(candidates)) {
+      for (const p of list) {
+        if (!p) continue;
+        try {
+          if (await global.IOUtils.exists(p)) {
+            out[id] = p;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+    return out;
   }
 
   async function loadAcpMcpServers(mcpConfigPath) {
@@ -3286,7 +3903,10 @@
     isAllowedZoteroAcpTool,
     THINKING_LEVELS_BY_BACKEND,
     getThinkingOptions,
+    normalizeEffortLevel,
+    stripJsoncComments,
     mapEffortForBackend,
+    scanBackendBinding,
     listModels,
     getSearchPaths,
     buildEnvironment,
@@ -3306,14 +3926,28 @@
     parseHermesLine,
     parseStreamLine,
     parseDshYamlModels,
+    parseOmpConfigYaml,
+    parseOmpModelsYaml,
+    readClaudeSettingsInfo,
+    readClaudeSettingsModels,
+    readCodexSettingsInfo,
+    readCodexSettingsModels,
+    readZcodeSettingsInfo,
     readZcodeSettingsModels,
+    readDshSettingsInfo,
     readDshSettingsModels,
+    readGrokSettingsInfo,
     readGrokSettingsModels,
+    readPiLikeSettingsInfo,
+    readOpencodeSettingsInfo,
+    readHermesSettingsInfo,
+    readWorkbuddySettingsInfo,
     runAcpClient,
     runOpencodeAcp,
     runCodexAppServer,
     extractConciseCliError,
     detectCLIs,
+    detectDesktopApps,
     run,
     runRawProcess,
   };

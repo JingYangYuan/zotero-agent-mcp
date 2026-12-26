@@ -29,7 +29,7 @@
 
   const STRINGS = {
     "zh-CN": {
-      service: "服务", enableService: "启用服务", autosaveItem: "自动同步条目笔记",
+      service: "服务", enableService: "启用服务", autosaveItem: "自动同步缓存附件 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "留空则本地解析",
       show: "显示", hide: "隐藏", test: "测试",
       parserEngine: "解析引擎", extractImages: "提取图片", mineruOcr: "强制 OCR",
@@ -62,7 +62,7 @@
       uiLangSynced: "已切换界面语言（默认提示词已同步）",
     },
     "zh-TW": {
-      service: "服務", enableService: "啟用服務", autosaveItem: "自動同步條目筆記",
+      service: "服務", enableService: "啟用服務", autosaveItem: "自動同步快取附件 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "留空則本機解析",
       show: "顯示", hide: "隱藏", test: "測試",
       parserEngine: "解析引擎", extractImages: "擷取圖片", mineruOcr: "強制 OCR",
@@ -95,7 +95,7 @@
       uiLangSynced: "已切換介面語言（預設提示詞已同步）",
     },
     en: {
-      service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync item note",
+      service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync cache attachment (JSON)",
       fulltextSection: "Full-text parsing", mineruPlaceholder: "Empty = local parse",
       show: "Show", hide: "Hide", test: "Test",
       parserEngine: "Parser", extractImages: "Extract images", mineruOcr: "Force OCR",
@@ -128,7 +128,7 @@
       uiLangSynced: "Language updated (default prompts synced)",
     },
     ja: {
-      service: "サービス", enableService: "サービスを有効化", autosaveItem: "ノートを自動同期",
+      service: "サービス", enableService: "サービスを有効化", autosaveItem: "キャッシュ添付を自動同期 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "空欄でローカル解析",
       show: "表示", hide: "隠す", test: "テスト",
       parserEngine: "エンジン", extractImages: "画像抽出", mineruOcr: "強制 OCR",
@@ -167,6 +167,8 @@
     initialized: false,
     armedAt: 0,
     detected: {},
+    desktopApps: {},
+    bindings: {},
     showMore: false,
     toastTimer: null,
     lastTrHealth: null,
@@ -375,8 +377,8 @@
     "claude",
     "agy",
     "codex",
-    "gemini",
     "workbuddy",
+    "doubao-work",
     "pi",
     "dsh",
     "zcode",
@@ -385,14 +387,46 @@
     "omp",
   ];
 
+  function shortBindingText(info) {
+    if (!info) return "";
+    const rawModel = String(info.boundModel || "").trim();
+    const shortModel = rawModel ? rawModel.split("/").pop().replace(/^[^:]+::/, "") : "";
+    const think = String(info.boundThinking || "").trim();
+    if (!shortModel && !think) return "";
+    return [shortModel, think].filter(Boolean).join(" · ");
+  }
+
   function buildCliRow(d, path, active) {
     let row = el(XUL, "hbox", { align: "center", class: "az-client" });
     row.appendChild(el(HTML, "span", { class: "az-name" }, d.label || d.name || d.id));
-    row.appendChild(
-      el(HTML, "span", { class: "az-badge " + (path ? "ok" : "") }, path ? "已安装" : "未安装"),
-    );
+    let desktopPath = state.desktopApps && state.desktopApps[d.id] ? state.desktopApps[d.id] : "";
+    if (path) {
+      row.appendChild(
+        el(HTML, "span", { class: "az-badge ok", title: path }, "已安装"),
+      );
+    } else if (desktopPath) {
+      row.appendChild(
+        el(HTML, "span", { class: "az-badge warn", title: `${desktopPath}（当前无独立 CLI，请通过上方 MCP / Skill 连接）` }, "桌面端"),
+      );
+    } else {
+      row.appendChild(
+        el(HTML, "span", { class: "az-badge" }, "未安装"),
+      );
+    }
     if (active === d.id) {
       row.appendChild(el(HTML, "span", { class: "az-badge warn", style: "margin-left:6px" }, "默认"));
+    }
+    let bindInfo = state.bindings && state.bindings[d.id];
+    let bindText = shortBindingText(bindInfo);
+    if (bindText && (path || desktopPath)) {
+      let tip = [
+        bindInfo.boundModel ? `模型：${bindInfo.boundModel}` : "",
+        bindInfo.boundThinking ? `思考：${bindInfo.boundThinking}` : "",
+        bindInfo.source ? `来源：${bindInfo.source}` : "",
+      ].filter(Boolean).join(" | ");
+      row.appendChild(
+        el(HTML, "span", { class: "az-mono", style: "margin-left:6px;opacity:.85;min-width:0;flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px", title: tip }, bindText),
+      );
     }
     row.appendChild(el(XUL, "spacer", { flex: "1" }));
 
@@ -450,17 +484,23 @@
 
     let byId = new Map(defs.map((d) => [d.id, d]));
     let top = TOP_CLI_IDS.map((id) => byId.get(id)).filter(Boolean);
+    const rank = (a) => {
+      if (a.id === active) return 0;
+      if (state.detected[a.id]) return 1;
+      if (state.desktopApps && state.desktopApps[a.id]) return 2;
+      return 3;
+    };
     top.sort((a, b) => {
-      let aa = a.id === active ? 0 : state.detected[a.id] ? 1 : 2;
-      let ba = b.id === active ? 0 : state.detected[b.id] ? 1 : 2;
+      let aa = rank(a);
+      let ba = rank(b);
       if (aa !== ba) return aa - ba;
       return TOP_CLI_IDS.indexOf(a.id) - TOP_CLI_IDS.indexOf(b.id);
     });
 
     let rest = defs.filter((d) => !TOP_CLI_IDS.includes(d.id));
     rest.sort((a, b) => {
-      let aa = a.id === active ? 0 : state.detected[a.id] ? 1 : 2;
-      let ba = b.id === active ? 0 : state.detected[b.id] ? 1 : 2;
+      let aa = rank(a);
+      let ba = rank(b);
       if (aa !== ba) return aa - ba;
       return String(a.label || a.id).localeCompare(String(b.label || b.id));
     });
@@ -499,9 +539,28 @@
     let summary = $("az-cli-summary");
     if (summary) summary.textContent = "检测中…";
     try {
-      state.detected = await h.detectCLIs();
+      const [detected, desktopApps] = await Promise.all([
+        h.detectCLIs(),
+        typeof h.detectDesktopApps === "function" ? h.detectDesktopApps() : Promise.resolve({}),
+      ]);
+      state.detected = detected || {};
+      state.desktopApps = desktopApps || {};
       renderCLIList();
-      if (showToast) toast("本机 CLI 检测完成");
+      if (typeof h.scanBackendBinding === "function") {
+        const targets = Object.keys(state.detected).filter(
+          (id) => (state.detected[id] || (state.desktopApps && state.desktopApps[id])) && id !== "python3" && id !== "pdftotext" && id !== "customPath",
+        );
+        await Promise.allSettled(
+          targets.map(async (id) => {
+            try {
+              const info = await h.scanBackendBinding(id, { forceRefresh: Boolean(showToast) });
+              if (info) state.bindings[id] = info;
+            } catch (e) {}
+          }),
+        );
+        renderCLIList();
+      }
+      if (showToast) toast("本机 CLI 与模型绑定检测完成");
     } catch (e) {
       if (summary) summary.textContent = `检测失败：${e.message || e}`;
       showResult(`检测失败：${e.message || e}`);

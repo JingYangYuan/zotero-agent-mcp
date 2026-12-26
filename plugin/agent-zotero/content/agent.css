@@ -906,17 +906,17 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   flex-shrink: 0;
 }
 .az-select-model {
-  flex: 0 0 80px;
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 72px;
+  max-width: 168px;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 11px;
 }
 .az-select-think {
   flex: 0 0 auto;
-  max-width: 52px;
+  max-width: 76px;
   font-size: 11px;
 }
 .az-composer-bar::after {
@@ -945,16 +945,16 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   }
   #az-model {
     order: 3;
-    flex: 0 0 80px;
-    width: 80px;
-    min-width: 80px;
-    max-width: 80px;
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 96px;
+    max-width: 210px;
     text-align: left;
   }
   #az-thinking {
     order: 4;
     flex: 0 0 auto;
-    max-width: 56px;
+    max-width: 76px;
   }
   #btn-stop {
     order: 5;

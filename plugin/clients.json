@@ -96,29 +96,6 @@
       "note": "TOML 追加到 ~/.codex/config.toml（保留其它 [mcp_servers.*]）"
     },
     {
-      "id": "gemini-cli",
-      "label": "Gemini",
-      "format": "json-mcpServers",
-      "paths": {
-        "darwin": [
-          "~/.gemini/settings.json"
-        ],
-        "linux": [
-          "~/.gemini/settings.json"
-        ],
-        "win32": [
-          "%USERPROFILE%/.gemini/settings.json"
-        ]
-      },
-      "detectPaths": [
-        "~/.gemini",
-        "~/.gemini/settings.json"
-      ],
-      "skillDir": "~/.gemini/skills/zotero-agent",
-      "prefer": "npx",
-      "note": "默认沙盒无文件权限，推荐 npx 命令方式"
-    },
-    {
       "id": "antigravity",
       "label": "Antigravity",
       "format": "json-mcpServers",
@@ -165,11 +142,29 @@
         "~/.workbuddy",
         "~/.workbuddy/mcp.json",
         "%LOCALAPPDATA%/WorkBuddy",
+        "%LOCALAPPDATA%/Programs/WorkBuddy",
         "/Applications/WorkBuddy.app"
       ],
       "skillDir": "~/.workbuddy/skills/zotero-agent",
       "prefer": "node",
       "note": "合并进 ~/.workbuddy/mcp.json 的 mcpServers"
+    },
+    {
+      "id": "doubao-work",
+      "label": "豆包工作",
+      "format": "manual-app",
+      "paths": {},
+      "detectPaths": [
+        "~/DoubaoWork",
+        "~/DoubaoWork/skills",
+        "%APPDATA%/DoubaoWork",
+        "%LOCALAPPDATA%/DoubaoWork",
+        "%LOCALAPPDATA%/DoubaoWork/Application/DoubaoWork.exe",
+        "/Applications/DoubaoWork.app"
+      ],
+      "skillDir": "~/DoubaoWork/skills/zotero-agent",
+      "prefer": "node",
+      "note": "豆包工作桌面端暂未开放通用 JSON MCP 配置文件；已支持安装检测与 Skill 安装到 ~/DoubaoWork/skills/zotero-agent，也可复制配置按客户端界面手动接入。"
     },
     {
       "id": "copilot-cli",

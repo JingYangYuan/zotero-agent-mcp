@@ -227,8 +227,8 @@ await test("CLI runner builds safe claude/codex/custom specs and parses streamin
   assert.ok(claudeSpec.args.includes("--no-session-persistence"));
   assert.ok(claudeSpec.args.includes("--strict-mcp-config"));
   assert.ok(!claudeSpec.args.includes("--mcp-config"), "default mode should not attach MCP config");
-  assert.ok(claudeSpec.args.includes("--tools"));
-  assert.equal(claudeSpec.args[claudeSpec.args.indexOf("--tools") + 1], "");
+  assert.ok(claudeSpec.args.includes("--tools="), "should use --tools= so Windows Subprocess does not drop empty value");
+  assert.ok(!claudeSpec.args.includes(""), "claude args must not contain empty-string entries");
   assert.equal(claudeSpec.stdinText, "Hello");
 
   const claudeMcpSpec = Runner.buildCommandSpec({
@@ -243,7 +243,8 @@ await test("CLI runner builds safe claude/codex/custom specs and parses streamin
   });
   assert.ok(claudeMcpSpec.args.includes("--strict-mcp-config"));
   assert.equal(claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--mcp-config") + 1], "/tmp/zotero-agent-readonly.mcp.json");
-  assert.equal(claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--tools") + 1], "");
+  assert.ok(claudeMcpSpec.args.includes("--tools="));
+  assert.ok(!claudeMcpSpec.args.includes(""));
   const allowedTools = claudeMcpSpec.args[claudeMcpSpec.args.indexOf("--allowedTools") + 1];
   assert.ok(allowedTools.includes("mcp__zotero-agent__zotero_search") && !allowedTools.includes("delete") && !allowedTools.includes("add_item"));
 
@@ -3900,8 +3901,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat7&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat7 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat8&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat8 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3913,8 +3914,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat7") && agentHtml.includes("agent.js?v=0.99.0-xplat7"),
-    "agent.html must use xplat7 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat8") && agentHtml.includes("agent.js?v=0.99.0-xplat8"),
+    "agent.html must use xplat8 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -4336,6 +4337,136 @@ await test("xplat6 uses real Zotero 11 sync APIs (SYNC_STATE_TO_UPLOAD + Runner.
   assert.ok(companionJs.includes("entry.reloadFromCloud"), "sync finish observer must reload open reader tabs");
   assert.ok(!companionJs.includes("Exporter.upsertBilingualNote("), "xplat7 must not auto-write HTML child notes that hit 250KB sync limit or merge conflicts");
   assert.ok(companionJs.includes("!Exporter.hasCacheJSONAttachment(parent)"), "ensureParseJob must seed JSON cache attachment instead of HTML note");
+});
+
+await test("Agent registry drops gemini-cli, adds doubao-work + workbuddy, and live-scans bound model & thinking", async () => {
+  const os = await import("node:os");
+  const clientsJson = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin/clients.json"), "utf8"));
+  const clientIds = clientsJson.clients.map((c) => c.id);
+  assert.ok(!clientIds.includes("gemini-cli"), "clients.json must remove gemini-cli");
+  assert.ok(clientIds.includes("workbuddy"), "clients.json must include workbuddy");
+  assert.ok(clientIds.includes("doubao-work"), "clients.json must include doubao-work");
+  assert.ok(clientIds.includes("antigravity"), "clients.json must keep antigravity");
+
+  const mcpPrefs = fs.readFileSync(path.join(rootDir, "plugin/prefs.js"), "utf8");
+  assert.ok(!mcpPrefs.includes('"gemini-cli"'), "plugin/prefs.js TOP_IDS must remove gemini-cli");
+  assert.ok(mcpPrefs.includes('"doubao-work"') && mcpPrefs.includes('"workbuddy"'), "plugin/prefs.js TOP_IDS must include doubao-work & workbuddy");
+
+  const azPrefs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  assert.ok(!azPrefs.includes('"gemini"'), "preferences.js TOP_CLI_IDS must remove gemini");
+  assert.ok(azPrefs.includes('"doubao-work"') && azPrefs.includes('"workbuddy"'), "preferences.js TOP_CLI_IDS must include doubao-work & workbuddy");
+
+  const constantsSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/constants.js"), "utf8");
+  const cCtx = {};
+  vm.runInNewContext(constantsSrc, cCtx);
+  const presets = cCtx.CLICompanionConstants.CLI_PRESETS;
+  assert.ok(!presets.gemini, "CLI_PRESETS must remove gemini");
+  assert.ok(presets.workbuddy && presets["doubao-work"], "CLI_PRESETS must include workbuddy and doubao-work");
+
+  // Build temp home simulating all major agent configs
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "az-live-scan-"));
+  try {
+    const write = (rel, content) => {
+      const fp = path.join(tmpHome, rel);
+      fs.mkdirSync(path.dirname(fp), { recursive: true });
+      fs.writeFileSync(fp, content, "utf8");
+    };
+    write(".claude/settings.json", JSON.stringify({
+      model: "opencode-go/deepseek-v4.1-flash[1m]",
+      env: {
+        CLAUDE_CODE_EFFORT_LEVEL: "max",
+        ANTHROPIC_REASONING_MODEL: "deepseek-v4-flash",
+      },
+      modelPicker: {
+        options: [{ model: "auto/glm-5.3-flash[1m]", label: "GLM-5.3-Flash" }],
+      },
+    }));
+    write(".codex/config.toml", 'model = "gpt-6-astra"\nmodel_reasoning_effort = "low"\n[mcp_servers]\n');
+    write(".codex/model-catalogs/custom.json", JSON.stringify({
+      models: [{
+        slug: "gpt-6-astra",
+        display_name: "GPT-6 Astra",
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+      }],
+    }));
+    write(".pi/agent/settings.json", JSON.stringify({
+      defaultProvider: "magpie",
+      defaultModel: "opencode-go/deepseek-v4.1-flash",
+      defaultThinkingLevel: "max",
+      enabledModels: ["magpie/opencode-go/deepseek-v4.1-flash"],
+    }));
+    write(".omp/agent/config.yml", "modelRoles:\n  default: magpie/opencode-go/deepseek-v4.1-flash\n  plan: zhipu/glm-5.3:max\n");
+    write(".omp/agent/models.yml", "providers:\n  google-antigravity:\n    modelOverrides:\n      gemini-3.8-flash:\n        thinking:\n          efforts:\n            - \"low\"\n            - \"high\"\n");
+    write(".config/opencode/opencode.jsonc", '{\n  // comment with http://example.com\n  "model": "magpie/opencode-go/deepseek-v4.1-flash",\n  "providers": {\n    "magpie": { "name": "magpie", },\n  },\n}\n');
+    write(".grok/config.toml", '[models]\ndefault = "magpie/auto/glm-5.3-flash"\n[model."magpie/auto/glm-5.3-flash"]\nname = "GLM-5.3-Flash"\nreasoning_efforts = ["low", "high", "max"]\n');
+    write(".dsh/profiles/desktop/cordis.patch.yml", '- id: llm-pi-ai\n  config:\n    providers:\n      magpie:\n        models:\n          - id: auto/glm-5.3-flash\n            name: GLM-5.3-Flash\n            reasoningEfforts:\n              low: low\n              high: high\n              max: max\n- id: agent-default-model\n  config:\n    provider: magpie\n    model: "auto/glm-5.3-flash"\n');
+    write(".workbuddy/settings.json", JSON.stringify({ variantModels: { lite: "hy4flash-free" } }));
+    write(".config/magpie/applied.json", JSON.stringify({ agy: { fields: { model: "Gemini 4 Hydrogen (XHigh)" } } }));
+
+    const runnerSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
+    const rCtx = {
+      CLICompanionConstants: cCtx.CLICompanionConstants,
+      process: { platform: "win32", env: { USERPROFILE: tmpHome, HOME: tmpHome, APPDATA: path.join(tmpHome, "AppData/Roaming"), LOCALAPPDATA: path.join(tmpHome, "AppData/Local") } },
+      IOUtils: {
+        exists: async (p) => fs.existsSync(p),
+        readUTF8: async (p) => fs.readFileSync(p, "utf8"),
+        getChildren: async (p) => fs.readdirSync(p).map((n) => path.join(p, n)),
+      },
+      TextDecoder,
+      TextEncoder,
+      setTimeout,
+      clearTimeout,
+    };
+    vm.runInNewContext(runnerSrc, rCtx);
+    const R = rCtx.CLICompanionRunner;
+
+    // JSONC stripping preserves URLs and strips comments + trailing commas
+    const stripped = R.stripJsoncComments('{\n // comment\n "url": "http://127.0.0.1:3425/v1", /* block */\n}');
+    assert.deepEqual(JSON.parse(stripped), { url: "http://127.0.0.1:3425/v1" });
+
+    const claude1 = await R.scanBackendBinding("claude");
+    assert.equal(claude1.boundModel, "opencode-go/deepseek-v4.1-flash[1m]");
+    assert.equal(claude1.boundThinking, "max");
+
+    // Mutate settings.json and ensure live re-scan immediately reflects new binding (no stale cache)
+    write(".claude/settings.json", JSON.stringify({ model: "claude-opus-4-6", env: { CLAUDE_CODE_EFFORT_LEVEL: "low" } }));
+    const claude2 = await R.scanBackendBinding("claude");
+    assert.equal(claude2.boundModel, "claude-opus-4-6");
+    assert.equal(claude2.boundThinking, "low");
+
+    const codex = await R.scanBackendBinding("codex");
+    assert.equal(codex.boundModel, "gpt-6-astra");
+    assert.equal(codex.boundThinking, "low");
+    assert.deepEqual(Array.from(codex.thinkingOptions), ["", "low", "medium", "high"]);
+
+    const pi = await R.scanBackendBinding("pi");
+    assert.equal(pi.boundModel, "magpie/opencode-go/deepseek-v4.1-flash");
+    assert.equal(pi.boundThinking, "max");
+
+    const omp = await R.scanBackendBinding("omp");
+    assert.equal(omp.boundModel, "magpie/opencode-go/deepseek-v4.1-flash");
+    assert.deepEqual(Array.from(omp.modelEfforts["google-antigravity/gemini-3.8-flash"]), ["low", "high"]);
+
+    const oc = await R.scanBackendBinding("opencode");
+    assert.equal(oc.boundModel, "magpie/opencode-go/deepseek-v4.1-flash");
+
+    const grok = await R.scanBackendBinding("grok");
+    assert.equal(grok.boundModel, "magpie/auto/glm-5.3-flash");
+    assert.deepEqual(Array.from(grok.thinkingOptions), ["", "low", "high", "max"]);
+
+    const dsh = await R.scanBackendBinding("dsh");
+    assert.equal(dsh.boundModel, "magpie::auto/glm-5.3-flash");
+    assert.deepEqual(Array.from(dsh.thinkingOptions), ["", "low", "high", "max"]);
+
+    const wb = await R.scanBackendBinding("workbuddy");
+    assert.equal(wb.boundModel, "hy4flash-free");
+
+    const agy = await R.scanBackendBinding("agy");
+    assert.equal(agy.boundModel, "Gemini 4 Hydrogen (XHigh)");
+    assert.equal(agy.boundThinking, "xhigh");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

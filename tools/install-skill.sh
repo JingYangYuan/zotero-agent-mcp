@@ -78,7 +78,8 @@ else
 ~/.claude/skills/zotero-agent
 ~/.codex/skills/zotero-agent
 ~/.cursor/skills/zotero-agent
-~/.gemini/skills/zotero-agent
+~/.workbuddy/skills/zotero-agent
+~/DoubaoWork/skills/zotero-agent
 ~/.zcode/skills/zotero-agent
 ~/.pi/agent/skills/zotero-agent
 EOF

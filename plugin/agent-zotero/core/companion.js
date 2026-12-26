@@ -574,7 +574,11 @@
   }
 
   function reconcileBackendModelPrefs() {
-    const curBackend = String(Prefs.get("cliBackend") || "claude").trim() || "claude";
+    let curBackend = String(Prefs.get("cliBackend") || "claude").trim() || "claude";
+    if (curBackend === "gemini" || curBackend === "gemini-cli") {
+      curBackend = "claude";
+      Prefs.set("cliBackend", curBackend);
+    }
     const mMap = getBackendMap("backendModelsJson");
     if (Object.keys(mMap).length > 0) {
       const expected = Object.prototype.hasOwnProperty.call(mMap, curBackend) ? String(mMap[curBackend] || "").trim() : "";
@@ -3902,15 +3906,24 @@
         });
         return { ok: true, title: cleanTitle };
       },
-      async listModels(backend) {
+      async listModels(backend, opts = {}) {
         const prefs = Prefs.getAll();
         const b = backend || prefs.cliBackend || "claude";
-        const models = await Runner.listModels(b, prefs);
+        const info = typeof Runner.scanBackendBinding === "function"
+          ? await Runner.scanBackendBinding(b, prefs, opts)
+          : { models: await Runner.listModels(b, prefs, opts), boundModel: "", boundThinking: "", modelEfforts: {}, source: "", thinkingOptions: Runner.getThinkingOptions(b) };
+        const selectedModel = getEffectiveModel(prefs, b);
+        const selectedThinking = getEffectiveThinking(prefs, b);
+        const effModelForOptions = selectedModel || info.boundModel || "";
         return {
-          models,
-          thinkingOptions: Runner.getThinkingOptions(b),
-          selectedModel: getEffectiveModel(prefs, b),
-          selectedThinking: getEffectiveThinking(prefs, b),
+          models: info.models,
+          thinkingOptions: Runner.getThinkingOptions(b, effModelForOptions, info.modelEfforts),
+          selectedModel,
+          selectedThinking,
+          boundModel: info.boundModel || "",
+          boundThinking: info.boundThinking || "",
+          modelEfforts: info.modelEfforts || {},
+          source: info.source || "",
         };
       },
       setModelForBackend(backend, model) {
@@ -5054,7 +5067,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat7&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat8&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -7155,6 +7168,11 @@
       }
     },
     detectCLIs: () => Runner.detectCLIs(Prefs.getAll()),
+    detectDesktopApps: () => (typeof Runner.detectDesktopApps === "function" ? Runner.detectDesktopApps() : Promise.resolve({})),
+    scanBackendBinding: (backend, opts = {}) =>
+      typeof Runner.scanBackendBinding === "function"
+        ? Runner.scanBackendBinding(backend, Prefs.getAll(), opts)
+        : Promise.resolve({ backend, models: [], boundModel: "", boundThinking: "", modelEfforts: {}, thinkingOptions: [""], source: "" }),
     testCLI: (prompt, backendOverride) => {
       const labels = getPromptLabels();
       return Runner.run({
