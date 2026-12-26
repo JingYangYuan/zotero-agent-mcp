@@ -816,7 +816,7 @@
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             pushAgentPanelUpdate(parent, null, { citeIndex });
           }
-          syncFulltextNoteIfEnabled(parent, itemKey, nextDoc, syncedTr).catch(() => {});
+          syncFulltextNoteIfEnabled(parent, itemKey, nextDoc, syncedTr, null, { forceDoc: true }).catch(() => {});
         } else {
           emitToTab(itemKey, "status", { text: "" });
         }
@@ -835,7 +835,7 @@
     return job;
   }
 
-  async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null) {
+  async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null, opts = {}) {
     if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (Prefs.get("autoSaveTranslationToItem") === false) return null;
     if (!Exporter) return null;
@@ -850,6 +850,7 @@
           trFile,
           glossary: gl,
           glFile,
+          forceDoc: Boolean(opts && opts.forceDoc),
         }).catch(() => null);
       }
       if (typeof Exporter.upsertBilingualNote === "function") {
@@ -885,14 +886,20 @@
       }
     }
 
-    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON, or seed cloud JSON if missing
+    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON (and upgrade doc if cloud is structurally better), or seed cloud JSON if missing
     if (local && Array.isArray(local.blocks) && local.blocks.length) {
       if (hasCloudJson && typeof Exporter.restoreCacheFromAttachment === "function") {
         const synced = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
           targetTrFile: trFile,
           targetGlFile: glFile,
           translationsOnly: true,
+          upgradeIfBetter: true,
+          localDoc: local,
         });
+        if (synced && synced.docUpgraded && synced.doc && Array.isArray(synced.doc.blocks) && synced.doc.blocks.length) {
+          cacheDocAndIndex(itemKey, synced.doc);
+          return { doc: synced.doc, source: "cache-attachment", restoredFiles: synced.restoredFiles || ["doc.json"] };
+        }
         if (synced && Array.isArray(synced.restoredFiles) && synced.restoredFiles.length > 0) {
           return { doc: local, source: "cache-attachment-tr", restoredFiles: synced.restoredFiles };
         }
@@ -1064,7 +1071,7 @@
           const citeIndex = cacheDocAndIndex(itemKey, finalDoc);
           emitToTab(itemKey, "doc-ready", finalDoc);
           broadcastAnnotationsForItem(parent, attachment).catch(() => {});
-          syncFulltextNoteIfEnabled(parent, itemKey, finalDoc).catch(() => {});
+          syncFulltextNoteIfEnabled(parent, itemKey, finalDoc, null, null, { forceDoc: Boolean(force) }).catch(() => {});
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             const patch = { citeIndex };
             if (!isAnySessionRunning(itemKey)) {
@@ -4999,7 +5006,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat4&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat5&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -6007,7 +6014,7 @@
         cacheDocAndIndex(itemKey, cleaned);
         emitToTab(itemKey, "doc-ready", cleaned);
         broadcastAnnotationsForItem(parent, attachment).catch(() => {});
-        syncFulltextNoteIfEnabled(parent, itemKey, cleaned, cachedTranslations, cachedGlossary).catch(() => {});
+        syncFulltextNoteIfEnabled(parent, itemKey, cleaned, cachedTranslations, cachedGlossary, { forceDoc: true }).catch(() => {});
         return { doc: cleaned, stats: cleaned.cleanStats || {} };
       },
 

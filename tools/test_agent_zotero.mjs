@@ -3900,8 +3900,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat4&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat4 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat5&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat5 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3913,8 +3913,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat4") && agentHtml.includes("agent.js?v=0.99.0-xplat4"),
-    "agent.html must use xplat4 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat5") && agentHtml.includes("agent.js?v=0.99.0-xplat5"),
+    "agent.html must use xplat5 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -4094,6 +4094,142 @@ await test("Lossless agent-zotero-cache.json attachment round-trips exact blocks
   assert.ok(companionJs.includes("Exporter.hasCacheJSONAttachment(parent)"), "isItemParseCached must check JSON cache attachment");
   assert.ok(companionJs.includes("async function ensureCacheRestoredFromCloud("), "companion.js must define ensureCacheRestoredFromCloud");
   assert.ok(companionJs.includes("Exporter.upsertCacheJSONAttachment("), "syncFulltextNoteIfEnabled must upsert JSON cache attachment");
+});
+
+await test("xplat5 conflict guard prevents smaller/older doc from overwriting better cloud doc while merging translations & glossary", async () => {
+  const files = new Map();
+  let attSeq = 1;
+  let resetCount = 0;
+  const attItems = new Map();
+  const parentItem = {
+    id: 202,
+    key: "T4CONF01",
+    getAttachments: () => Array.from(attItems.keys()),
+  };
+  const sb = loadPluginSandbox();
+  sb.PathUtils = {
+    join: (...parts) => parts.join("/"),
+  };
+  sb.IOUtils = {
+    makeDirectory: async () => {},
+    exists: async (p) => files.has(p),
+    writeUTF8: async (p, content) => { files.set(p, String(content)); },
+    readUTF8: async (p) => {
+      if (!files.has(p)) throw new Error("ENOENT: " + p);
+      return files.get(p);
+    },
+    getChildren: async (dir) => {
+      const prefix = dir.endsWith("/") ? dir : dir + "/";
+      return Array.from(files.keys()).filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/"));
+    },
+  };
+  sb.Zotero.Profile = { dir: "/tmp/az-xplat5" };
+  sb.Zotero.Items = { get: (id) => attItems.get(id) || null };
+  sb.Zotero.Sync = { Storage: { Local: { resetFileSyncState: async () => { resetCount++; } } } };
+  sb.Zotero.Attachments = {
+    importFromFile: async ({ file, parentItemID, title }) => {
+      const id = 600 + attSeq++;
+      const storedPath = `/tmp/az-xplat5/storage/ATT${id}/${title}`;
+      files.set(storedPath, files.get(file));
+      const tags = new Set();
+      const att = {
+        id,
+        key: `ATT${id}`,
+        parentItemID,
+        attachmentFilename: title,
+        isAttachment: () => true,
+        getField: (f) => (f === "title" ? title : ""),
+        getFilePathAsync: async () => storedPath,
+        addTag: (t) => tags.add(t),
+        hasTag: (t) => tags.has(t),
+        saveTx: async () => {},
+      };
+      attItems.set(id, att);
+      return att;
+    },
+  };
+  const exp = sb.CLICompanionExporter;
+  const makeCache = (name) => ({
+    getItemDir: (k) => `/tmp/${name}/${k}`,
+    readJSON: async (k, f, fb) => {
+      const p = `/tmp/${name}/${k}/${f}`;
+      return files.has(p) ? JSON.parse(files.get(p)) : fb;
+    },
+    writeJSON: async (k, f, v) => {
+      files.set(`/tmp/${name}/${k}/${f}`, JSON.stringify(v));
+    },
+  });
+
+  // Ranking sanity checks
+  assert.ok(exp.docQualityRank({ engine: "mineru", blocks: [{ id: "b1" }] }) > exp.docQualityRank({ engine: "pymupdf", blocks: [{ id: "b1" }] }));
+  assert.ok(exp.docQualityRank({ engine: "pymupdf", blocks: [{ id: "b1" }] }) > exp.docQualityRank({ engine: "mineru", restoredFromNote: true, blocks: [{ id: "b1" }] }));
+  const winDoc = {
+    engine: "mineru",
+    autoCleanedVersion: 2,
+    parsedAt: 1000,
+    blocks: Array.from({ length: 166 }, (_, i) => ({ id: `b${i + 1}`, page: 1, type: "paragraph", text: `win ${i}`, md: `win ${i}` })),
+  };
+  const macOlderDoc = {
+    engine: "mineru",
+    autoCleanedVersion: 2,
+    parsedAt: 5000, // newer clock, but fewer blocks (163 < 166)!
+    blocks: Array.from({ length: 163 }, (_, i) => ({ id: `b${i + 1}`, page: 1, type: "paragraph", text: `mac ${i}`, md: `mac ${i}` })),
+  };
+  assert.equal(exp.compareCacheDocs(macOlderDoc, 5000, winDoc, 1000), -1, "163 blocks must lose to 166 blocks even with newer timestamp");
+  assert.equal(exp.compareCacheDocs(winDoc, 1000, macOlderDoc, 5000, { structuralOnly: true }), 1, "structuralOnly must prefer 166 over 163");
+
+  // Windows uploads 166-block cloud doc + 2 translations + 1 glossary term
+  const cacheWin = makeCache("az5-win");
+  await cacheWin.writeJSON("T4CONF01", "translations.json", { b1: "W1", b2: "W2" });
+  await cacheWin.writeJSON("T4CONF01", "glossary.json", [{ term: "automation", translation: "自动化" }]);
+  await exp.upsertCacheJSONAttachment(parentItem, "T4CONF01", winDoc, cacheWin);
+  assert.equal(attItems.size, 1);
+
+  // Mac (with 163-block local doc + extra translation b3 + extra glossary term) pushes WITHOUT forceDoc
+  const cacheMac = makeCache("az5-mac");
+  await cacheMac.writeJSON("T4CONF01", "translations.json", { b2: "M2", b3: "M3" });
+  await cacheMac.writeJSON("T4CONF01", "glossary.json", [{ term: "polarization", translation: "极化" }]);
+  await exp.upsertCacheJSONAttachment(parentItem, "T4CONF01", macOlderDoc, cacheMac);
+
+  const cloudAtt = exp.findExistingCacheAttachment(parentItem);
+  const cloudBundle = JSON.parse(files.get(await cloudAtt.getFilePathAsync()));
+  assert.equal(cloudBundle.doc.blocks.length, 166, "cloud 166-block doc MUST NOT be overwritten by Mac 163-block doc");
+  assert.equal(cloudBundle.translationsByLang["translations.json"].b1, "W1", "must keep Windows-only translation b1");
+  assert.equal(cloudBundle.translationsByLang["translations.json"].b3, "M3", "must merge Mac-only translation b3");
+  assert.equal(cloudBundle.glossaryByLang["glossary.json"].length, 2, "must union glossary entries from both machines");
+  assert.equal(resetCount, 1, "merged translations/glossary must update cloud attachment");
+
+  // Repeating identical Mac push must NOT trigger resetFileSyncState again
+  await exp.upsertCacheJSONAttachment(parentItem, "T4CONF01", macOlderDoc, cacheMac);
+  assert.equal(resetCount, 1, "identical merged bundle must skip redundant rewrite");
+
+  // upgradeIfBetter upgrades Mac local 163-block doc -> 166-block cloud doc and pulls b1 + automation
+  const upgraded = await exp.restoreCacheFromAttachment(parentItem, "T4CONF01", cacheMac, {
+    translationsOnly: true,
+    upgradeIfBetter: true,
+    localDoc: macOlderDoc,
+  });
+  assert.equal(upgraded.docUpgraded, true, "upgradeIfBetter must upgrade 163 -> 166");
+  assert.equal(upgraded.doc.blocks.length, 166);
+  assert.equal((await cacheMac.readJSON("T4CONF01", "doc.json", null)).blocks.length, 166);
+  assert.equal((await cacheMac.readJSON("T4CONF01", "translations.json", {})).b1, "W1");
+
+  // Structurally tied doc with upgradeIfBetter must NOT rewrite doc.json
+  const tiedRes = await exp.restoreCacheFromAttachment(parentItem, "T4CONF01", cacheMac, {
+    translationsOnly: true,
+    upgradeIfBetter: true,
+    localDoc: upgraded.doc,
+  });
+  assert.equal(tiedRes.docUpgraded, false, "structurally equal doc must not churn doc.json");
+
+  // Explicit forceDoc replaces cloud doc intentionally (e.g., manual force re-parse / AI clean)
+  await exp.upsertCacheJSONAttachment(parentItem, "T4CONF01", macOlderDoc, cacheMac, { forceDoc: true });
+  const forcedBundle = JSON.parse(files.get(await cloudAtt.getFilePathAsync()));
+  assert.equal(forcedBundle.doc.blocks.length, 163, "forceDoc:true must allow intentional replacement");
+
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(companionJs.includes("upgradeIfBetter: true"), "companion.js must pass upgradeIfBetter: true");
+  assert.ok(companionJs.includes("forceDoc: Boolean(opts && opts.forceDoc)"), "syncFulltextNoteIfEnabled must forward forceDoc");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);
