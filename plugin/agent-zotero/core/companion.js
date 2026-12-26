@@ -838,17 +838,80 @@
   async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null) {
     if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (Prefs.get("autoSaveTranslationToItem") === false) return null;
-    if (!Exporter || typeof Exporter.upsertBilingualNote !== "function") return null;
+    if (!Exporter) return null;
     try {
       const { trFile, glFile, lang } = getLangCacheFiles();
       const skip = shouldSkipTranslationForDoc(doc, lang);
       const tr = skip ? {} : translations !== null ? translations : await Cache.readJSON(itemKey, trFile, {});
       const gl = glossary !== null ? glossary : await Cache.readJSON(itemKey, glFile, []);
-      return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
+      if (typeof Exporter.upsertCacheJSONAttachment === "function") {
+        await Exporter.upsertCacheJSONAttachment(parent, itemKey, doc, Cache, {
+          translations: skip ? null : tr,
+          trFile,
+          glossary: gl,
+          glFile,
+        }).catch(() => null);
+      }
+      if (typeof Exporter.upsertBilingualNote === "function") {
+        return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
+      }
+      return null;
     } catch (e) {
       try { global.Zotero.logError(e); } catch (_) {}
       return null;
     }
+  }
+
+  async function ensureCacheRestoredFromCloud(parent, itemKey, prefs) {
+    if (!parent || !itemKey || !Exporter) return null;
+    const { trFile, glFile } = getLangCacheFiles((prefs && prefs.targetLang) || Prefs.get("targetLang"));
+    let local = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+    const hasCloudJson =
+      typeof Exporter.hasCacheJSONAttachment === "function" && Exporter.hasCacheJSONAttachment(parent);
+
+    // 1. Missing local cache, OR local cache was lossily restored from HTML note while lossless JSON attachment exists
+    if (
+      hasCloudJson &&
+      typeof Exporter.restoreCacheFromAttachment === "function" &&
+      (!local || local.restoredFromNote)
+    ) {
+      const restored = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
+        targetTrFile: trFile,
+        targetGlFile: glFile,
+      });
+      if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
+        cacheDocAndIndex(itemKey, restored.doc);
+        return { doc: restored.doc, source: "cache-attachment", restoredFiles: restored.restoredFiles || [] };
+      }
+    }
+
+    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON, or seed cloud JSON if missing
+    if (local && Array.isArray(local.blocks) && local.blocks.length) {
+      if (hasCloudJson && typeof Exporter.restoreCacheFromAttachment === "function") {
+        const synced = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
+          targetTrFile: trFile,
+          targetGlFile: glFile,
+          translationsOnly: true,
+        });
+        if (synced && Array.isArray(synced.restoredFiles) && synced.restoredFiles.length > 0) {
+          return { doc: local, source: "cache-attachment-tr", restoredFiles: synced.restoredFiles };
+        }
+      } else if (!hasCloudJson && !local.restoredFromNote && typeof Exporter.upsertCacheJSONAttachment === "function") {
+        // Lazily upgrade pre-xplat4 local caches into lossless WebDAV-synced JSON attachments
+        syncFulltextNoteIfEnabled(parent, itemKey, local).catch(() => {});
+      }
+      return { doc: local, source: "local", restoredFiles: [] };
+    }
+
+    // 3. Fallback: restore from legacy synced [Agent-Zotero] HTML child note
+    if (!local && typeof Exporter.restoreCacheFromFulltextNote === "function") {
+      const restored = await Exporter.restoreCacheFromFulltextNote(parent, itemKey, Cache, { trFile, glFile });
+      if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
+        cacheDocAndIndex(itemKey, restored.doc);
+        return { doc: restored.doc, source: "note", restoredFiles: ["doc.json"] };
+      }
+    }
+    return null;
   }
 
   async function maybeRepairCachedDoc(parent, itemKey, doc) {
@@ -949,12 +1012,16 @@
 
     if (!force) {
       let cached = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
-      if (!cached && Exporter && typeof Exporter.restoreCacheFromFulltextNote === "function") {
-        const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
-        const restored = await Exporter.restoreCacheFromFulltextNote(parent, itemKey, Cache, { trFile, glFile });
-        if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
-          cached = restored.doc;
-          cacheDocAndIndex(itemKey, cached);
+      const cloudRes = await ensureCacheRestoredFromCloud(parent, itemKey, prefs);
+      if (cloudRes && cloudRes.doc) {
+        cached = cloudRes.doc;
+        if (cloudRes.source === "cache-attachment") {
+          emitToTab(itemKey, "status", { text: "已从云同步 JSON 缓存无损恢复全文与译文" });
+          pushBgStatusToPanel(parent, "已从云同步 JSON 恢复缓存");
+        } else if (cloudRes.source === "cache-attachment-tr") {
+          emitToTab(itemKey, "status", { text: "已从云同步 JSON 补全译文与术语缓存" });
+          pushBgStatusToPanel(parent, "已从云同步 JSON 补全译文");
+        } else if (cloudRes.source === "note") {
           emitToTab(itemKey, "status", { text: "已从同步笔记恢复全文与译文缓存" });
           pushBgStatusToPanel(parent, "已从同步笔记恢复缓存");
         }
@@ -1270,8 +1337,11 @@
     if (cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
       return true;
     }
-    // Cross-machine Zotero cloud sync: recognize synced [Agent-Zotero] child notes so other machines never re-scan.
+    // Cross-machine Zotero cloud sync: prefer lossless agent-zotero-cache.json attachment, fallback to synced child note.
     if (Exporter) {
+      if (typeof Exporter.hasCacheJSONAttachment === "function" && Exporter.hasCacheJSONAttachment(parent)) {
+        return true;
+      }
       if (typeof Exporter.getFulltextNoteMeta === "function") {
         const meta = Exporter.getFulltextNoteMeta(parent);
         if (meta) {
@@ -4929,7 +4999,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat3&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat4&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -5849,7 +5919,11 @@
       },
       async getInitialState() {
         const prefs = Prefs.getAll();
-        cachedDoc = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+        const cloudRes = await ensureCacheRestoredFromCloud(parent, itemKey, prefs);
+        cachedDoc =
+          (cloudRes && cloudRes.doc) ||
+          state.docMemory.get(itemKey) ||
+          (await Cache.readJSON(itemKey, "doc.json", null));
         if (cachedDoc && Array.isArray(cachedDoc.blocks)) {
           cachedDoc = await maybeRepairCachedDoc(parent, itemKey, cachedDoc);
           cacheDocAndIndex(itemKey, cachedDoc);

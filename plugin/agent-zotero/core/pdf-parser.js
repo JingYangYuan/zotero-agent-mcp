@@ -158,6 +158,7 @@
 
   function isCacheCompatible(cached, mode, hasMineruKey) {
     if (!cached || !Array.isArray(cached.blocks) || !cached.blocks.length) return false;
+    if (cached.restoredFromCacheAttachment) return true;
     if (cached.restoredFromNote) return true;
     const eng = String(cached.engine || "");
     if (mode === "mineru" && hasMineruKey) {

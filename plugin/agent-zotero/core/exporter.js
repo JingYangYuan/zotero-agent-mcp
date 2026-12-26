@@ -254,6 +254,9 @@
   }
 
   const FULLTEXT_NOTE_TAG = "Agent-Zotero-Fulltext";
+  const CACHE_JSON_FILENAME = "agent-zotero-cache.json";
+  const CACHE_JSON_TAG = "Agent-Zotero-Cache";
+  const CACHE_SCHEMA_VERSION = 1;
 
   function buildBilingualNoteHTML(item, doc, translations = {}, glossary = []) {
     const title = getItemTitle(item);
@@ -636,8 +639,300 @@
     }
   }
 
+  function findExistingCacheAttachment(parentItem) {
+    try {
+      if (!parentItem || typeof parentItem.getAttachments !== "function" || !global.Zotero?.Items?.get) {
+        return null;
+      }
+      const ids = parentItem.getAttachments() || [];
+      for (const id of ids) {
+        const att = global.Zotero.Items.get(id);
+        if (!att || att.deleted || (typeof att.isAttachment === "function" && !att.isAttachment())) continue;
+        const hasTag = typeof att.hasTag === "function" && att.hasTag(CACHE_JSON_TAG);
+        const title = typeof att.getField === "function" ? String(att.getField("title") || "") : "";
+        const fname = String(att.attachmentFilename || "");
+        if (hasTag || title === CACHE_JSON_FILENAME || fname === CACHE_JSON_FILENAME) {
+          return att;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function hasCacheJSONAttachment(parentItem) {
+    return Boolean(findExistingCacheAttachment(parentItem));
+  }
+
+  function sanitizeDocForCloud(doc) {
+    if (!doc || typeof doc !== "object") return null;
+    const out = Object.assign({}, doc);
+    delete out.pdfPath;
+    if (Array.isArray(out.blocks) && out.blocks.length > 0) {
+      delete out.markdown;
+    }
+    delete out.restoredFromNote;
+    delete out.restoredFromCacheAttachment;
+    return out;
+  }
+
+  function buildCacheBundle(parentItem, itemKey, doc, { translationsByLang = {}, glossaryByLang = {}, annotationsMap = null } = {}) {
+    const cleanDoc = sanitizeDocForCloud(doc);
+    if (!cleanDoc || !Array.isArray(cleanDoc.blocks) || !cleanDoc.blocks.length) return null;
+    const bundle = {
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      itemKey: itemKey || cleanDoc.itemKey || (parentItem && parentItem.key) || "",
+      updatedAt: Date.now(),
+      doc: cleanDoc,
+      translationsByLang: translationsByLang && typeof translationsByLang === "object" ? translationsByLang : {},
+      glossaryByLang: glossaryByLang && typeof glossaryByLang === "object" ? glossaryByLang : {},
+    };
+    if (annotationsMap && typeof annotationsMap === "object" && Object.keys(annotationsMap).length > 0) {
+      bundle.annotationsMap = annotationsMap;
+    }
+    return bundle;
+  }
+
+  function bundleSignature(bundle) {
+    if (!bundle) return "";
+    const copy = Object.assign({}, bundle);
+    delete copy.updatedAt;
+    return JSON.stringify(copy);
+  }
+
+  async function collectLocalCacheMaps(itemKey, cache, { translations = null, trFile = "translations.json", glossary = null, glFile = "glossary.json" } = {}) {
+    const translationsByLang = {};
+    const glossaryByLang = {};
+    let annotationsMap = null;
+    try {
+      if (cache && typeof cache.getItemDir === "function" && global.IOUtils?.getChildren && global.IOUtils?.exists) {
+        const dir = cache.getItemDir(itemKey);
+        if (await global.IOUtils.exists(dir)) {
+          const children = await global.IOUtils.getChildren(dir);
+          for (const p of children || []) {
+            const name = String(p || "").split(/[\\/]/).pop();
+            if (/^translations(?:\.[^.]+)?\.json$/.test(name)) {
+              const data = await cache.readJSON(itemKey, name, null);
+              if (data && typeof data === "object" && Object.keys(data).length > 0) {
+                translationsByLang[name] = data;
+              }
+            } else if (/^glossary(?:\.[^.]+)?\.json$/.test(name)) {
+              const data = await cache.readJSON(itemKey, name, null);
+              if (Array.isArray(data) && data.length > 0) {
+                glossaryByLang[name] = data;
+              }
+            } else if (name === "annotations-map.json") {
+              const data = await cache.readJSON(itemKey, name, null);
+              if (data && typeof data === "object" && Object.keys(data).length > 0) {
+                annotationsMap = data;
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    if (translations && typeof translations === "object" && Object.keys(translations).length > 0) {
+      translationsByLang[trFile] = translations;
+    } else if (!translationsByLang[trFile] && cache && typeof cache.readJSON === "function") {
+      const fallbackTr = await cache.readJSON(itemKey, trFile, null);
+      if (fallbackTr && typeof fallbackTr === "object" && Object.keys(fallbackTr).length > 0) {
+        translationsByLang[trFile] = fallbackTr;
+      }
+    }
+    if (Array.isArray(glossary) && glossary.length > 0) {
+      glossaryByLang[glFile] = glossary;
+    } else if (!glossaryByLang[glFile] && cache && typeof cache.readJSON === "function") {
+      const fallbackGl = await cache.readJSON(itemKey, glFile, null);
+      if (Array.isArray(fallbackGl) && fallbackGl.length > 0) {
+        glossaryByLang[glFile] = fallbackGl;
+      }
+    }
+    if (!annotationsMap && cache && typeof cache.readJSON === "function") {
+      const fallbackMap = await cache.readJSON(itemKey, "annotations-map.json", null);
+      if (fallbackMap && typeof fallbackMap === "object" && Object.keys(fallbackMap).length > 0) {
+        annotationsMap = fallbackMap;
+      }
+    }
+    return { translationsByLang, glossaryByLang, annotationsMap };
+  }
+
+  async function upsertCacheJSONAttachment(parentItem, itemKey, doc, cache, opts = {}) {
+    if (!parentItem || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
+    if (!global.Zotero?.Attachments?.importFromFile && !findExistingCacheAttachment(parentItem)) return null;
+    try {
+      const maps = await collectLocalCacheMaps(itemKey, cache, opts);
+      const bundle = buildCacheBundle(parentItem, itemKey, doc, maps);
+      if (!bundle) return null;
+      const jsonText = JSON.stringify(bundle);
+      const nextSig = bundleSignature(bundle);
+
+      const existing = findExistingCacheAttachment(parentItem);
+      if (existing) {
+        let fp = "";
+        try {
+          fp = typeof existing.getFilePathAsync === "function" ? await existing.getFilePathAsync() : "";
+        } catch (e) {}
+        if (fp) {
+          try {
+            if (global.IOUtils?.exists && (await global.IOUtils.exists(fp))) {
+              const prevRaw = await global.IOUtils.readUTF8(fp);
+              const prevBundle = JSON.parse(prevRaw);
+              if (bundleSignature(prevBundle) === nextSig) {
+                return existing;
+              }
+            }
+          } catch (e) {}
+          await global.IOUtils.writeUTF8(fp, jsonText);
+          try {
+            if (global.Zotero.Sync?.Storage?.Local?.resetFileSyncState) {
+              await global.Zotero.Sync.Storage.Local.resetFileSyncState(existing);
+            }
+          } catch (e) {}
+          if (typeof existing.addTag === "function") {
+            existing.addTag("Agent-Zotero");
+            existing.addTag(CACHE_JSON_TAG);
+          }
+          if (typeof existing.saveTx === "function") {
+            await existing.saveTx();
+          }
+          return existing;
+        }
+        // Existing attachment record is synced from another machine but file not downloaded yet — avoid overwriting blindly.
+        return existing;
+      }
+
+      const att = await saveChildAttachment(parentItem, CACHE_JSON_FILENAME, jsonText, "application/json");
+      if (att) {
+        try {
+          if (typeof att.addTag === "function") {
+            att.addTag("Agent-Zotero");
+            att.addTag(CACHE_JSON_TAG);
+          }
+          if (typeof att.saveTx === "function") {
+            await att.saveTx();
+          }
+        } catch (e) {}
+      }
+      return att;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function mergeTranslationMaps(localTr, cloudTr) {
+    const out = Object.assign({}, localTr && typeof localTr === "object" ? localTr : {});
+    let changed = false;
+    for (const [k, v] of Object.entries(cloudTr && typeof cloudTr === "object" ? cloudTr : {})) {
+      const cur = out[k];
+      const curEmpty = !cur || (typeof cur === "string" && !cur.trim());
+      const nextNonEmpty = v && (typeof v !== "string" || v.trim());
+      if (curEmpty && nextNonEmpty) {
+        out[k] = v;
+        changed = true;
+      }
+    }
+    return { merged: out, changed };
+  }
+
+  function mergeGlossaryLists(localGl, cloudGl) {
+    const out = Array.isArray(localGl) ? localGl.slice() : [];
+    const seen = new Set(out.map((g) => String((g && g.term) || "").toLowerCase().trim()).filter(Boolean));
+    let changed = false;
+    for (const g of Array.isArray(cloudGl) ? cloudGl : []) {
+      const key = String((g && g.term) || "").toLowerCase().trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(g);
+      changed = true;
+    }
+    return { merged: out, changed };
+  }
+
+  async function restoreCacheFromAttachment(
+    parentItem,
+    itemKey,
+    cache,
+    { targetTrFile = "translations.json", targetGlFile = "glossary.json", translationsOnly = false } = {},
+  ) {
+    if (!parentItem || !itemKey || !cache || typeof cache.writeJSON !== "function") return null;
+    try {
+      const att = findExistingCacheAttachment(parentItem);
+      if (!att) return null;
+      let fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+      if ((!fp || (global.IOUtils?.exists && !(await global.IOUtils.exists(fp)))) && global.Zotero.Sync?.Storage?.Local?.downloadFile) {
+        try {
+          await global.Zotero.Sync.Storage.Local.downloadFile(att);
+          fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+        } catch (e) {}
+      }
+      if (!fp) return null;
+      if (global.IOUtils?.exists && !(await global.IOUtils.exists(fp))) return null;
+      const raw = await global.IOUtils.readUTF8(fp);
+      const bundle = JSON.parse(raw);
+      if (!bundle || !bundle.doc || !Array.isArray(bundle.doc.blocks) || !bundle.doc.blocks.length) {
+        return null;
+      }
+
+      const restoredFiles = [];
+      let restoredDoc = null;
+      if (!translationsOnly) {
+        restoredDoc = Object.assign({}, bundle.doc, {
+          itemKey: itemKey || bundle.itemKey || "",
+          restoredFromCacheAttachment: true,
+          restoredAt: Date.now(),
+        });
+        delete restoredDoc.restoredFromNote;
+        await cache.writeJSON(itemKey, "doc.json", restoredDoc);
+        restoredFiles.push("doc.json");
+      }
+
+      const trMap = bundle.translationsByLang && typeof bundle.translationsByLang === "object" ? bundle.translationsByLang : {};
+      for (const [name, cloudTr] of Object.entries(trMap)) {
+        if (!/^translations(?:\.[^.]+)?\.json$/.test(name)) continue;
+        const localTr = (await cache.readJSON(itemKey, name, null)) || {};
+        const { merged, changed } = mergeTranslationMaps(localTr, cloudTr);
+        if (changed) {
+          await cache.writeJSON(itemKey, name, merged);
+          restoredFiles.push(name);
+        }
+      }
+
+      const glMap = bundle.glossaryByLang && typeof bundle.glossaryByLang === "object" ? bundle.glossaryByLang : {};
+      for (const [name, cloudGl] of Object.entries(glMap)) {
+        if (!/^glossary(?:\.[^.]+)?\.json$/.test(name)) continue;
+        const localGl = (await cache.readJSON(itemKey, name, null)) || [];
+        const { merged, changed } = mergeGlossaryLists(localGl, cloudGl);
+        if (changed) {
+          await cache.writeJSON(itemKey, name, merged);
+          restoredFiles.push(name);
+        }
+      }
+
+      if (bundle.annotationsMap && typeof bundle.annotationsMap === "object" && Object.keys(bundle.annotationsMap).length > 0) {
+        const localMap = (await cache.readJSON(itemKey, "annotations-map.json", null)) || {};
+        const { merged, changed } = mergeTranslationMaps(localMap, bundle.annotationsMap);
+        if (changed) {
+          await cache.writeJSON(itemKey, "annotations-map.json", merged);
+          restoredFiles.push("annotations-map.json");
+        }
+      }
+
+      return {
+        doc: restoredDoc || bundle.doc,
+        translations: trMap[targetTrFile] || {},
+        glossary: glMap[targetGlFile] || [],
+        updatedAt: bundle.updatedAt || 0,
+        restoredFiles,
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
   const exported = {
     FULLTEXT_NOTE_TAG,
+    CACHE_JSON_FILENAME,
+    CACHE_JSON_TAG,
+    CACHE_SCHEMA_VERSION,
     safeFilename,
     buildBilingualMarkdown,
     buildBilingualHTML,
@@ -647,6 +942,11 @@
     findExistingFulltextNote,
     parseFulltextNoteHTML,
     restoreCacheFromFulltextNote,
+    findExistingCacheAttachment,
+    hasCacheJSONAttachment,
+    buildCacheBundle,
+    upsertCacheJSONAttachment,
+    restoreCacheFromAttachment,
     exportBilingualHTML,
     exportBilingualMarkdown,
     upsertBilingualMarkdown,

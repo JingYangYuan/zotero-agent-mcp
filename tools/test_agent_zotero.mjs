@@ -3900,8 +3900,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat3&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat3 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat4&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat4 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3913,8 +3913,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat3") && agentHtml.includes("agent.js?v=0.99.0-xplat3"),
-    "agent.html must use xplat3 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat4") && agentHtml.includes("agent.js?v=0.99.0-xplat4"),
+    "agent.html must use xplat4 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -3956,6 +3956,144 @@ test("Toolbar 全文 and 伴读 buttons fire immediately on first click (mousedo
   assert.ok(companionJs.includes("if (opts && opts.toggle && !opts.pendingQuote && isAgentPanelOpen(win))"), "openRightCompanionPane toggle must close immediately even across tabs");
   assert.ok(companionJs.includes("if (toggle && !quote && isAgentPanelOpen(win))"), "reader bridge toggle must close immediately even across tabs");
   assert.ok(companionJs.includes('panel.style.minWidth = isWindowsHost() ? "260px" : "280px";'), "closeAgentPanel must preserve Windows 260px minWidth");
+});
+
+await test("Lossless agent-zotero-cache.json attachment round-trips exact blocks, math, translations, glossary & annotationsMap", async () => {
+  const memFiles = new Map();
+  const fakeAttachments = new Map();
+  let nextAttId = 700;
+  const sb = loadPluginSandbox();
+  sb.IOUtils = {
+    exists: async (p) => memFiles.has(p),
+    readUTF8: async (p) => {
+      if (!memFiles.has(p)) throw new Error("ENOENT " + p);
+      return memFiles.get(p);
+    },
+    writeUTF8: async (p, content) => { memFiles.set(p, content); },
+    makeDirectory: async () => {},
+    getChildren: async (dir) => {
+      const prefix = dir.replace(/[\\/]+$/, "") + path.sep;
+      return [...memFiles.keys()].filter((k) => k.startsWith(prefix));
+    },
+  };
+  let resetCount = 0;
+  sb.Zotero.Items = { get: (id) => fakeAttachments.get(id) || null };
+  sb.Zotero.Sync = { Storage: { Local: { resetFileSyncState: async () => { resetCount++; } } } };
+  sb.Zotero.Attachments = {
+    importFromFile: async ({ file, parentItemID, title, contentType }) => {
+      const id = nextAttId++;
+      const storedPath = path.join(os.tmpdir(), "az-cloud-storage", String(id), title);
+      memFiles.set(storedPath, memFiles.get(file));
+      const tags = new Set();
+      const att = {
+        id,
+        parentItemID,
+        deleted: false,
+        attachmentFilename: title,
+        attachmentContentType: contentType,
+        isAttachment: () => true,
+        getField: (f) => (f === "title" ? title : ""),
+        addTag: (t) => tags.add(t),
+        hasTag: (t) => tags.has(t),
+        getFilePathAsync: async () => storedPath,
+        saveTx: async () => {},
+      };
+      fakeAttachments.set(id, att);
+      return att;
+    },
+  };
+  const parentItem = {
+    id: 42,
+    key: "LOSS4242",
+    getAttachments: () => [...fakeAttachments.values()].filter((a) => a.parentItemID === 42).map((a) => a.id),
+  };
+  const makeCache = (rootTag) => {
+    const store = new Map();
+    return {
+      store,
+      getItemDir: (k) => path.join(os.tmpdir(), rootTag, k),
+      readJSON: async (k, f, fb = null) => (store.has(`${k}/${f}`) ? JSON.parse(store.get(`${k}/${f}`)) : fb),
+      writeJSON: async (k, f, d) => { store.set(`${k}/${f}`, JSON.stringify(d)); },
+    };
+  };
+
+  // Machine A writes lossless cloud cache bundle
+  const cacheA = makeCache("az-machine-a");
+  const fullDoc = {
+    itemKey: "LOSS4242",
+    engine: "mineru",
+    pages: 12,
+    totalPages: 12,
+    isOcr: true,
+    autoCleanedVersion: 2,
+    parserSchemaVersion: 3,
+    pdfPath: "E:\\Zotero\\storage\\ABC\\paper.pdf",
+    markdown: "redundant huge string",
+    cleanStats: { droppedHeaders: 4 },
+    aiDroppedFingerprints: ["fp1"],
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 1, section: "1. Intro", text: "1. Intro", md: "# 1. Intro" },
+      { id: "b0002", page: 2, type: "paragraph", section: "1. Intro", text: "Formula x^2 + y^2 = z^2.", md: "Formula $$x^2 + y^2 = z^2$$ with **bold**." },
+      { id: "b0003", page: 3, type: "figure", section: "2. Method", text: "Long caption ".repeat(30), md: "![Figure 1](figures/fig1.png)" },
+    ],
+  };
+  await cacheA.writeJSON("LOSS4242", "translations.json", { b0001: "1. 引言", b0002: "公式 $$x^2+y^2=z^2$$。" });
+  await cacheA.writeJSON("LOSS4242", "glossary.json", [{ term: "gig work", translation: "零工劳动", note: "" }]);
+  await cacheA.writeJSON("LOSS4242", "annotations-map.json", { ANN1: { blockId: "b0002", page: 2 } });
+
+  const exp = sb.CLICompanionExporter;
+  const att1 = await exp.upsertCacheJSONAttachment(parentItem, "LOSS4242", fullDoc, cacheA);
+  assert.ok(att1, "must create agent-zotero-cache.json attachment");
+  assert.equal(exp.hasCacheJSONAttachment(parentItem), true);
+  const storedRaw1 = memFiles.get(await att1.getFilePathAsync());
+  const parsed1 = JSON.parse(storedRaw1);
+  assert.equal(parsed1.doc.pdfPath, undefined, "must strip machine-specific pdfPath");
+  assert.equal(parsed1.doc.markdown, undefined, "must omit redundant top-level markdown");
+  assert.equal(parsed1.doc.blocks[0].level, 1, "must preserve exact heading level");
+  assert.equal(parsed1.doc.blocks[1].md, "Formula $$x^2 + y^2 = z^2$$ with **bold**.", "must preserve exact LaTeX & Markdown");
+  assert.equal(parsed1.doc.blocks[2].md, "![Figure 1](figures/fig1.png)", "must preserve exact figure markdown");
+  assert.ok(parsed1.doc.blocks[2].text.length > 300, "must not truncate long figure captions");
+
+  // Re-calling upsert with identical content must skip rewrite (no WebDAV churn)
+  await exp.upsertCacheJSONAttachment(parentItem, "LOSS4242", fullDoc, cacheA);
+  assert.equal(resetCount, 0, "identical bundle must not trigger resetFileSyncState");
+
+  // Adding a new translation must update attachment and trigger resetFileSyncState
+  await cacheA.writeJSON("LOSS4242", "translations.json", {
+    b0001: "1. 引言",
+    b0002: "公式 $$x^2+y^2=z^2$$。",
+    b0003: "图 1 长说明。",
+  });
+  await exp.upsertCacheJSONAttachment(parentItem, "LOSS4242", fullDoc, cacheA, {
+    translations: { b0001: "1. 引言", b0002: "公式 $$x^2+y^2=z^2$$。", b0003: "图 1 长说明。" },
+  });
+  assert.equal(resetCount, 1, "updated bundle must reset sync state so WebDAV re-uploads");
+
+  // Machine B (empty local cache) restores 100% losslessly from synced attachment
+  const cacheB = makeCache("az-machine-b");
+  const restored = await exp.restoreCacheFromAttachment(parentItem, "LOSS4242", cacheB);
+  assert.ok(restored && restored.doc, "must restore from attachment");
+  assert.equal(restored.doc.restoredFromCacheAttachment, true);
+  assert.equal(restored.doc.autoCleanedVersion, 2, "must preserve autoCleanedVersion so Machine B skips re-clean");
+  assert.equal(restored.doc.blocks[0].level, 1);
+  assert.equal(restored.doc.blocks[1].md, "Formula $$x^2 + y^2 = z^2$$ with **bold**.");
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.doc.cleanStats)), { droppedHeaders: 4 });
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.doc.aiDroppedFingerprints)), ["fp1"]);
+  const trB = await cacheB.readJSON("LOSS4242", "translations.json", {});
+  assert.equal(trB.b0003, "图 1 长说明。");
+  const glB = await cacheB.readJSON("LOSS4242", "glossary.json", []);
+  assert.equal(glB[0].term, "gig work");
+  const mapB = await cacheB.readJSON("LOSS4242", "annotations-map.json", {});
+  assert.equal(mapB.ANN1.blockId, "b0002");
+
+  // PdfParser.isCacheCompatible must accept restoredFromCacheAttachment
+  assert.equal(sb.CLICompanionPdfParser.isCacheCompatible(restored.doc, "mineru", true), true);
+
+  // companion.js wires lossless cloud JSON attachment in isItemParseCached, ensureParseJob & getInitialState
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(companionJs.includes("Exporter.hasCacheJSONAttachment(parent)"), "isItemParseCached must check JSON cache attachment");
+  assert.ok(companionJs.includes("async function ensureCacheRestoredFromCloud("), "companion.js must define ensureCacheRestoredFromCloud");
+  assert.ok(companionJs.includes("Exporter.upsertCacheJSONAttachment("), "syncFulltextNoteIfEnabled must upsert JSON cache attachment");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);
