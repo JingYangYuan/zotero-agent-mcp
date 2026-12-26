@@ -340,6 +340,18 @@
       return null;
     }
 
+    // On Windows, prefer the standalone user-installed agy binary under %LOCALAPPDATA%\agy\bin
+    // over older copies that may appear earlier on PATH (e.g. ~/.gemini/antigravity/bin).
+    if (win && /^agy(?:\.exe)?$/i.test(raw)) {
+      const localAppData = getEnvVar("LOCALAPPDATA") || (getHomeDir() ? `${getHomeDir()}\\AppData\\Local` : "");
+      if (localAppData) {
+        const preferred = joinFsPath(localAppData, "agy\\bin\\agy.exe");
+        try {
+          if (await global.IOUtils.exists(preferred)) return preferred;
+        } catch (e) {}
+      }
+    }
+
     const dirs = getSearchPaths();
     const candidates = win && !/\.(exe|cmd|bat)$/i.test(raw)
       ? [`${raw}.exe`, `${raw}.cmd`, `${raw}.bat`]
@@ -597,11 +609,11 @@
     try {
       const envSvc = getEnvService();
       const home = getHomeDir();
-      const cfgDir = (envSvc && envSvc.get("CLAUDE_CONFIG_DIR")) || (home ? `${home}/.claude` : "");
+      const cfgDir = (envSvc && envSvc.get("CLAUDE_CONFIG_DIR")) || (home ? joinFsPath(home, ".claude") : "");
       if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
 
       for (const fname of ["settings.json", "settings.local.json"]) {
-        const fp = global.PathUtils?.join ? global.PathUtils.join(cfgDir, fname) : `${cfgDir}/${fname}`;
+        const fp = joinFsPath(cfgDir, fname);
         if (!(await global.IOUtils.exists(fp))) continue;
         let data = null;
         try {
@@ -637,9 +649,15 @@
             if (id) push(id, "", true);
           }
         }
-        // 5. Env override model vars
+        // 5. Env override model vars (including Magpie/gateway routing vars)
         if (data.env && data.env.ANTHROPIC_MODEL) {
           push(data.env.ANTHROPIC_MODEL, "", true);
+        }
+        if (data.env && data.env.CLAUDE_CODE_AUTO_MODE_MODEL) {
+          push(data.env.CLAUDE_CODE_AUTO_MODE_MODEL, "", true);
+        }
+        if (data.env && data.env.CLAUDE_CODE_SUBAGENT_MODEL) {
+          push(data.env.CLAUDE_CODE_SUBAGENT_MODEL, "", true);
         }
       }
     } catch (e) {}
@@ -659,12 +677,12 @@
     try {
       const envSvc = getEnvService();
       const home = getHomeDir();
-      const cfgDir = (envSvc && envSvc.get("CODEX_HOME")) || (home ? `${home}/.codex` : "");
+      const cfgDir = (envSvc && envSvc.get("CODEX_HOME")) || (home ? joinFsPath(home, ".codex") : "");
       if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
 
       let configuredModel = "";
       let catalogPath = "";
-      const tomlPath = global.PathUtils?.join ? global.PathUtils.join(cfgDir, "config.toml") : `${cfgDir}/config.toml`;
+      const tomlPath = joinFsPath(cfgDir, "config.toml");
       if (await global.IOUtils.exists(tomlPath)) {
         const toml = await global.IOUtils.readUTF8(tomlPath);
         for (const rawLine of String(toml || "").split(/\r?\n/)) {
@@ -674,17 +692,17 @@
           const mm = line.match(/^model\s*=\s*"([^"]+)"/);
           if (mm && !configuredModel) configuredModel = mm[1].trim();
           const cm = line.match(/^model_catalog_json\s*=\s*"([^"]+)"/);
-          if (cm && !catalogPath) catalogPath = cm[1].trim();
+          if (cm && !catalogPath) catalogPath = cm[1].replace(/\\\\/g, "\\").trim();
+          const cms = line.match(/^model_catalog_json\s*=\s*'([^']+)'/);
+          if (cms && !catalogPath) catalogPath = cms[1].trim();
         }
       }
 
       if (configuredModel) push(configuredModel, configuredModel);
 
       const candidateFiles = [];
-      if (catalogPath) candidateFiles.push(catalogPath);
-      candidateFiles.push(
-        global.PathUtils?.join ? global.PathUtils.join(cfgDir, "models_cache.json") : `${cfgDir}/models_cache.json`,
-      );
+      if (catalogPath) candidateFiles.push(isWindows() ? normalizeWinPath(catalogPath) : catalogPath);
+      candidateFiles.push(joinFsPath(cfgDir, "models_cache.json"));
 
       for (const fp of candidateFiles) {
         if (!fp || !(await global.IOUtils.exists(fp))) continue;
@@ -721,11 +739,10 @@
 
     try {
       const home = getHomeDir();
-      const cfgDir = home ? `${home}/.zcode/v2` : "";
+      const cfgDir = home ? joinFsPath(home, isWindows() ? ".zcode\\v2" : ".zcode/v2") : "";
       if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) return items;
 
-      const joinPath = (name) =>
-        global.PathUtils?.join ? global.PathUtils.join(cfgDir, name) : `${cfgDir}/${name}`;
+      const joinPath = (name) => joinFsPath(cfgDir, name);
 
       // 1. Read defaultModelSelection from provider_config.json first so active model leads
       let defaultModelId = "";
@@ -928,8 +945,8 @@
       const home = getHomeDir();
       if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return out;
       const candidates = [
-        `${home}/.dsh/profiles/headless/cordis.patch.yml`,
-        `${home}/.dsh/profiles/desktop/cordis.patch.yml`,
+        joinFsPath(home, isWindows() ? ".dsh\\profiles\\headless\\cordis.patch.yml" : ".dsh/profiles/headless/cordis.patch.yml"),
+        joinFsPath(home, isWindows() ? ".dsh\\profiles\\desktop\\cordis.patch.yml" : ".dsh/profiles/desktop/cordis.patch.yml"),
       ];
       for (const fp of candidates) {
         if (!(await global.IOUtils.exists(fp))) continue;
@@ -957,9 +974,9 @@
       const home = getHomeDir();
       if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
       const files = [
-        `${home}/.dsh/profiles/headless/cordis.patch.yml`,
-        `${home}/.dsh/profiles/desktop/cordis.patch.yml`,
-        `${home}/.dsh/settings.yaml`,
+        joinFsPath(home, isWindows() ? ".dsh\\profiles\\headless\\cordis.patch.yml" : ".dsh/profiles/headless/cordis.patch.yml"),
+        joinFsPath(home, isWindows() ? ".dsh\\profiles\\desktop\\cordis.patch.yml" : ".dsh/profiles/desktop/cordis.patch.yml"),
+        joinFsPath(home, isWindows() ? ".dsh\\settings.yaml" : ".dsh/settings.yaml"),
       ];
       for (const fp of files) {
         if (!(await global.IOUtils.exists(fp))) continue;
@@ -984,7 +1001,7 @@
     try {
       const home = getHomeDir();
       if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
-      const fp = `${home}/.grok/config.toml`;
+      const fp = joinFsPath(home, isWindows() ? ".grok\\config.toml" : ".grok/config.toml");
       if (!(await global.IOUtils.exists(fp))) return items;
       const toml = await global.IOUtils.readUTF8(fp);
       let section = "";
@@ -1011,6 +1028,108 @@
       }
       if (defaultModel) push(defaultModel, defaultModel);
       for (const n of named) push(n.id, n.label);
+    } catch (e) {}
+    return items;
+  }
+
+  async function readPiLikeSettingsModels(agentDirName) {
+    const items = [];
+    const seen = new Set();
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ id: clean, label: String(label || clean).trim() });
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      const baseDir = joinFsPath(home, isWindows() ? `.${agentDirName}\\agent` : `.${agentDirName}/agent`);
+      // 1. Read defaultProvider/defaultModel + enabledModels from settings.json
+      const settingsPath = joinFsPath(baseDir, "settings.json");
+      if (await global.IOUtils.exists(settingsPath)) {
+        try {
+          const settings = JSON.parse(await global.IOUtils.readUTF8(settingsPath));
+          if (settings && typeof settings === "object") {
+            const defProv = String(settings.defaultProvider || "").trim();
+            const defModel = String(settings.defaultModel || "").trim();
+            if (defModel) {
+              const defId = defProv && !defModel.startsWith(`${defProv}/`) ? `${defProv}/${defModel}` : defModel;
+              push(defId, defModel);
+            }
+            if (Array.isArray(settings.enabledModels)) {
+              for (const m of settings.enabledModels) {
+                if (typeof m === "string" && m.trim()) {
+                  const id = m.trim();
+                  push(id, id.includes("/") ? id.split("/").slice(1).join("/") : id);
+                }
+              }
+            }
+          }
+        } catch (e) {}
+      }
+      // 2. Read configured providers (e.g. magpie local gateway) from models.json
+      const modelsPath = joinFsPath(baseDir, "models.json");
+      if (await global.IOUtils.exists(modelsPath)) {
+        try {
+          const data = JSON.parse(await global.IOUtils.readUTF8(modelsPath));
+          const providers = data && data.providers && typeof data.providers === "object" ? data.providers : {};
+          // Prioritize local gateways like magpie first
+          const entries = Object.entries(providers).sort(([a], [b]) => {
+            const am = /magpie|local|gateway/i.test(a) ? 0 : 1;
+            const bm = /magpie|local|gateway/i.test(b) ? 0 : 1;
+            return am - bm;
+          });
+          for (const [provName, prov] of entries) {
+            if (!prov || typeof prov !== "object" || !Array.isArray(prov.models)) continue;
+            for (const m of prov.models) {
+              if (!m || !m.id) continue;
+              const mid = String(m.id).trim();
+              const fullId = `${provName}/${mid}`;
+              const label = m.name ? `${String(m.name).trim()} (${provName})` : mid;
+              push(fullId, label);
+            }
+          }
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return items;
+  }
+
+  async function readOpencodeSettingsModels() {
+    const items = [];
+    const seen = new Set();
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ id: clean, label: String(label || clean).trim() });
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) return items;
+      const appData = getEnvVar("APPDATA") || (isWindows() ? joinFsPath(home, "AppData\\Roaming") : "");
+      const candidates = [
+        joinFsPath(home, isWindows() ? ".config\\opencode\\opencode.json" : ".config/opencode/opencode.json"),
+      ];
+      if (appData) candidates.push(joinFsPath(appData, isWindows() ? "opencode\\opencode.json" : "opencode/opencode.json"));
+      for (const fp of candidates) {
+        if (!(await global.IOUtils.exists(fp))) continue;
+        try {
+          const data = JSON.parse(await global.IOUtils.readUTF8(fp));
+          if (!data || typeof data !== "object") continue;
+          if (typeof data.model === "string" && data.model.trim()) push(data.model.trim(), data.model.trim());
+          const providers = data.provider && typeof data.provider === "object" ? data.provider : {};
+          for (const [provName, prov] of Object.entries(providers)) {
+            if (!prov || typeof prov !== "object" || !prov.models || typeof prov.models !== "object") continue;
+            for (const [modelId, meta] of Object.entries(prov.models)) {
+              const fullId = `${provName}/${modelId}`;
+              const label = meta && meta.name ? `${String(meta.name).trim()} (${provName})` : fullId;
+              push(fullId, label);
+            }
+          }
+        } catch (e) {}
+      }
     } catch (e) {}
     return items;
   }
@@ -1080,14 +1199,33 @@
       return fallback;
     }
 
+    const localModels =
+      id === "pi" || id === "omp"
+        ? await readPiLikeSettingsModels(id)
+        : id === "opencode"
+        ? await readOpencodeSettingsModels()
+        : [];
+    const mergedModels = localModels.slice();
+    const seenMerged = new Set(mergedModels.map((m) => (typeof m === "string" ? m : m.id)));
+
     try {
       const bin = await resolveExecutable(id);
-      if (!bin) return fallback;
+      if (!bin) {
+        if (mergedModels.length) {
+          _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
+          return mergedModels;
+        }
+        return fallback;
+      }
       const args = id === "pi" || id === "omp" ? ["--list-models"] : ["models"];
       const res = await runRawProcess({ command: bin, args, timeoutMs: 12000 });
-      if (res.exitCode !== 0 && !res.stdout.trim()) return fallback;
-      const models = [];
-      const seen = new Set();
+      if (res.exitCode !== 0 && !res.stdout.trim()) {
+        if (mergedModels.length) {
+          _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
+          return mergedModels;
+        }
+        return fallback;
+      }
       for (const raw of res.stdout.split(/\r?\n/)) {
         const line = raw.trim();
         if (!line) continue;
@@ -1107,16 +1245,16 @@
         } else if (id === "opencode") {
           modelId = line.split(/\s+/)[0] || "";
         }
-        if (modelId && !seen.has(modelId)) {
-          seen.add(modelId);
-          models.push(label ? { id: modelId, label } : modelId);
+        if (modelId && !seenMerged.has(modelId)) {
+          seenMerged.add(modelId);
+          mergedModels.push(label ? { id: modelId, label } : modelId);
         }
       }
-      if (models.length) {
-        _modelListCache.set(id, { ts: Date.now(), models });
-        return models;
-      }
     } catch (e) {}
+    if (mergedModels.length) {
+      _modelListCache.set(id, { ts: Date.now(), models: mergedModels });
+      return mergedModels;
+    }
     return fallback;
   }
 
