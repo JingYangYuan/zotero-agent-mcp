@@ -3772,4 +3772,54 @@ await test("WRCCTCEI regressions: unified translation progress, unclosed-paren c
   assert.ok(companionJs.includes("mcpAccessMode: accessMode"));
 });
 
+test("companion.js separates macOS (50vw cap) and Windows (36vw/520px cap + host flex) panel sizing logic", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const fnStart = companionJs.indexOf("  function isWindowsHost()");
+  const fnEnd = companionJs.indexOf("  function ensureAgentPanel(", fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart, "isWindowsHost/clampAgentPanelWidth/applyHostFlexShrink block must exist");
+  const slice = companionJs.slice(fnStart, fnEnd);
+
+  const makeSandbox = (isWin) => {
+    const styles = new Map();
+    const doc = {
+      head: { appendChild: (el) => styles.set(el.id, el) },
+      getElementById: (id) => styles.get(id) || null,
+      createElementNS: (_ns, tag) => ({
+        tag,
+        id: "",
+        textContent: "",
+        remove() { styles.delete(this.id); },
+      }),
+    };
+    const build = new Function("global", `${slice}\nreturn { isWindowsHost, clampAgentPanelWidth, applyHostFlexShrink };`);
+    return { api: build({ Zotero: { isWin } }), doc, styles };
+  };
+
+  // macOS / non-Windows: capped at 50% of window width, min 280, default 380, never injects host style
+  const mac = makeSandbox(false);
+  assert.equal(mac.api.isWindowsHost(), false);
+  assert.equal(mac.api.clampAgentPanelWidth({ innerWidth: 1200 }, undefined), 380);
+  assert.equal(mac.api.clampAgentPanelWidth({ innerWidth: 1200 }, 120), 280);
+  assert.equal(mac.api.clampAgentPanelWidth({ innerWidth: 1200 }, 560), 560);
+  assert.equal(mac.api.clampAgentPanelWidth({ innerWidth: 1200 }, 780), 600);
+  assert.equal(mac.api.clampAgentPanelWidth({ innerWidth: 1920 }, 1280), 960);
+  mac.api.applyHostFlexShrink(mac.doc, true);
+  assert.equal(mac.styles.size, 0, "macOS must not inject #az-host-layout-style");
+  mac.styles.set("az-host-layout-style", { id: "az-host-layout-style", remove() { mac.styles.delete("az-host-layout-style"); } });
+  mac.api.applyHostFlexShrink(mac.doc, true);
+  assert.equal(mac.styles.size, 0, "macOS must clear stale #az-host-layout-style if present");
+
+  // Windows: capped to [260, min(520, floor(winW * 0.36))], default 360, injects & removes host style
+  const win = makeSandbox(true);
+  assert.equal(win.api.isWindowsHost(), true);
+  assert.equal(win.api.clampAgentPanelWidth({ innerWidth: 1280 }, undefined), 360);
+  assert.equal(win.api.clampAgentPanelWidth({ innerWidth: 1280 }, 120), 260);
+  assert.equal(win.api.clampAgentPanelWidth({ innerWidth: 1280 }, 780), 460);
+  assert.equal(win.api.clampAgentPanelWidth({ innerWidth: 1920 }, 780), 520);
+  win.api.applyHostFlexShrink(win.doc, true);
+  assert.ok(win.styles.has("az-host-layout-style"), "Windows must inject #az-host-layout-style when open");
+  win.api.applyHostFlexShrink(win.doc, false);
+  assert.ok(!win.styles.has("az-host-layout-style"), "Windows must remove #az-host-layout-style when closed");
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

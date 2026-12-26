@@ -4737,14 +4737,45 @@
     return null;
   }
 
+  function isWindowsHost() {
+    try {
+      if (global.Zotero && typeof global.Zotero.isWin === "boolean") return global.Zotero.isWin;
+    } catch (e) {}
+    try {
+      if (typeof process !== "undefined" && process && process.platform) {
+        return process.platform === "win32";
+      }
+    } catch (e) {}
+    try {
+      const Cc = global.Components && global.Components.classes;
+      const Ci = global.Components && global.Components.interfaces;
+      if (Cc && Ci && Cc["@mozilla.org/xre/app-info;1"]) {
+        const os = Cc["@mozilla.org/xre/app-info;1"].getService(Ci.nsIXULRuntime).OS;
+        if (os) return /^win/i.test(os);
+      }
+    } catch (e) {}
+    try {
+      const plat = global.navigator && global.navigator.platform;
+      if (plat) return /^win/i.test(plat);
+    } catch (e) {}
+    return false;
+  }
+
   function clampAgentPanelWidth(win, rawWidth) {
     let winW = 1280;
     try {
       const iw = win && Number(win.innerWidth);
       if (Number.isFinite(iw) && iw >= 400) winW = iw;
     } catch (e) {}
-    const maxAllowed = Math.max(260, Math.min(520, Math.floor(winW * 0.36)));
     const parsed = Number(rawWidth);
+    if (!isWindowsHost()) {
+      // macOS / non-Windows: allow up to half the window width (50%).
+      const maxAllowed = Math.max(280, Math.floor(winW * 0.5));
+      const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 380;
+      return Math.round(Math.max(280, Math.min(maxAllowed, base)));
+    }
+    // Windows: cap panel width tighter to avoid overlapping Zotero's minimum-width panes.
+    const maxAllowed = Math.max(260, Math.min(520, Math.floor(winW * 0.36)));
     const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 360;
     return Math.round(Math.max(260, Math.min(maxAllowed, base)));
   }
@@ -4754,7 +4785,7 @@
     const STYLE_ID = "az-host-layout-style";
     try {
       const existing = doc.getElementById(STYLE_ID);
-      if (!active) {
+      if (!isWindowsHost() || !active) {
         if (existing && typeof existing.remove === "function") existing.remove();
         return;
       }
@@ -4789,6 +4820,7 @@
     const hostParent = ctxBox && ctxBox.parentNode;
     if (!hostParent) return null;
 
+    const isWin = isWindowsHost();
     const splitter = doc.createXULElement("splitter");
     splitter.id = "az-agent-splitter";
     splitter.setAttribute("orient", "horizontal");
@@ -4801,7 +4833,9 @@
     panel.setAttribute("collapsed", "true");
     const width = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
     panel.setAttribute("width", String(width));
-    panel.style.cssText = `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;box-sizing:border-box;`;
+    panel.style.cssText = isWin
+      ? `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;box-sizing:border-box;`
+      : `min-width:280px;max-width:50vw;width:${width}px;flex:0 0 ${width}px;overflow:hidden;box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -4836,7 +4870,8 @@
         iframe.style.pointerEvents = prevPE || "";
         win.removeEventListener("mousemove", onMove, true);
         win.removeEventListener("mouseup", onUp, true);
-        if (latestW >= 280) Prefs.set("agentPanelWidth", latestW);
+        const minPersistW = isWindowsHost() ? 260 : 280;
+        if (latestW >= minPersistW) Prefs.set("agentPanelWidth", latestW);
       };
       win.addEventListener("mousemove", onMove, true);
       win.addEventListener("mouseup", onUp, true);
@@ -5012,22 +5047,25 @@
 
   function resetAgentPanelInlineStyles(panel) {
     if (!panel || !panel.style) return;
+    const isWin = isWindowsHost();
     panel.style.transition = "";
     panel.style.transform = "";
     panel.style.opacity = "";
     panel.style.willChange = "";
-    panel.style.position = "relative";
+    panel.style.position = isWin ? "relative" : "";
     panel.style.top = "";
     panel.style.right = "";
     panel.style.bottom = "";
     panel.style.left = "";
     panel.style.height = "";
-    panel.style.zIndex = "25";
+    panel.style.zIndex = isWin ? "25" : "";
     panel.style.pointerEvents = "";
-    panel.style.margin = "0";
+    panel.style.margin = isWin ? "0" : "";
+    panel.style.minWidth = isWin ? "260px" : "280px";
+    panel.style.maxWidth = isWin ? "36vw" : "50vw";
     panel.style.flexGrow = "0";
     panel.style.flexShrink = "0";
-    panel.style.isolation = "isolate";
+    panel.style.isolation = isWin ? "isolate" : "";
   }
 
   function syncLibraryToolbarBtnState(win, isOpen) {
@@ -5087,12 +5125,13 @@
       const mySeq = ps ? ++ps.animSeq : ++state.agentPanelAnimSeq;
       const activeReaderKey = getActiveReaderTabKey(win);
       if (activeReaderKey) emitToTab(activeReaderKey, "panel-resize-begin", {});
+      const isWin = isWindowsHost();
       const targetW = clampAgentPanelWidth(win, Prefs.get("agentPanelWidth"));
       resetAgentPanelInlineStyles(panel);
       panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
       panel.style.transition = "none";
-      panel.style.minWidth = "260px";
-      panel.style.maxWidth = "36vw";
+      panel.style.minWidth = isWin ? "260px" : "280px";
+      panel.style.maxWidth = isWin ? "36vw" : "50vw";
       panel.style.width = `${targetW}px`;
       panel.style.flex = `0 0 ${targetW}px`;
       panel.setAttribute("width", String(targetW));
@@ -5182,7 +5221,7 @@
     try {
       rect = panel.getBoundingClientRect();
     } catch (e) {}
-    const curW = Math.max(280, Math.min(960, Math.round((rect && rect.width) || Number(Prefs.get("agentPanelWidth")) || 380)));
+    const curW = clampAgentPanelWidth(win, (rect && rect.width) || Prefs.get("agentPanelWidth"));
     const topPx = rect && rect.top >= 0 ? Math.round(rect.top) : 0;
     const heightPx = rect && rect.height > 0 ? Math.round(rect.height) : 0;
 
@@ -6707,6 +6746,7 @@
       for (const w of getAllManagedWindows()) {
         const doc = w && w.document;
         if (!doc) continue;
+        removeElementById(doc, "az-host-layout-style");
         removeElementById(doc, "az-agent-panel");
         removeElementById(doc, "az-agent-splitter");
         if (typeof doc.querySelectorAll === "function") {
