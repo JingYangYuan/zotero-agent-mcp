@@ -4895,7 +4895,7 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-win15`;
+        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-xplat1`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
     panel.appendChild(iframe);

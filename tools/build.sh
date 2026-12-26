@@ -71,9 +71,16 @@ console.log(`python-extractor-source.js: ${Buffer.byteLength(pySrc)} bytes`);
 console.log(`popup-css-source.js: ${Buffer.byteLength(popupCss)} bytes`);
 EOF
 
-PY="$(command -v python3 || command -v python || true)"
+PY=""
+for _cand in python3 python; do
+  if command -v "$_cand" >/dev/null 2>&1 && "$_cand" -c "import sys" >/dev/null 2>&1; then
+    PY="$_cand"
+    break
+  fi
+done
+PY_ROOT="$(cygpath -w "$ROOT" 2>/dev/null || printf '%s' "$ROOT")"
 if [ -n "$PY" ]; then
-  "$PY" - "$ROOT" <<'PYEOF'
+  "$PY" - "$PY_ROOT" <<'PYEOF'
 import os, sys, py_compile, xml.etree.ElementTree as ET
 root = sys.argv[1]
 py_compile.compile(os.path.join(root, "helper", "extract_pdf.py"), doraise=True)
@@ -140,7 +147,9 @@ cd "$ROOT/plugin"
 if command -v zip >/dev/null 2>&1; then
   zip -q -r -X "$ROOT/build/zotero-agent-zotero.xpi" . -x "*.DS_Store" -x "*/.*" -x "clients.json"
 elif [ -n "$PY" ]; then
-  "$PY" - "$ROOT/plugin" "$ROOT/build/zotero-agent-zotero.xpi" <<'PYEOF'
+  PY_SRC="$(cygpath -w "$ROOT/plugin" 2>/dev/null || printf '%s' "$ROOT/plugin")"
+  PY_DST="$(cygpath -w "$ROOT/build/zotero-agent-zotero.xpi" 2>/dev/null || printf '%s' "$ROOT/build/zotero-agent-zotero.xpi")"
+  "$PY" - "$PY_SRC" "$PY_DST" <<'PYEOF'
 import os, sys, zipfile
 src, dest = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:

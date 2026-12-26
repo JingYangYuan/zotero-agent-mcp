@@ -457,18 +457,29 @@ await test("Exporter builds bilingual Markdown and self-contained HTML safely", 
   assert.ok(zhOnlyNote.includes("[Agent-Zotero] 原文精校") && zhOnlyNote.includes("Hello world."), "untranslated/Chinese docs should sync original-only note");
 });
 
+function resolvePython() {
+  for (const bin of ["python3", "python", "py"]) {
+    try {
+      execFileSync(bin, ["-c", "import sys; print(sys.version_info[0])"], { stdio: "ignore" });
+      return bin;
+    } catch {}
+  }
+  throw new Error("No working Python interpreter found (tried python3, python, py)");
+}
+
 // 5. Python PyMuPDF extractor end-to-end test on a synthetic two-column PDF
 await test("Python PyMuPDF extractor handles 2-column order, headers, hyphenation, and headings", () => {
+  const py = resolvePython();
   const scriptPath = path.join(rootDir, "helper/extract_pdf.py");
   let hasFitz = false;
   try {
-    execFileSync("python3", ["-c", "import fitz"], { stdio: "ignore" });
+    execFileSync(py, ["-c", "import fitz"], { stdio: "ignore" });
     hasFitz = true;
   } catch (e) {
     hasFitz = false;
   }
   if (!hasFitz) {
-    execFileSync("python3", ["-m", "py_compile", scriptPath], { stdio: "inherit" });
+    execFileSync(py, ["-m", "py_compile", scriptPath], { stdio: "inherit" });
     console.log("    (skipped live PyMuPDF run: fitz not installed)");
     return;
   }
@@ -479,7 +490,7 @@ await test("Python PyMuPDF extractor handles 2-column order, headers, hyphenatio
 
   try {
     execFileSync(
-      "python3",
+      py,
       [
         "-c",
         `
@@ -510,7 +521,7 @@ doc.close()
       { stdio: "inherit" },
     );
 
-    execFileSync("python3", [scriptPath, "--pdf", pdfPath, "--out", jsonPath], { stdio: "inherit" });
+    execFileSync(py, [scriptPath, "--pdf", pdfPath, "--out", jsonPath], { stdio: "inherit" });
     const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
     assert.equal(parsed.engine, "pymupdf");
     assert.equal(parsed.pages, 4);
@@ -1041,7 +1052,7 @@ await test("Built unified .xpi contains both Zotero-Agent and Agent-Zotero modul
   const xpiPath = path.join(rootDir, "build", "zotero-agent-zotero.xpi");
   assert.ok(fs.existsSync(xpiPath), "XPI file missing");
   const listOut = execFileSync(
-    "python3",
+    resolvePython(),
     [
       "-c",
       `

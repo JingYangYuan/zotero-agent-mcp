@@ -48,3 +48,7 @@ PYEOF
 fi
 
 echo "Installed unified plugin to $PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
+if command -v shasum >/dev/null 2>&1; then
+  echo "SHA256 src: $(shasum -a 256 "$XPI" | awk '{print $1}')"
+  echo "SHA256 dst: $(shasum -a 256 "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi" | awk '{print $1}')"
+fi
