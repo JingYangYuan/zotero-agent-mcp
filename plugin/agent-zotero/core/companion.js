@@ -32,6 +32,10 @@
     tabNotifierID: null,
     annNotifierID: null,
     annSyncTimer: null,
+    syncNotifierID: null,
+    syncPullTimer: null,
+    cloudSyncTimer: null,
+    cloudSyncPendingLibs: new Set(),
     activeAgentItem: null,
     activeAgentWin: null,
     agentPanels: new Map(), // window -> { win, activeItem, iframe, bridge, listener, animTimer, animSeq, pendingQuote, pendingBatchParsePrompt }
@@ -835,6 +839,31 @@
     return job;
   }
 
+  function scheduleBackgroundCloudSync(libraryID) {
+    try {
+      const libId = libraryID || global.Zotero?.Libraries?.userLibraryID;
+      const syncLocal = global.Zotero?.Sync?.Storage?.Local;
+      const runner = global.Zotero?.Sync?.Runner;
+      if (!libId || !runner || typeof runner.sync !== "function") return;
+      if (syncLocal && typeof syncLocal.getEnabledForLibrary === "function" && !syncLocal.getEnabledForLibrary(libId)) {
+        return;
+      }
+      if (state.cloudSyncPendingLibs) {
+        state.cloudSyncPendingLibs.add(libId);
+      }
+      if (state.cloudSyncTimer) global.clearTimeout(state.cloudSyncTimer);
+      state.cloudSyncTimer = global.setTimeout(() => {
+        state.cloudSyncTimer = null;
+        const libs = state.cloudSyncPendingLibs ? Array.from(state.cloudSyncPendingLibs) : [libId];
+        if (state.cloudSyncPendingLibs) state.cloudSyncPendingLibs.clear();
+        try {
+          if (global.Zotero?.HTTP?.browserIsOffline?.()) return;
+          runner.sync({ background: true, libraries: libs }).catch(() => {});
+        } catch (e) {}
+      }, 4000);
+    } catch (e) {}
+  }
+
   async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null, opts = {}) {
     if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (Prefs.get("autoSaveTranslationToItem") === false) return null;
@@ -851,8 +880,14 @@
           glossary: gl,
           glFile,
           forceDoc: Boolean(opts && opts.forceDoc),
+          onChanged: () => {
+            if (!opts || opts.autoSync !== false) {
+              scheduleBackgroundCloudSync(parent.libraryID);
+            }
+          },
         }).catch(() => null);
       }
+      if (opts && opts.cacheOnly) return null;
       if (typeof Exporter.upsertBilingualNote === "function") {
         return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
       }
@@ -886,7 +921,7 @@
       }
     }
 
-    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON (and upgrade doc if cloud is structurally better), or seed cloud JSON if missing
+    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON (and upgrade doc if cloud is structurally better), AND merge back any local-only translations/glossary into cloud JSON
     if (local && Array.isArray(local.blocks) && local.blocks.length) {
       if (hasCloudJson && typeof Exporter.restoreCacheFromAttachment === "function") {
         const synced = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
@@ -896,9 +931,19 @@
           upgradeIfBetter: true,
           localDoc: local,
         });
-        if (synced && synced.docUpgraded && synced.doc && Array.isArray(synced.doc.blocks) && synced.doc.blocks.length) {
-          cacheDocAndIndex(itemKey, synced.doc);
-          return { doc: synced.doc, source: "cache-attachment", restoredFiles: synced.restoredFiles || ["doc.json"] };
+        const effectiveDoc =
+          synced && synced.docUpgraded && synced.doc && Array.isArray(synced.doc.blocks) && synced.doc.blocks.length
+            ? synced.doc
+            : local;
+        if (effectiveDoc !== local) {
+          cacheDocAndIndex(itemKey, effectiveDoc);
+        }
+        // Push back any local-only translations/glossary/annotationsMap (no-op if signature already matches)
+        if (!local.restoredFromNote && typeof Exporter.upsertCacheJSONAttachment === "function") {
+          syncFulltextNoteIfEnabled(parent, itemKey, effectiveDoc, null, null, { cacheOnly: true }).catch(() => {});
+        }
+        if (effectiveDoc !== local) {
+          return { doc: effectiveDoc, source: "cache-attachment", restoredFiles: synced.restoredFiles || ["doc.json"] };
         }
         if (synced && Array.isArray(synced.restoredFiles) && synced.restoredFiles.length > 0) {
           return { doc: local, source: "cache-attachment-tr", restoredFiles: synced.restoredFiles };
@@ -1201,6 +1246,7 @@
               cachedGlossary = g;
               await Cache.writeJSON(itemKey, glFile, g);
               emitToTab(itemKey, "glossary", g);
+              syncFulltextNoteIfEnabled(parent, itemKey, activeDoc, cachedTranslations, cachedGlossary, { cacheOnly: true }).catch(() => {});
             }
           } catch (e) {
             if (e && e.name === "AbortError") throw e;
@@ -5006,7 +5052,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat5&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat6&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -5945,6 +5991,37 @@
           tabEntry.setCachedTranslation = (bid, val) => {
             if (bid) cachedTranslations[bid] = val;
           };
+          tabEntry.reloadFromCloud = async (res) => {
+            try {
+              const files = getLangCacheFiles(Prefs.get("targetLang"));
+              if (res && res.doc && Array.isArray(res.doc.blocks) && res.doc.blocks.length) {
+                if (Array.isArray(res.restoredFiles) && res.restoredFiles.includes("doc.json")) {
+                  cachedDoc = res.doc;
+                  cacheDocAndIndex(itemKey, cachedDoc);
+                  emit("doc-ready", cachedDoc);
+                }
+              }
+              const rf = (res && Array.isArray(res.restoredFiles)) ? res.restoredFiles : [];
+              if (rf.some((n) => /^glossary(?:\.[^.]+)?\.json$/.test(n))) {
+                cachedGlossary = (await Cache.readJSON(itemKey, files.glFile, [])) || [];
+                emit("glossary", cachedGlossary);
+              }
+              if (rf.some((n) => /^translations(?:\.[^.]+)?\.json$/.test(n))) {
+                const docForCheck = cachedDoc || state.docMemory.get(itemKey);
+                cachedTranslations = shouldSkipTranslationForDoc(docForCheck, Prefs.get("targetLang"))
+                  ? {}
+                  : (await Cache.readJSON(itemKey, files.trFile, {})) || {};
+                const translatable = (docForCheck && Array.isArray(docForCheck.blocks))
+                  ? docForCheck.blocks.filter((b) => Chunker.isTranslatableBlock(b))
+                  : [];
+                emit("translate-done", {
+                  translations: cachedTranslations,
+                  done: translatable.filter((b) => cachedTranslations[b.id] && String(cachedTranslations[b.id]).trim()).length,
+                  total: translatable.length,
+                });
+              }
+            } catch (e) {}
+          };
           tabEntry.reloadForTargetLang = async (nextLang) => {
             const files = getLangCacheFiles(nextLang);
             const docForCheck = cachedDoc || state.docMemory.get(itemKey);
@@ -6082,6 +6159,7 @@
           });
           cachedGlossary = glossary;
           await Cache.writeJSON(itemKey, glFile, glossary);
+          syncFulltextNoteIfEnabled(parent, itemKey, cachedDoc, cachedTranslations, cachedGlossary, { cacheOnly: true }).catch(() => {});
           return glossary;
         } finally {
           state.activeRuns.delete(runKey);
@@ -6092,6 +6170,9 @@
         cachedGlossary = Array.isArray(glossary) ? glossary : [];
         const { glFile } = getLangCacheFiles();
         await Cache.writeJSON(itemKey, glFile, cachedGlossary);
+        if (cachedDoc) {
+          syncFulltextNoteIfEnabled(parent, itemKey, cachedDoc, cachedTranslations, cachedGlossary, { cacheOnly: true }).catch(() => {});
+        }
         return cachedGlossary;
       },
 
@@ -6117,6 +6198,7 @@
         });
         cachedTranslations[blockId] = tr;
         await Cache.writeJSON(itemKey, trFile, cachedTranslations);
+        syncFulltextNoteIfEnabled(parent, itemKey, cachedDoc, cachedTranslations, cachedGlossary, { cacheOnly: true }).catch(() => {});
         return tr;
       },
 
@@ -6821,6 +6903,34 @@
           ["item"],
           "agent-zotero-annotations",
         );
+        state.syncNotifierID = global.Zotero.Notifier.registerObserver(
+          {
+            notify(event, type) {
+              if (type !== "sync" || event !== "finish") return;
+              if (!state.openTabs.size) return;
+              if (state.syncPullTimer) global.clearTimeout(state.syncPullTimer);
+              state.syncPullTimer = global.setTimeout(() => {
+                state.syncPullTimer = null;
+                const curPrefs = Prefs.getAll();
+                for (const [key, entry] of state.openTabs.entries()) {
+                  if (!entry || !entry.parent) continue;
+                  const { parent: p } = resolveRegularAndAttachment(entry.parent);
+                  if (!p) continue;
+                  ensureCacheRestoredFromCloud(p, key, curPrefs)
+                    .then((res) => {
+                      if (!res || !Array.isArray(res.restoredFiles) || !res.restoredFiles.length) return;
+                      if (typeof entry.reloadFromCloud === "function") {
+                        return entry.reloadFromCloud(res);
+                      }
+                    })
+                    .catch(() => {});
+                }
+              }, 500);
+            },
+          },
+          ["sync"],
+          "agent-zotero-sync",
+        );
       } catch (e) {}
     }
   }
@@ -6844,7 +6954,31 @@
       state.annSyncTimer = null;
     }
 
+    if (state.syncPullTimer) {
+      try {
+        global.clearTimeout(state.syncPullTimer);
+      } catch (e) {}
+      state.syncPullTimer = null;
+    }
+
+    if (state.cloudSyncTimer) {
+      try {
+        global.clearTimeout(state.cloudSyncTimer);
+      } catch (e) {}
+      state.cloudSyncTimer = null;
+    }
+    if (state.cloudSyncPendingLibs) {
+      state.cloudSyncPendingLibs.clear();
+    }
+
     cancelAgentPanelAnim();
+
+    if (state.syncNotifierID && global.Zotero.Notifier && typeof global.Zotero.Notifier.unregisterObserver === "function") {
+      try {
+        global.Zotero.Notifier.unregisterObserver(state.syncNotifierID);
+      } catch (e) {}
+      state.syncNotifierID = null;
+    }
 
     if (state.annNotifierID && global.Zotero.Notifier && typeof global.Zotero.Notifier.unregisterObserver === "function") {
       try {
@@ -7144,6 +7278,11 @@
                 },
               });
               await Cache.writeJSON(itemKey, trName, res.translations || {});
+              try {
+                const libId = global.Zotero?.Libraries?.userLibraryID;
+                const pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
+                if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, res.translations || {}, glossary, { cacheOnly: true }).catch(() => {});
+              } catch (_) {}
               repaired++;
             } else {
               const byId = new Map((doc.blocks || []).map((b) => [b.id, b]));
@@ -7175,6 +7314,11 @@
               }
               if (!aborted) {
                 await Cache.writeJSON(itemKey, trName, next);
+                try {
+                  const libId = global.Zotero?.Libraries?.userLibraryID;
+                  const pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
+                  if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, next, glossary, { cacheOnly: true }).catch(() => {});
+                } catch (_) {}
                 repaired++;
               }
             }

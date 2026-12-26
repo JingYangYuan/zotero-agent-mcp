@@ -3900,8 +3900,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat5&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat5 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat6&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat6 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3913,8 +3913,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat5") && agentHtml.includes("agent.js?v=0.99.0-xplat5"),
-    "agent.html must use xplat5 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat6") && agentHtml.includes("agent.js?v=0.99.0-xplat6"),
+    "agent.html must use xplat6 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -4055,8 +4055,9 @@ await test("Lossless agent-zotero-cache.json attachment round-trips exact blocks
   assert.ok(parsed1.doc.blocks[2].text.length > 300, "must not truncate long figure captions");
 
   // Re-calling upsert with identical content must skip rewrite (no WebDAV churn)
+  const resetAfterCreate = resetCount;
   await exp.upsertCacheJSONAttachment(parentItem, "LOSS4242", fullDoc, cacheA);
-  assert.equal(resetCount, 0, "identical bundle must not trigger resetFileSyncState");
+  assert.equal(resetCount, resetAfterCreate, "identical bundle must not trigger resetFileSyncState");
 
   // Adding a new translation must update attachment and trigger resetFileSyncState
   await cacheA.writeJSON("LOSS4242", "translations.json", {
@@ -4067,7 +4068,7 @@ await test("Lossless agent-zotero-cache.json attachment round-trips exact blocks
   await exp.upsertCacheJSONAttachment(parentItem, "LOSS4242", fullDoc, cacheA, {
     translations: { b0001: "1. 引言", b0002: "公式 $$x^2+y^2=z^2$$。", b0003: "图 1 长说明。" },
   });
-  assert.equal(resetCount, 1, "updated bundle must reset sync state so WebDAV re-uploads");
+  assert.equal(resetCount, resetAfterCreate + 1, "updated bundle must reset sync state so WebDAV re-uploads");
 
   // Machine B (empty local cache) restores 100% losslessly from synced attachment
   const cacheB = makeCache("az-machine-b");
@@ -4197,11 +4198,11 @@ await test("xplat5 conflict guard prevents smaller/older doc from overwriting be
   assert.equal(cloudBundle.translationsByLang["translations.json"].b1, "W1", "must keep Windows-only translation b1");
   assert.equal(cloudBundle.translationsByLang["translations.json"].b3, "M3", "must merge Mac-only translation b3");
   assert.equal(cloudBundle.glossaryByLang["glossary.json"].length, 2, "must union glossary entries from both machines");
-  assert.equal(resetCount, 1, "merged translations/glossary must update cloud attachment");
+  assert.equal(resetCount, 2, "merged translations/glossary must update cloud attachment");
 
   // Repeating identical Mac push must NOT trigger resetFileSyncState again
   await exp.upsertCacheJSONAttachment(parentItem, "T4CONF01", macOlderDoc, cacheMac);
-  assert.equal(resetCount, 1, "identical merged bundle must skip redundant rewrite");
+  assert.equal(resetCount, 2, "identical merged bundle must skip redundant rewrite");
 
   // upgradeIfBetter upgrades Mac local 163-block doc -> 166-block cloud doc and pulls b1 + automation
   const upgraded = await exp.restoreCacheFromAttachment(parentItem, "T4CONF01", cacheMac, {
@@ -4230,6 +4231,109 @@ await test("xplat5 conflict guard prevents smaller/older doc from overwriting be
   const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
   assert.ok(companionJs.includes("upgradeIfBetter: true"), "companion.js must pass upgradeIfBetter: true");
   assert.ok(companionJs.includes("forceDoc: Boolean(opts && opts.forceDoc)"), "syncFulltextNoteIfEnabled must forward forceDoc");
+});
+
+await test("xplat6 uses real Zotero 11 sync APIs (SYNC_STATE_TO_UPLOAD + Runner.downloadFile) and hooks all glossary/tr updates", async () => {
+  const files = new Map();
+  const attItems = new Map();
+  let attSeq = 1;
+  let downloadedKeys = [];
+  let changedCalls = 0;
+  let savedSyncStates = [];
+  const parentItem = {
+    id: 303,
+    key: "SYNC6001",
+    libraryID: 1,
+    getAttachments: () => Array.from(attItems.keys()),
+  };
+  const sb = loadPluginSandbox();
+  sb.PathUtils = { join: (...parts) => parts.join("/") };
+  sb.IOUtils = {
+    makeDirectory: async () => {},
+    exists: async (p) => files.has(p),
+    writeUTF8: async (p, content) => { files.set(p, String(content)); },
+    readUTF8: async (p) => {
+      if (!files.has(p)) throw new Error("ENOENT: " + p);
+      return files.get(p);
+    },
+    getChildren: async (dir) => {
+      const prefix = dir.endsWith("/") ? dir : dir + "/";
+      return Array.from(files.keys()).filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/"));
+    },
+  };
+  sb.Zotero.Profile = { dir: "/tmp/az-xplat6" };
+  sb.Zotero.Items = { get: (id) => attItems.get(id) || null };
+  sb.Zotero.Sync = {
+    Storage: { Local: { SYNC_STATE_TO_UPLOAD: 0, SYNC_STATE_IN_SYNC: 2 } },
+    Runner: {
+      downloadFile: async (att) => {
+        downloadedKeys.push(att.key);
+        const remote = files.get(`REMOTE:${att.key}`);
+        if (remote) files.set(att._storedPath, remote);
+      },
+    },
+  };
+  sb.Zotero.Attachments = {
+    importFromFile: async ({ file, parentItemID, title }) => {
+      const id = 700 + attSeq++;
+      const storedPath = `/tmp/az-xplat6/storage/ATT${id}/${title}`;
+      files.set(storedPath, files.get(file));
+      const tags = new Set();
+      const att = {
+        id,
+        key: `ATT${id}`,
+        parentItemID,
+        _storedPath: storedPath,
+        attachmentFilename: title,
+        attachmentSyncState: 2,
+        isAttachment: () => true,
+        getField: (f) => (f === "title" ? title : ""),
+        getFilePathAsync: async () => (files.has(storedPath) ? storedPath : ""),
+        addTag: (t) => tags.add(t),
+        hasTag: (t) => tags.has(t),
+        saveTx: async () => { savedSyncStates.push(att.attachmentSyncState); },
+      };
+      attItems.set(id, att);
+      return att;
+    },
+  };
+  const exp = sb.CLICompanionExporter;
+  const cache = {
+    getItemDir: (k) => `/tmp/az6/${k}`,
+    readJSON: async (k, f, fb) => (files.has(`/tmp/az6/${k}/${f}`) ? JSON.parse(files.get(`/tmp/az6/${k}/${f}`)) : fb),
+    writeJSON: async (k, f, v) => { files.set(`/tmp/az6/${k}/${f}`, JSON.stringify(v)); },
+  };
+  const doc = { engine: "mineru", autoCleanedVersion: 2, blocks: [{ id: "b1", page: 1, type: "paragraph", text: "Hello", md: "Hello" }] };
+  await cache.writeJSON("SYNC6001", "translations.json", { b1: "你好" });
+  const att = await exp.upsertCacheJSONAttachment(parentItem, "SYNC6001", doc, cache, {
+    onChanged: () => { changedCalls++; },
+  });
+  assert.equal(changedCalls, 1, "creating new cache JSON must fire onChanged");
+  assert.equal(att.attachmentSyncState, 0, "new attachment must be marked SYNC_STATE_TO_UPLOAD (0)");
+
+  // Simulate Zotero marking it IN_SYNC (2), then adding glossary.json -> must flip back to 0 and fire onChanged
+  att.attachmentSyncState = 2;
+  savedSyncStates.length = 0;
+  await cache.writeJSON("SYNC6001", "glossary.json", [{ term: "hello", translation: "你好" }]);
+  await exp.upsertCacheJSONAttachment(parentItem, "SYNC6001", doc, cache, {
+    onChanged: () => { changedCalls++; },
+  });
+  assert.equal(changedCalls, 2, "adding glossary must fire onChanged");
+  assert.equal(att.attachmentSyncState, 0, "updated attachment must be marked SYNC_STATE_TO_UPLOAD (0) so WebDAV uploads it");
+  assert.ok(savedSyncStates.includes(0), "saveTx must persist SYNC_STATE_TO_UPLOAD");
+
+  // Simulate undownloaded remote attachment -> restoreCacheFromAttachment must call Zotero.Sync.Runner.downloadFile
+  const stored = files.get(att._storedPath);
+  files.set(`REMOTE:${att.key}`, stored);
+  files.delete(att._storedPath);
+  const restored = await exp.restoreCacheFromAttachment(parentItem, "SYNC6001", cache);
+  assert.deepEqual(downloadedKeys, [att.key], "must call Zotero.Sync.Runner.downloadFile");
+  assert.ok(restored && restored.doc && restored.doc.blocks.length === 1);
+
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  assert.ok(companionJs.includes("state.syncNotifierID"), "companion.js must register sync finish observer");
+  assert.ok(companionJs.includes("scheduleBackgroundCloudSync("), "companion.js must schedule debounced background cloud sync");
+  assert.ok(companionJs.includes("entry.reloadFromCloud"), "sync finish observer must reload open reader tabs");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

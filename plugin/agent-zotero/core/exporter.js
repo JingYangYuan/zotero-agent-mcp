@@ -822,11 +822,30 @@
     }
   }
 
+  function markAttachmentForUpload(att) {
+    try {
+      const syncLocal = global.Zotero?.Sync?.Storage?.Local;
+      const toUpload =
+        syncLocal && typeof syncLocal.SYNC_STATE_TO_UPLOAD === "number"
+          ? syncLocal.SYNC_STATE_TO_UPLOAD
+          : 0;
+      if (att && "attachmentSyncState" in att) {
+        att.attachmentSyncState = toUpload;
+      } else if (att && typeof att === "object") {
+        att.attachmentSyncState = toUpload;
+      }
+      if (syncLocal && typeof syncLocal.resetFileSyncState === "function") {
+        syncLocal.resetFileSyncState(att);
+      }
+    } catch (e) {}
+  }
+
   async function upsertCacheJSONAttachment(parentItem, itemKey, doc, cache, opts = {}) {
     if (!parentItem || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (!global.Zotero?.Attachments?.importFromFile && !findExistingCacheAttachment(parentItem)) return null;
     try {
       const forceDoc = Boolean(opts && opts.forceDoc);
+      const onChanged = opts && typeof opts.onChanged === "function" ? opts.onChanged : null;
       const maps = await collectLocalCacheMaps(itemKey, cache, opts);
       const bundle = buildCacheBundle(parentItem, itemKey, doc, maps);
       if (!bundle) return null;
@@ -862,11 +881,7 @@
             }
           }
           await global.IOUtils.writeUTF8(fp, JSON.stringify(bundle));
-          try {
-            if (global.Zotero.Sync?.Storage?.Local?.resetFileSyncState) {
-              await global.Zotero.Sync.Storage.Local.resetFileSyncState(existing);
-            }
-          } catch (e) {}
+          markAttachmentForUpload(existing);
           if (typeof existing.addTag === "function") {
             existing.addTag("Agent-Zotero");
             existing.addTag(CACHE_JSON_TAG);
@@ -874,9 +889,12 @@
           if (typeof existing.saveTx === "function") {
             await existing.saveTx();
           }
+          if (onChanged) {
+            try { onChanged(existing); } catch (e) {}
+          }
           return existing;
         }
-        // Existing attachment record is synced from another machine but file not downloaded yet — avoid overwriting blindly.
+        // Existing attachment record is synced from another machine but file not downloaded yet — try downloading first, do not overwrite blindly.
         return existing;
       }
 
@@ -884,6 +902,7 @@
       const att = await saveChildAttachment(parentItem, CACHE_JSON_FILENAME, jsonText, "application/json");
       if (att) {
         try {
+          markAttachmentForUpload(att);
           if (typeof att.addTag === "function") {
             att.addTag("Agent-Zotero");
             att.addTag(CACHE_JSON_TAG);
@@ -892,6 +911,9 @@
             await att.saveTx();
           }
         } catch (e) {}
+        if (onChanged) {
+          try { onChanged(att); } catch (e) {}
+        }
       }
       return att;
     } catch (e) {
@@ -945,10 +967,15 @@
       const att = findExistingCacheAttachment(parentItem);
       if (!att) return null;
       let fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
-      if ((!fp || (global.IOUtils?.exists && !(await global.IOUtils.exists(fp)))) && global.Zotero.Sync?.Storage?.Local?.downloadFile) {
+      if (!fp || (global.IOUtils?.exists && !(await global.IOUtils.exists(fp)))) {
         try {
-          await global.Zotero.Sync.Storage.Local.downloadFile(att);
-          fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+          if (global.Zotero.Sync?.Runner && typeof global.Zotero.Sync.Runner.downloadFile === "function") {
+            await global.Zotero.Sync.Runner.downloadFile(att);
+            fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+          } else if (global.Zotero.Sync?.Storage?.Local && typeof global.Zotero.Sync.Storage.Local.downloadFile === "function") {
+            await global.Zotero.Sync.Storage.Local.downloadFile(att);
+            fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+          }
         } catch (e) {}
       }
       if (!fp) return null;
