@@ -51,6 +51,8 @@ if ($zProcs) {
   if (Get-Process -Name "zotero" -ErrorAction SilentlyContinue) {
     throw "ERROR: Zotero did not exit cleanly within 15s"
   }
+  # Give Windows/Gecko a brief beat to release profile locks before copying/relaunching.
+  Start-Sleep -Milliseconds 500
 }
 
 Copy-Item -LiteralPath $XpiSrc -Destination $XpiDst -Force
@@ -101,12 +103,29 @@ if (-not $NoLaunch) {
   )
   $zExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
   if ($zExe) {
+    $launched = $false
     if (Get-Command cua-driver -ErrorAction SilentlyContinue) {
-      '{"path":"' + ($zExe -replace '\\','\\\\') + '"}' | cua-driver launch_app | Out-Null
-    } else {
-      Start-Process -FilePath $zExe | Out-Null
+      $launchJson = '{"path":"' + ($zExe -replace '\\','\\\\') + '"}'
+      $null = $launchJson | cua-driver launch_app 2>&1
+      if ($LASTEXITCODE -eq 0) {
+        for ($i = 0; $i -lt 10; $i++) {
+          if (Get-Process -Name "zotero" -ErrorAction SilentlyContinue) { $launched = $true; break }
+          Start-Sleep -Milliseconds 300
+        }
+      }
     }
-    Write-Host "Launched Zotero: $zExe"
+    if (-not $launched) {
+      Start-Process -FilePath $zExe | Out-Null
+      for ($i = 0; $i -lt 10; $i++) {
+        if (Get-Process -Name "zotero" -ErrorAction SilentlyContinue) { $launched = $true; break }
+        Start-Sleep -Milliseconds 300
+      }
+    }
+    if ($launched) {
+      Write-Host "Launched Zotero: $zExe"
+    } else {
+      Write-Warning "Zotero launch command ran ($zExe) but process did not stay running; please check Zotero."
+    }
   } else {
     Write-Warning "Could not locate zotero.exe automatically; please launch Zotero manually."
   }

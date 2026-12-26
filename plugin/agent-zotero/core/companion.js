@@ -4825,6 +4825,21 @@
     } catch (e) {}
   }
 
+  function revealAgentIframe(iframe) {
+    try {
+      if (!iframe || !iframe.style) return;
+      iframe.style.opacity = "1";
+      global.setTimeout(() => {
+        try {
+          if (iframe && iframe.style) {
+            iframe.style.transition = "";
+            iframe.style.opacity = "";
+          }
+        } catch (e) {}
+      }, 220);
+    } catch (e) {}
+  }
+
   function ensureAgentPanel(win) {
     const doc = win && win.document;
     if (!doc) return null;
@@ -4898,9 +4913,7 @@
     iframe.id = "az-agent-iframe";
     iframe.setAttribute("flex", "1");
     iframe.style.cssText = `width:100%;height:100%;border:0;display:block;flex:1;min-height:0;background:${initBg};opacity:0;transition:opacity 160ms ease;`;
-    iframe.addEventListener("load", () => {
-      try { iframe.style.opacity = "1"; } catch (e) {}
-    });
+    iframe.addEventListener("load", () => revealAgentIframe(iframe), true);
 
     const ps = getPanelState(win, true);
     const bridge = createAgentPanelBridge(win);
@@ -4987,6 +5000,7 @@
       const pendingUrl = iframe.dataset.azPendingSrc;
       delete iframe.dataset.azPendingSrc;
       iframe.setAttribute("src", pendingUrl);
+      global.setTimeout(() => revealAgentIframe(iframe), 220);
       if (fromLibraryPage) {
         maybePromptBatchParseOnLibraryOpen(ownerWin, resolved).catch((e) => {
           try { global.Zotero.logError(e); } catch (_) {}
@@ -7134,6 +7148,7 @@
     async getAgentBootstrap(callerWin = null) {
       const win = resolveAgentPanelWindow(callerWin);
       const ps = getPanelState(win, true);
+      if (ps && ps.iframe) revealAgentIframe(ps.iframe);
       const bridge = (ps && ps.bridge) || createAgentPanelBridge(win);
       if (ps) ps.bridge = bridge;
       if (!state.activeAgentWin || win === state.activeAgentWin) {

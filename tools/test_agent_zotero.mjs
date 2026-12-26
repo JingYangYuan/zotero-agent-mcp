@@ -3900,8 +3900,10 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "companion.js must pass xplat2 cache-buster and initial theme query param",
   );
   assert.ok(
-    companionJs.includes('iframe.addEventListener("load"') && companionJs.includes("opacity:0"),
-    "companion.js must fade iframe in after load to avoid white flash",
+    companionJs.includes('iframe.addEventListener("load"') &&
+      companionJs.includes("opacity:0") &&
+      companionJs.includes("revealAgentIframe"),
+    "companion.js must fade iframe in after load and guarantee revealAgentIframe fallback",
   );
 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
