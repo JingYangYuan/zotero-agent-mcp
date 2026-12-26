@@ -265,10 +265,17 @@
     const hasTr = trCount > 0;
     const headingLabel = hasTr ? `[Agent-Zotero] 全文对照 · ${title}` : `[Agent-Zotero] 原文精校 · ${title}`;
     const today = new Date().toISOString().slice(0, 10);
+    const metaExtras = [];
+    if (doc && doc.isOcr === true) metaExtras.push(`<b>ocr:</b> 1`);
+    const cleanedVer = Number(doc?.autoCleanedVersion || 0);
+    if (cleanedVer > 0) metaExtras.push(`<b>cleaned:</b> ${cleanedVer}`);
+    const skipReason = String(doc?.mineruSkipReason || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (skipReason) metaExtras.push(`<b>skip:</b> ${esc(skipReason)}`);
+    const metaSuffix = metaExtras.length ? ` · ${metaExtras.join(" · ")}` : "";
 
     const parts = [
       `<h2>${esc(headingLabel)}</h2>`,
-      `<p><b>item_key:</b> ${esc(item?.key || "")} · <b>engine:</b> ${esc(doc?.engine || "mineru")} · <b>pages:</b> ${Number(doc?.totalPages || doc?.pages || 1)} · <b>blocks:</b> ${blocks.length} · <b>translated:</b> ${trCount} · <b>updated:</b> ${today}</p>`,
+      `<p><b>item_key:</b> ${esc(item?.key || "")} · <b>engine:</b> ${esc(doc?.engine || "mineru")} · <b>pages:</b> ${Number(doc?.totalPages || doc?.pages || 1)} · <b>blocks:</b> ${blocks.length} · <b>translated:</b> ${trCount} · <b>updated:</b> ${today}${metaSuffix}</p>`,
     ];
 
     // Compact heading TOC right at the top (so zotero_get_item children preview immediately exposes paper structure!)
@@ -353,6 +360,38 @@
       }
     } catch (e) {}
     return null;
+  }
+
+  function getFulltextNoteMeta(parentItem) {
+    try {
+      const note = findExistingFulltextNote(parentItem);
+      if (!note || typeof note.getNote !== "function") return null;
+      const html = String(note.getNote() || "");
+      if (!/\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i.test(html)) return null;
+      const head = html.slice(0, 1200);
+      const engineMatch = head.match(/<b>engine:<\/b>\s*([^·<\n]+)/i);
+      const pagesMatch = head.match(/<b>pages:<\/b>\s*(\d+)/i);
+      const blocksMatch = head.match(/<b>blocks:<\/b>\s*(\d+)/i);
+      const ocrMatch = head.match(/<b>ocr:<\/b>\s*([^·<\n]+)/i);
+      const cleanedMatch = head.match(/<b>cleaned:<\/b>\s*(\d+)/i);
+      const skipMatch = head.match(/<b>skip:<\/b>\s*([^·<\n]+)/i);
+      const blocksCount = blocksMatch ? parseInt(blocksMatch[1], 10) || 0 : 0;
+      const pages = pagesMatch ? Math.max(1, parseInt(pagesMatch[1], 10) || 1) : 1;
+      const mineruSkipReason = skipMatch ? decodeHtmlEntities(skipMatch[1]).trim() : "";
+      const hasBody = html.includes("<h3>正文与定位索引</h3>");
+      if (!hasBody && !blocksCount && !mineruSkipReason) return null;
+      return {
+        engine: engineMatch ? decodeHtmlEntities(engineMatch[1]).trim() : "mineru",
+        pages,
+        totalPages: pages,
+        blocksCount,
+        isOcr: Boolean(ocrMatch && /^(1|true|yes)$/i.test(ocrMatch[1].trim())),
+        autoCleanedVersion: cleanedMatch ? parseInt(cleanedMatch[1], 10) || 0 : 1,
+        mineruSkipReason,
+      };
+    } catch (e) {
+      return null;
+    }
   }
 
   function hasFulltextNote(parentItem) {
@@ -449,8 +488,14 @@
 
     const engineMatch = html.match(/<b>engine:<\/b>\s*([^·<\n]+)/i);
     const pagesMatch = html.match(/<b>pages:<\/b>\s*(\d+)/i);
+    const ocrMatch = html.match(/<b>ocr:<\/b>\s*([^·<\n]+)/i);
+    const cleanedMatch = html.match(/<b>cleaned:<\/b>\s*(\d+)/i);
+    const skipMatch = html.match(/<b>skip:<\/b>\s*([^·<\n]+)/i);
     const engine = engineMatch ? decodeHtmlEntities(engineMatch[1]).trim() : "mineru";
     const totalPages = pagesMatch ? Math.max(1, parseInt(pagesMatch[1], 10) || 1) : 1;
+    const isOcr = Boolean(ocrMatch && /^(1|true|yes)$/i.test(ocrMatch[1].trim()));
+    const autoCleanedVersion = cleanedMatch ? Math.max(1, parseInt(cleanedMatch[1], 10) || 1) : 1;
+    const mineruSkipReason = skipMatch ? decodeHtmlEntities(skipMatch[1]).trim() : "";
 
     const glossary = [];
     const glSection = html.match(/<h3>核心术语表<\/h3>\s*<table[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/i);
@@ -552,7 +597,9 @@
         totalPages: pages,
         blocks,
         restoredFromNote: true,
-        autoCleanedVersion: 1,
+        isOcr,
+        autoCleanedVersion,
+        ...(mineruSkipReason ? { mineruSkipReason } : {}),
         restoredAt: Date.now(),
       },
       translations,
@@ -596,6 +643,7 @@
     buildBilingualHTML,
     buildBilingualNoteHTML,
     hasFulltextNote,
+    getFulltextNoteMeta,
     findExistingFulltextNote,
     parseFulltextNoteHTML,
     restoreCacheFromFulltextNote,

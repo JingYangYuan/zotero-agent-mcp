@@ -3833,4 +3833,108 @@ test("companion.js separates macOS (50vw cap) and Windows (36vw/520px cap + host
   assert.ok(!win.styles.has("az-host-layout-style"), "Windows must remove #az-host-layout-style when closed");
 });
 
+await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s modal auto-hide, no-flash theme & install scripts", async () => {
+  // 1. exporter.js round-trips isOcr / autoCleanedVersion / mineruSkipReason and exposes fast getFulltextNoteMeta()
+  const fakeItem = {
+    key: "SYNC1234",
+    getField: (f) => (f === "title" ? "Cloud Sync Paper" : ""),
+    getDisplayTitle: () => "Cloud Sync Paper",
+  };
+  const docWithMeta = {
+    engine: "pymupdf",
+    pages: 240,
+    totalPages: 240,
+    isOcr: true,
+    autoCleanedVersion: 3,
+    mineruSkipReason: "PDF exceeds 200 pages",
+    blocks: [
+      { id: "b0001", page: 1, type: "heading", level: 2, text: "1. Intro", md: "## 1. Intro" },
+      { id: "b0002", page: 1, type: "paragraph", text: "Synced body paragraph.", md: "Synced body paragraph." },
+    ],
+  };
+  const html = Exporter.buildBilingualNoteHTML(fakeItem, docWithMeta, { b0002: "已同步正文段落。" }, []);
+  assert.ok(html.includes("<b>ocr:</b> 1"), "synced note header should persist ocr flag");
+  assert.ok(html.includes("<b>cleaned:</b> 3"), "synced note header should persist cleaned version");
+  assert.ok(html.includes("<b>skip:</b> PDF exceeds 200 pages"), "synced note header should persist mineruSkipReason");
+
+  const restored = Exporter.parseFulltextNoteHTML(html, "SYNC1234");
+  assert.ok(restored && restored.doc, "parseFulltextNoteHTML must restore doc");
+  assert.equal(restored.doc.isOcr, true);
+  assert.equal(restored.doc.autoCleanedVersion, 3);
+  assert.equal(restored.doc.mineruSkipReason, "PDF exceeds 200 pages");
+  assert.equal(restored.translations.b0002, "已同步正文段落。");
+
+  const noteSandbox = loadPluginSandbox();
+  noteSandbox.Zotero.Items = {
+    get: (id) =>
+      id === 999
+        ? {
+            deleted: false,
+            isNote: () => true,
+            hasTag: (t) => t === Exporter.FULLTEXT_NOTE_TAG,
+            getNote: () => html,
+          }
+        : null,
+  };
+  const meta = noteSandbox.CLICompanionExporter.getFulltextNoteMeta({ getNotes: () => [999] });
+  assert.ok(meta, "getFulltextNoteMeta must parse synced note header");
+  assert.equal(meta.engine, "pymupdf");
+  assert.equal(meta.totalPages, 240);
+  assert.equal(meta.blocksCount, 2);
+  assert.equal(meta.isOcr, true);
+  assert.equal(meta.autoCleanedVersion, 3);
+  assert.equal(meta.mineruSkipReason, "PDF exceeds 200 pages");
+
+  // 2. companion.js checks synced fulltext notes in isItemParseCached and avoids white flash via theme query + opacity fade
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const isCachedBlock = companionJs.slice(
+    companionJs.indexOf("async function isItemParseCached("),
+    companionJs.indexOf("function collectCollectionRegularItems("),
+  );
+  assert.ok(
+    isCachedBlock.includes("Exporter.getFulltextNoteMeta") && isCachedBlock.includes("Exporter.hasFulltextNote"),
+    "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
+  );
+  assert.ok(
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat2&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat2 cache-buster and initial theme query param",
+  );
+  assert.ok(
+    companionJs.includes('iframe.addEventListener("load"') && companionJs.includes("opacity:0"),
+    "companion.js must fade iframe in after load to avoid white flash",
+  );
+
+  // 3. agent.html sets initial theme/background inline before CSS/JS loads
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  assert.ok(
+    agentHtml.includes("agent.css?v=0.99.0-xplat2") && agentHtml.includes("agent.js?v=0.99.0-xplat2"),
+    "agent.html must use xplat2 cache-buster",
+  );
+  assert.ok(
+    agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
+    "agent.html must apply ?theme= background before agent.css loads",
+  );
+
+  // 4. agent.js auto-hides az-batch-parse-modal after 5s and pauses on hover/focus
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  assert.ok(
+    agentJs.includes("scheduleBatchModalAutoHide(5000)") &&
+      agentJs.includes("dismissBatchParseModal") &&
+      agentJs.includes("batchModalPaused"),
+    "agent.js must auto-hide batch parse modal after 5s and pause on hover/focus",
+  );
+
+  // 5. install-win.ps1 checks running process path & App Paths registry; install.sh supports auto-launch & --no-launch
+  const installWin = fs.readFileSync(path.join(rootDir, "tools/install-win.ps1"), "utf8");
+  assert.ok(
+    installWin.includes("$detectedZoteroExe") && installWin.includes("App Paths\\zotero.exe"),
+    "install-win.ps1 must detect running zotero.exe path and registry App Paths",
+  );
+  const installSh = fs.readFileSync(path.join(rootDir, "tools/install.sh"), "utf8");
+  assert.ok(
+    installSh.includes("--no-launch") && installSh.includes("open -a Zotero"),
+    "install.sh must auto-launch Zotero and support --no-launch",
+  );
+});
+
 console.log(`\nALL ${passed} smoke tests passed!`);

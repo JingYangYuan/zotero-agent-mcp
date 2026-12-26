@@ -1267,7 +1267,22 @@
     const mode = p.pdfParser || "mineru";
     const hasMineruKey = Boolean(String(p.mineruApiToken || "").trim());
     const cached = state.docMemory.get(parent.key) || (await Cache.readJSON(parent.key, "doc.json", null));
-    return Boolean(cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey));
+    if (cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
+      return true;
+    }
+    // Cross-machine Zotero cloud sync: recognize synced [Agent-Zotero] child notes so other machines never re-scan.
+    if (Exporter) {
+      if (typeof Exporter.getFulltextNoteMeta === "function") {
+        const meta = Exporter.getFulltextNoteMeta(parent);
+        if (meta) {
+          if (meta.mineruSkipReason) return true;
+          if (meta.blocksCount > 0 || meta.totalPages > 0) return true;
+        }
+      } else if (typeof Exporter.hasFulltextNote === "function" && Exporter.hasFulltextNote(parent)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function collectCollectionRegularItems(col) {
@@ -4877,10 +4892,15 @@
       win.addEventListener("mouseup", onUp, true);
     });
 
+    const initTheme = resolveReadingTheme(win);
+    const initBg = getThemeSurfaceBg(initTheme);
     const iframe = doc.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
     iframe.id = "az-agent-iframe";
     iframe.setAttribute("flex", "1");
-    iframe.style.cssText = "width:100%;height:100%;border:0;display:block;flex:1;min-height:0;";
+    iframe.style.cssText = `width:100%;height:100%;border:0;display:block;flex:1;min-height:0;background:${initBg};opacity:0;transition:opacity 160ms ease;`;
+    iframe.addEventListener("load", () => {
+      try { iframe.style.opacity = "1"; } catch (e) {}
+    });
 
     const ps = getPanelState(win, true);
     const bridge = createAgentPanelBridge(win);
@@ -4895,9 +4915,10 @@
     const panelURL =
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
-        : state.rootURI + "content/agent.html") + `?v=${encodeURIComponent(state.version)}-xplat1`;
+        : state.rootURI + "content/agent.html") +
+      `?v=${encodeURIComponent(state.version)}-xplat2&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
-    panel.style.background = getThemeSurfaceBg(resolveReadingTheme(win));
+    panel.style.background = initBg;
     panel.appendChild(iframe);
 
     hostParent.appendChild(splitter);

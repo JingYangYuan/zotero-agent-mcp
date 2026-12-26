@@ -33,8 +33,11 @@ $LegacyDst = Join-Path $ExtDir "agent-zotero@yjy.dev.xpi"
 $PrefsPath = Join-Path $ProfilePath "prefs.js"
 
 # Cleanly close Zotero if running so prefs.js and extensions/ are unlocked.
+# Capture its executable path first so custom install locations (e.g. E:\Zotero\zotero.exe) relaunch cleanly.
+$detectedZoteroExe = ""
 $zProcs = Get-Process -Name "zotero" -ErrorAction SilentlyContinue
 if ($zProcs) {
+  $detectedZoteroExe = ($zProcs | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path)
   Write-Host "Zotero is running - requesting graceful close..."
   foreach ($p in $zProcs) {
     if ($p.MainWindowHandle -ne 0) {
@@ -80,11 +83,23 @@ if ($srcHash -ne $dstHash) {
 }
 
 if (-not $NoLaunch) {
-  $zExe = @(
+  $candidates = @()
+  if ($detectedZoteroExe) { $candidates += $detectedZoteroExe }
+  foreach ($regKey in @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\zotero.exe",
+    "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\zotero.exe"
+  )) {
+    try {
+      $val = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).'(default)'
+      if ($val) { $candidates += $val.Trim('"') }
+    } catch {}
+  }
+  $candidates += @(
     "C:\Program Files\Zotero\zotero.exe",
     "C:\Program Files (x86)\Zotero\zotero.exe",
     (Join-Path $env:LOCALAPPDATA "Programs\Zotero\zotero.exe")
-  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  )
+  $zExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
   if ($zExe) {
     if (Get-Command cua-driver -ErrorAction SilentlyContinue) {
       '{"path":"' + ($zExe -replace '\\','\\\\') + '"}' | cua-driver launch_app | Out-Null

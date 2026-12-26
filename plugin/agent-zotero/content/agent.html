@@ -4,7 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent-Zotero</title>
-  <link rel="stylesheet" href="agent.css?v=0.99.0-xplat1" />
+  <script>
+    (function () {
+      try {
+        var m = /[?&]theme=(black|dark|light)(?:&|$)/.exec(location.search || "");
+        var t = m ? m[1] : "";
+        if (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) t = "black";
+        if (t) document.documentElement.dataset.theme = t;
+        document.documentElement.style.background = t === "black" ? "#0c0c0c" : t === "dark" ? "#191919" : "#ffffff";
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="agent.css?v=0.99.0-xplat2" />
 </head>
 <body>
   <header class="az-hdr">
@@ -154,6 +165,6 @@
   </div>
 
   <div id="az-toast" class="az-toast" hidden></div>
-  <script src="agent.js?v=0.99.0-xplat1"></script>
+  <script src="agent.js?v=0.99.0-xplat2"></script>
 </body>
 </html>

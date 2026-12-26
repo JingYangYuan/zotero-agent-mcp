@@ -47,8 +47,16 @@ PYEOF
   fi
 fi
 
+NO_LAUNCH=0
+if [ "${1:-}" = "--no-launch" ]; then
+  NO_LAUNCH=1
+fi
 echo "Installed unified plugin to $PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
 if command -v shasum >/dev/null 2>&1; then
   echo "SHA256 src: $(shasum -a 256 "$XPI" | awk '{print $1}')"
   echo "SHA256 dst: $(shasum -a 256 "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi" | awk '{print $1}')"
+fi
+if [ "$NO_LAUNCH" -eq 0 ] && command -v open >/dev/null 2>&1; then
+  open -a Zotero || true
+  echo "Launched Zotero."
 fi

@@ -13,6 +13,8 @@
     literatureReviewLabel: "综述",
     batchParsePrompt: null,
     batchParse: null,
+    batchModalTimer: null,
+    batchModalPaused: false,
     sessions: [],
     activeSessionId: "",
     messages: [],
@@ -1101,11 +1103,41 @@
     }
   }
 
+  function clearBatchModalTimer() {
+    if (state.batchModalTimer) {
+      clearTimeout(state.batchModalTimer);
+      state.batchModalTimer = null;
+    }
+  }
+
+  function dismissBatchParseModal() {
+    clearBatchModalTimer();
+    state.batchModalPaused = false;
+    const modal = $("az-batch-parse-modal");
+    if (modal) modal.hidden = true;
+    state.batchParsePrompt = null;
+    state.bridge?.dismissBatchParsePrompt?.();
+  }
+
+  function scheduleBatchModalAutoHide(delayMs = 5000) {
+    clearBatchModalTimer();
+    if (state.batchModalPaused) return;
+    state.batchModalTimer = setTimeout(() => {
+      state.batchModalTimer = null;
+      const modal = $("az-batch-parse-modal");
+      if (modal && !modal.hidden && !state.batchModalPaused) {
+        dismissBatchParseModal();
+      }
+    }, delayMs);
+  }
+
   function renderBatchParsePrompt(prompt) {
     state.batchParsePrompt = prompt || null;
     const modal = $("az-batch-parse-modal");
     if (!modal) return;
     if (!prompt || (!prompt.collectionPending && !prompt.libraryPending)) {
+      clearBatchModalTimer();
+      state.batchModalPaused = false;
       modal.hidden = true;
       return;
     }
@@ -1136,6 +1168,7 @@
       libBtn.classList.toggle("az-btn-primary", !hasCol);
     }
     modal.hidden = false;
+    scheduleBatchModalAutoHide(5000);
   }
 
   function renderBatchParseBar(bp) {
@@ -1596,19 +1629,34 @@
     $("btn-close").addEventListener("click", () => state.bridge?.closePanel());
     $("btn-stop").addEventListener("click", () => state.bridge?.stop());
 
-    const closeBatchModal = () => {
-      const m = $("az-batch-parse-modal");
-      if (m) m.hidden = true;
-      state.batchParsePrompt = null;
-      state.bridge?.dismissBatchParsePrompt?.();
-    };
+    const closeBatchModal = dismissBatchParseModal;
+    const bpModal = $("az-batch-parse-modal");
+    const bpCard = bpModal?.querySelector?.(".az-modal") || bpModal;
+    bpCard?.addEventListener("mouseenter", () => {
+      state.batchModalPaused = true;
+      clearBatchModalTimer();
+    });
+    bpCard?.addEventListener("mouseleave", () => {
+      state.batchModalPaused = false;
+      if (bpModal && !bpModal.hidden) scheduleBatchModalAutoHide(5000);
+    });
+    bpCard?.addEventListener("focusin", () => {
+      state.batchModalPaused = true;
+      clearBatchModalTimer();
+    });
+    bpCard?.addEventListener("focusout", () => {
+      state.batchModalPaused = false;
+      if (bpModal && !bpModal.hidden) scheduleBatchModalAutoHide(5000);
+    });
     $("az-bp-skip")?.addEventListener("click", closeBatchModal);
-    $("az-batch-parse-modal")?.addEventListener("click", (ev) => {
-      if (ev.target === $("az-batch-parse-modal")) closeBatchModal();
+    bpModal?.addEventListener("click", (ev) => {
+      if (ev.target === bpModal) closeBatchModal();
     });
     $("az-bp-col")?.addEventListener("click", () => {
       const p = state.batchParsePrompt;
       if (!p || !p.collectionID) return;
+      clearBatchModalTimer();
+      state.batchModalPaused = false;
       const m = $("az-batch-parse-modal");
       if (m) m.hidden = true;
       state.bridge?.startBatchParse?.({
@@ -1621,6 +1669,8 @@
     $("az-bp-lib")?.addEventListener("click", () => {
       const p = state.batchParsePrompt;
       if (!p) return;
+      clearBatchModalTimer();
+      state.batchModalPaused = false;
       const m = $("az-batch-parse-modal");
       if (m) m.hidden = true;
       state.bridge?.startBatchParse?.({
