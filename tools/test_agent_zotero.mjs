@@ -1692,7 +1692,7 @@ await test("PDF toolbar button, footnote translation (refs excluded), Unicode su
       companionJs.includes('panel.style.position = "fixed"') &&
       readerJs.includes("function playViewportColFlip(") &&
       readerJs.includes("const myOutlineSeq = ++state.outlineAnimSeq;") &&
-      companionJs.includes("openRightCompanionPane(reader, { toggle: true });") &&
+      companionJs.includes("openRightCompanionPane(reader, { toggle: true })") &&
       !companionJs.includes("width 420ms cubic-bezier(0.22, 1, 0.36, 1)"),
     "companion sidebar and outline must avoid seq collisions and support toolbar toggle close",
   );
@@ -2086,6 +2086,8 @@ await test("Library toolbar companion button mounts at trailing end of toolbar w
     "openAgentPanel",
     "getActiveReaderOrSelectedItem",
     "getSelectedCollectionOrLibraryContext",
+    "isAgentPanelOpen",
+    "bindInstantButtonAction",
     `${companionJs.slice(start, end)}\nreturn attachLibraryToolbarButton;`,
   );
   const state = { windowCleanup: new Map() };
@@ -2099,6 +2101,8 @@ await test("Library toolbar companion button mounts at trailing end of toolbar w
     () => {},
     () => null,
     () => null,
+    () => false,
+    (btn, action, opts) => btn.addEventListener(opts?.secondaryEvent || "click", action),
   );
   attach({ document: fakeDoc });
   const btnIdx = children.findIndex((c) => c.id === "az-library-companion-btn");
@@ -2321,8 +2325,8 @@ await test("Right-clicking a different collection switches Agent context & batch
       companionJs.includes('menu.addEventListener("popupshowing", onPopupShowing)') &&
       companionJs.includes("async function scanUnparsedPdfTargets(win, targetCtx)") &&
       companionJs.includes("targetCtx.collectionID") &&
-      companionJs.includes("curItem.key === target.key"),
-    "companion.js must resolve right-clicked collection row via _targetIndex, capture on popupshowing, pass targetCtx to batch scan, and switch on toolbar click for different collection",
+      companionJs.includes("if (isAgentPanelOpen(win))"),
+    "companion.js must resolve right-clicked collection row via _targetIndex, capture on popupshowing, pass targetCtx to batch scan, and toggle panel immediately on toolbar click",
   );
 });
 
@@ -3896,8 +3900,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat2&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat2 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat3&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat3 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3909,8 +3913,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat2") && agentHtml.includes("agent.js?v=0.99.0-xplat2"),
-    "agent.html must use xplat2 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat3") && agentHtml.includes("agent.js?v=0.99.0-xplat3"),
+    "agent.html must use xplat3 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -3937,6 +3941,21 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     installSh.includes("--no-launch") && installSh.includes("open -a Zotero"),
     "install.sh must auto-launch Zotero and support --no-launch",
   );
+});
+
+test("Toolbar 全文 and 伴读 buttons fire immediately on first click (mousedown + dedupe) and toggle closes across tabs", () => {
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const popupCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/pdf-selection-popup.css"), "utf8");
+  assert.ok(popupCss.includes(".cc-toolbar-btn > *") && popupCss.includes("pointer-events: none"), "toolbar button children must have pointer-events: none");
+  assert.ok(popupCss.includes("-moz-window-dragging: no-drag"), "toolbar buttons must opt out of Zotero Windows titlebar dragging");
+  assert.ok(companionJs.includes("-moz-window-dragging:no-drag"), "inline toolbar group & library button must opt out of window dragging");
+  assert.ok(companionJs.includes("function bindInstantButtonAction("), "bindInstantButtonAction helper must exist");
+  assert.ok(companionJs.includes('bindInstantButtonAction(mdBtn,'), "全文 button must use bindInstantButtonAction");
+  assert.ok(companionJs.includes('bindInstantButtonAction(chatBtn,'), "PDF 伴读 button must use bindInstantButtonAction");
+  assert.ok(companionJs.includes('secondaryEvent: "command"'), "Library 伴读 button must use mousedown + command dedupe");
+  assert.ok(companionJs.includes("if (opts && opts.toggle && !opts.pendingQuote && isAgentPanelOpen(win))"), "openRightCompanionPane toggle must close immediately even across tabs");
+  assert.ok(companionJs.includes("if (toggle && !quote && isAgentPanelOpen(win))"), "reader bridge toggle must close immediately even across tabs");
+  assert.ok(companionJs.includes('panel.style.minWidth = isWindowsHost() ? "260px" : "280px";'), "closeAgentPanel must preserve Windows 260px minWidth");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

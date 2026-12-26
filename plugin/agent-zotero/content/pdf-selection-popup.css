@@ -33,12 +33,16 @@
   flex-shrink: 0 !important;
   white-space: nowrap !important;
   vertical-align: middle !important;
+  -moz-window-dragging: no-drag !important;
+  app-region: no-drag !important;
 }
 
 .cc-toolbar-btn,
 .cc-toolbar-chat-btn {
   appearance: none !important;
   -moz-appearance: none !important;
+  -moz-window-dragging: no-drag !important;
+  app-region: no-drag !important;
   display: inline-flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
@@ -64,6 +68,10 @@
   transition: background 0.12s ease, border-color 0.12s ease !important;
 }
 
+.cc-toolbar-btn > * {
+  pointer-events: none !important;
+}
+
 .cc-toolbar-btn > span {
   display: inline-block !important;
   white-space: nowrap !important;
@@ -85,12 +93,16 @@
   padding: 6px 8px 4px !important;
   border-top: 1px solid rgba(127, 127, 127, 0.24) !important;
   margin-top: 4px !important;
+  -moz-window-dragging: no-drag !important;
+  app-region: no-drag !important;
 }
 
 .cc-popup-btn,
 .cc-popup-btn-alt {
   appearance: none !important;
   -moz-appearance: none !important;
+  -moz-window-dragging: no-drag !important;
+  app-region: no-drag !important;
   flex: 1 !important;
   display: inline-flex !important;
   align-items: center !important;

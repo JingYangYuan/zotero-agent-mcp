@@ -4929,7 +4929,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat2&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat3&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -5300,7 +5300,7 @@
         panel.setAttribute("collapsed", "true");
         resetAgentPanelInlineStyles(panel);
         panel.style.width = `${curW}px`;
-        panel.style.minWidth = "280px";
+        panel.style.minWidth = isWindowsHost() ? "260px" : "280px";
       }, 310);
       if (ps) ps.animTimer = timer;
       else state.agentPanelAnimTimer = timer;
@@ -5384,18 +5384,46 @@
   async function openRightCompanionPane(reader, opts = {}) {
     const win = (reader && reader._window) || global.Zotero.getMainWindow();
     const item = reader ? getReaderItem(reader) : null;
-    if (opts && opts.toggle && !opts.pendingQuote) {
-      const isOpen = isAgentPanelOpen(win);
-      const ps = getPanelState(win, false);
-      const curItem = (ps && ps.activeItem) || (win === state.activeAgentWin ? state.activeAgentItem : null);
-      const resolved = item ? resolveRegularAndAttachment(item).parent : null;
-      if (isOpen && (!resolved || !curItem || curItem.key === resolved.key)) {
-        closeAgentPanel(win);
-        return false;
-      }
+    if (opts && opts.toggle && !opts.pendingQuote && isAgentPanelOpen(win)) {
+      closeAgentPanel(win);
+      return false;
     }
     await openAgentPanel(item, win, opts);
     return true;
+  }
+
+  function bindInstantButtonAction(btn, action, { secondaryEvent = "click" } = {}) {
+    let suppressNext = false;
+    let resetTimer = null;
+    const clearSuppress = () => {
+      suppressNext = false;
+      if (resetTimer) {
+        try { global.clearTimeout(resetTimer); } catch (e) {}
+        resetTimer = null;
+      }
+    };
+    btn.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      try { btn.classList && btn.classList.remove("active-pseudo-class-"); } catch (e) {}
+      suppressNext = true;
+      if (resetTimer) {
+        try { global.clearTimeout(resetTimer); } catch (e) {}
+      }
+      resetTimer = global.setTimeout(clearSuppress, 350);
+      action();
+    });
+    btn.addEventListener(secondaryEvent, (ev) => {
+      if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+      try { btn.classList && btn.classList.remove("active-pseudo-class-"); } catch (e) {}
+      if (suppressNext) {
+        clearSuppress();
+        return;
+      }
+      action();
+    });
   }
 
   function createToolbarGroup(doc, reader, item) {
@@ -5404,7 +5432,7 @@
     group.className = "az-toolbar-group";
     group.dataset.agentZotero = "1";
     group.style.cssText =
-      "display:inline-flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;";
+      "display:inline-flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;-moz-window-dragging:no-drag;app-region:no-drag;";
     syncDarkAttr(doc, group);
 
     const mdBtn = doc.createElement("button");
@@ -5414,11 +5442,7 @@
     const mdLbl = doc.createElement("span");
     mdLbl.textContent = "全文";
     mdBtn.appendChild(mdLbl);
-    mdBtn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      openMarkdownReader(item, { ownerWin });
-    });
+    bindInstantButtonAction(mdBtn, () => openMarkdownReader(item, { ownerWin }));
     group.appendChild(mdBtn);
 
     const chatBtn = doc.createElement("button");
@@ -5428,11 +5452,7 @@
     const chatLbl = doc.createElement("span");
     chatLbl.textContent = "伴读";
     chatBtn.appendChild(chatLbl);
-    chatBtn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      openRightCompanionPane(reader, { toggle: true });
-    });
+    bindInstantButtonAction(chatBtn, () => openRightCompanionPane(reader, { toggle: true }));
     group.appendChild(chatBtn);
 
     return group;
@@ -6221,10 +6241,7 @@
 
       async openAgentPanel({ toggle = false, quote = "", page = null, blockId = "" } = {}) {
         const win = ownerWin || state.activeAgentWin || global.Zotero.getMainWindow();
-        const isOpen = isAgentPanelOpen(win);
-        const ps = getPanelState(win, false);
-        const curItem = (ps && ps.activeItem) || (win === state.activeAgentWin ? state.activeAgentItem : null);
-        if (toggle && !quote && isOpen && (!curItem || curItem.key === itemKey)) {
+        if (toggle && !quote && isAgentPanelOpen(win)) {
           closeAgentPanel(win);
           return false;
         }
@@ -6309,23 +6326,19 @@
       btn.setAttribute("tabindex", "-1");
       btn.setAttribute("image", getURI("icons", "icon-16.svg"));
       btn.style.cssText =
-        "display:inline-flex;align-items:center;justify-content:center;gap:3px;height:24px;min-width:24px;margin-left:4px;margin-right:0;padding:0 4px;border-radius:5px;font-size:12px;flex-shrink:0;vertical-align:middle;";
-      btn.addEventListener("command", () => {
-        const panel = doc.getElementById("az-agent-panel");
-        const isOpen =
-          Boolean(panel) &&
-          !panel.collapsed &&
-          panel.getAttribute("collapsed") !== "true" &&
-          !(panel.dataset && panel.dataset.azClosing === "1");
-        const target = getSelectedCollectionOrLibraryContext(win, libraryView);
-        const ps = state.agentPanels && typeof state.agentPanels.get === "function" ? state.agentPanels.get(win) : null;
-        const curItem = (ps && ps.activeItem) || state.activeAgentItem;
-        if (isOpen && curItem && target && curItem.key === target.key) {
-          closeAgentPanel(win);
-        } else {
-          openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
-        }
-      });
+        "display:inline-flex;align-items:center;justify-content:center;gap:3px;height:24px;min-width:24px;margin-left:4px;margin-right:0;padding:0 4px;border-radius:5px;font-size:12px;flex-shrink:0;vertical-align:middle;-moz-window-dragging:no-drag;app-region:no-drag;";
+      bindInstantButtonAction(
+        btn,
+        () => {
+          if (isAgentPanelOpen(win)) {
+            closeAgentPanel(win);
+          } else {
+            const target = getSelectedCollectionOrLibraryContext(win, libraryView);
+            openAgentPanel(target, win, { forceScope: true, fromLibraryPage: true });
+          }
+        },
+        { secondaryEvent: "command" },
+      );
       // Append to the trailing end of the items toolbar (after the quick-search box)
       // so the button never gets stranded in the middle gap next to collection icons.
       toolbar.appendChild(btn);
