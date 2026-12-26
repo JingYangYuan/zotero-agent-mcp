@@ -4401,12 +4401,14 @@ await test("Agent registry drops gemini-cli, adds doubao-work + workbuddy, and l
     write(".grok/config.toml", '[models]\ndefault = "magpie/auto/glm-5.3-flash"\n[model."magpie/auto/glm-5.3-flash"]\nname = "GLM-5.3-Flash"\nreasoning_efforts = ["low", "high", "max"]\n');
     write(".dsh/profiles/desktop/cordis.patch.yml", '- id: llm-pi-ai\n  config:\n    providers:\n      magpie:\n        models:\n          - id: auto/glm-5.3-flash\n            name: GLM-5.3-Flash\n            reasoningEfforts:\n              low: low\n              high: high\n              max: max\n- id: agent-default-model\n  config:\n    provider: magpie\n    model: "auto/glm-5.3-flash"\n');
     write(".workbuddy/settings.json", JSON.stringify({ variantModels: { lite: "hy4flash-free" } }));
+    write(".hermes/config.yaml", "model:\n  default: opencode-go/deepseek-v4.1-flash\n  provider: magpie\nagent:\n  reasoning_effort: xhigh\nstt:\n  whisper:\n    model: \"base\"\n");
+    write(".gemini/antigravity-cli/settings.json", JSON.stringify({ model: "Gemini Neon (High)" }));
     write(".config/magpie/applied.json", JSON.stringify({ agy: { fields: { model: "Gemini 4 Hydrogen (XHigh)" } } }));
 
     const runnerSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/cli-runner.js"), "utf8");
     const rCtx = {
       CLICompanionConstants: cCtx.CLICompanionConstants,
-      process: { platform: "win32", env: { USERPROFILE: tmpHome, HOME: tmpHome, APPDATA: path.join(tmpHome, "AppData/Roaming"), LOCALAPPDATA: path.join(tmpHome, "AppData/Local") } },
+      process: { platform: process.platform, env: { USERPROFILE: tmpHome, HOME: tmpHome, APPDATA: path.join(tmpHome, "AppData/Roaming"), LOCALAPPDATA: path.join(tmpHome, "AppData/Local") } },
       IOUtils: {
         exists: async (p) => fs.existsSync(p),
         readUTF8: async (p) => fs.readFileSync(p, "utf8"),
@@ -4461,6 +4463,17 @@ await test("Agent registry drops gemini-cli, adds doubao-work + workbuddy, and l
     const wb = await R.scanBackendBinding("workbuddy");
     assert.equal(wb.boundModel, "hy4flash-free");
 
+    const hermes = await R.scanBackendBinding("hermes");
+    assert.equal(hermes.boundModel, "opencode-go/deepseek-v4.1-flash");
+    assert.equal(hermes.boundThinking, "xhigh");
+
+    // Native ~/.gemini/antigravity-cli/settings.json takes precedence over magpie fallback
+    const agyNative = await R.scanBackendBinding("agy");
+    assert.equal(agyNative.boundModel, "Gemini Neon (High)");
+    assert.equal(agyNative.boundThinking, "high");
+
+    // When native settings.json is absent, fall back to magpie/applied.json
+    fs.unlinkSync(path.join(tmpHome, ".gemini/antigravity-cli/settings.json"));
     const agy = await R.scanBackendBinding("agy");
     assert.equal(agy.boundModel, "Gemini 4 Hydrogen (XHigh)");
     assert.equal(agy.boundThinking, "xhigh");

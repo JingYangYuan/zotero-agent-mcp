@@ -1657,18 +1657,60 @@
       }
       source = "~/.hermes/config.yaml";
       const text = await global.IOUtils.readUTF8(fp);
+      let inModelSection = false;
       for (const raw of String(text || "").split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line || line.startsWith("#")) continue;
-        const mm = line.match(/^(?:default_model|model):\s*["']?([^"'#\s]+)["']?/);
-        if (mm && !boundModel) {
-          boundModel = mm[1].trim();
-          items.push({ id: boundModel, label: boundModel });
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const indent = raw.match(/^\s*/)[0].length;
+        if (indent === 0) {
+          inModelSection = false;
+          if (/^model:\s*(?:#.*)?$/.test(trimmed)) {
+            inModelSection = true;
+            continue;
+          }
+          const mm = trimmed.match(/^(?:default_model|model):\s*["']?([^"'#\s]+)["']?/);
+          if (mm && !boundModel) {
+            boundModel = mm[1].trim();
+            items.push({ id: boundModel, label: boundModel });
+          }
+        } else if (inModelSection && !boundModel) {
+          const dm = trimmed.match(/^(?:default|default_model|model):\s*["']?([^"'#\s]+)["']?/);
+          if (dm) {
+            boundModel = dm[1].trim();
+            items.push({ id: boundModel, label: boundModel });
+          }
         }
-        const rm = line.match(/^(?:reasoning_effort|reasoning|effort):\s*["']?([^"'#\s]+)["']?/);
+        const rm = trimmed.match(/^(?:reasoning_effort|reasoning|effort):\s*["']?([^"'#\s]+)["']?/);
         if (rm && !boundThinking) {
           boundThinking = normalizeEffortLevel(rm[1]);
         }
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
+  async function readAgySettingsInfo() {
+    const items = [];
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    try {
+      const home = getHomeDir();
+      if (!home) return { items, boundModel, boundThinking, modelEfforts, source };
+      const data = await readJsonFile(
+        joinFsPath(home, isWindows() ? ".gemini\\antigravity-cli\\settings.json" : ".gemini/antigravity-cli/settings.json"),
+        false,
+      );
+      if (data && typeof data === "object") {
+        if (typeof data.model === "string" && data.model.trim()) {
+          boundModel = data.model.trim();
+          source = "~/.gemini/antigravity-cli/settings.json";
+          items.push({ id: boundModel, label: boundModel });
+        }
+        const thRaw = data.reasoningEffort || data.effort || data.thinkingLevel || "";
+        const thNorm = normalizeEffortLevel(thRaw);
+        if (thNorm) boundThinking = thNorm;
       }
     } catch (e) {}
     return { items, boundModel, boundThinking, modelEfforts, source };
@@ -1722,6 +1764,7 @@
     else if (id === "pi" || id === "omp") info = await readPiLikeSettingsInfo(id);
     else if (id === "opencode") info = await readOpencodeSettingsInfo();
     else if (id === "hermes") info = await readHermesSettingsInfo();
+    else if (id === "agy") info = await readAgySettingsInfo();
     else if (id === "workbuddy") info = await readWorkbuddySettingsInfo();
 
     const mergedModels = info.items.slice();
