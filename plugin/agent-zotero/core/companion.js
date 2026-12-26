@@ -873,8 +873,9 @@
       const skip = shouldSkipTranslationForDoc(doc, lang);
       const tr = skip ? {} : translations !== null ? translations : await Cache.readJSON(itemKey, trFile, {});
       const gl = glossary !== null ? glossary : await Cache.readJSON(itemKey, glFile, []);
+      let cacheAtt = null;
       if (typeof Exporter.upsertCacheJSONAttachment === "function") {
-        await Exporter.upsertCacheJSONAttachment(parent, itemKey, doc, Cache, {
+        cacheAtt = await Exporter.upsertCacheJSONAttachment(parent, itemKey, doc, Cache, {
           translations: skip ? null : tr,
           trFile,
           glossary: gl,
@@ -887,11 +888,9 @@
           },
         }).catch(() => null);
       }
-      if (opts && opts.cacheOnly) return null;
-      if (typeof Exporter.upsertBilingualNote === "function") {
-        return await Exporter.upsertBilingualNote(parent, doc, tr || {}, gl || []);
-      }
-      return null;
+      // xplat7: All automatic cloud sync uses agent-zotero-cache.json attachments exclusively.
+      // HTML child notes hit Zotero's 250KB sync limit and trigger blocking merge.xhtml conflict modals.
+      return cacheAtt;
     } catch (e) {
       try { global.Zotero.logError(e); } catch (_) {}
       return null;
@@ -1081,7 +1080,10 @@
       if (cached && PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
         const repaired = await maybeRepairCachedDoc(parent, itemKey, cached);
         cacheDocAndIndex(itemKey, repaired);
-        if (repaired !== cached || (Exporter && typeof Exporter.hasFulltextNote === "function" && !Exporter.hasFulltextNote(parent))) {
+        if (
+          repaired !== cached ||
+          (Exporter && typeof Exporter.hasCacheJSONAttachment === "function" && !Exporter.hasCacheJSONAttachment(parent))
+        ) {
           syncFulltextNoteIfEnabled(parent, itemKey, repaired).catch(() => {});
         }
         if (Prefs.get("autoCleanMarkdown") !== false && !((repaired.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
@@ -5052,7 +5054,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat6&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat7&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);

@@ -3900,8 +3900,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat6&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat6 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat7&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat7 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3913,8 +3913,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat6") && agentHtml.includes("agent.js?v=0.99.0-xplat6"),
-    "agent.html must use xplat6 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat7") && agentHtml.includes("agent.js?v=0.99.0-xplat7"),
+    "agent.html must use xplat7 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -4334,6 +4334,8 @@ await test("xplat6 uses real Zotero 11 sync APIs (SYNC_STATE_TO_UPLOAD + Runner.
   assert.ok(companionJs.includes("state.syncNotifierID"), "companion.js must register sync finish observer");
   assert.ok(companionJs.includes("scheduleBackgroundCloudSync("), "companion.js must schedule debounced background cloud sync");
   assert.ok(companionJs.includes("entry.reloadFromCloud"), "sync finish observer must reload open reader tabs");
+  assert.ok(!companionJs.includes("Exporter.upsertBilingualNote("), "xplat7 must not auto-write HTML child notes that hit 250KB sync limit or merge conflicts");
+  assert.ok(companionJs.includes("!Exporter.hasCacheJSONAttachment(parent)"), "ensureParseJob must seed JSON cache attachment instead of HTML note");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);
